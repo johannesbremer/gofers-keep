@@ -35,6 +35,20 @@ their own sandbox. The proof covers only what sits below the Sentry.
   for tenant code (address spaces; syscalls and faults handed to the Sentry),
   and per-tenant I/O (one packet queue, one block slice, a console). No host
   filesystem, no host network stack.
+- **Tenant code runs on a gVisor platform written for the nucleus.** The
+  platform is a new package inside the Sentry, so it is untrusted like the
+  rest of gVisor. It implements gVisor's platform interface
+  (`AddressSpace.MapFile`/`Unmap`, `Context.Switch`) with the contract's
+  `map`, `unmap` and `resume`. Tenant `SVC`s and faults trap to the nucleus
+  at EL1 and come back to the Sentry as `resume` exits. Emulating systrap was
+  rejected: it would put Linux's process model into the proven code (stub
+  processes, `ptrace`, a seccomp BPF interpreter, `SIGSYS` frames in Linux's
+  exact layout, futexes shared across address spaces).
+- **Target gVisor configuration:** the nucleus platform, directfs off,
+  netstack with its link endpoint on the nucleus packet queue (no hostinet),
+  rootfs from a read-only image with a memory- or file-backed overlay, no
+  GPU/TPU/RDMA proxies, no profiling, release build without cgo. What this
+  needs from the nucleus is in [gvisor-host-syscalls.md](gvisor-host-syscalls.md).
 - **Runs as a guest on Arm cloud instances**, so the only hardware is virtio
   plus a virtual interrupt controller and timer. The cloud hypervisor is trusted.
 - **Design rules:** no dynamic allocation in the kernel; non-preemptible,
@@ -66,7 +80,10 @@ dedicated cores, ideally on dedicated hosts). Availability is not covered.
 
 1. Measure what gVisor needs from its host: first statically, from the
    Sentry's seccomp allowlists in the gVisor source (an upper bound), then
-   dynamically by tracing real workloads (a lower bound).
+   dynamically by tracing real workloads (a lower bound). The static part is
+   done: with the nucleus platform, 37 syscalls need Linux semantics (27 for
+   the Go runtime, 10 Sentry services), besides the contract's own calls; see
+   [gvisor-host-syscalls.md](gvisor-host-syscalls.md).
 2. Prove the hard calls: frame release with a TLB model, and one shared ring
    with the tenant writing concurrently. Make one source of truth for the specs.
 3. Run it: a minimal nucleus on QEMU's Arm `virt` board (own EL1 kernel or

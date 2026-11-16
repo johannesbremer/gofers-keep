@@ -23,26 +23,31 @@ workloads (step 1, second half) will give the lower bound.
 
 ## Result
 
+Tenant code will run on a gVisor platform written for the nucleus, not on
+systrap (decided 2026-11-16; see [DESIGN.md](DESIGN.md)). That platform does
+not exist in gVisor yet, so the filter counts use systrap in its place.
+Systrap is gVisor's default Linux platform, and it shows what unmodified
+gVisor needs.
+
 | Set | Distinct syscalls (arm64) |
 |---|---|
 | Sentry, all configurations and build variants | 112 |
-| Sentry, target configuration (systrap, no directfs, netstack, image rootfs, no proxies, no profiling) | **73** |
+| Sentry, target configuration on systrap (no directfs, netstack, image rootfs, no proxies, no profiling) | 73 |
 | Systrap stub processes (tenant address spaces), all programs | 17, of which 4 are not in the Sentry's set |
-| **Target total, Sentry plus stubs** | **77** |
+| Total on systrap, Sentry plus stubs | 77 |
 | Of the 73: Go runtime | 27 |
 | Of the 73: Sentry memory and miscellaneous services | 10 |
 | Of the 73: systrap mechanism, Sentry side (plus the 4 stub-only syscalls) | 6 (+4) |
 | Of the 73: tenant I/O (network, image, console) | 8 |
 | Of the 73: control channel to runsc (urpc over a Unix socket) | 6 |
 | Of the 73: allowed, but probably unused in the target | 16 |
+| **With the nucleus platform: syscalls the nucleus provides with Linux semantics** | **37** |
 
-If the nucleus provides its own gVisor platform instead of emulating
-systrap, the 10 systrap syscalls become the contract's `map`/`unmap`/`resume`,
-the 8 I/O syscalls become `tx_pkt`/`rx_pkt`/`blk_read` and a console, and the
-6 control syscalls become a control-plane channel. That leaves **37
-Linux-shaped syscalls** (27 Go runtime and 10 Sentry services) that the
-nucleus has to provide with Linux semantics. See
-[Hardest to provide](#hardest-to-provide).
+With the nucleus platform, the 10 systrap syscalls become the contract's
+`map`/`unmap`/`resume`, the 8 I/O syscalls become `tx_pkt`/`rx_pkt`/`blk_read`
+and a console, and the 6 control syscalls become a control-plane channel.
+That leaves **37 Linux-shaped syscalls** (27 Go runtime and 10 Sentry
+services). See [Hardest to provide](#hardest-to-provide).
 
 ## Reading the argument column
 
@@ -67,12 +72,13 @@ are not allow rules; the "Used for" column says what they do.
 
 ## Target configuration
 
-The target from DESIGN.md: systrap platform, `--directfs=false`, netstack
+The target from DESIGN.md: the nucleus platform, `--directfs=false`, netstack
 (`--network=sandbox`, no hostinet), rootfs from a read-only image with a
 memory- or file-backed overlay, no nvproxy/tpuproxy/rdmaproxy, no
-`--profile`, and a release build (no cgo, race, asan or msan). At the filter
-level this leaves the base set (`always`), the exec-mapping deny rule, and the
-systrap set: 73 syscalls (`tools/gvisor_filters.py ~/src/gvisor --target`).
+`--profile`, and a release build (no cgo, race, asan or msan). With systrap
+standing in for the nucleus platform, the filter level leaves the base set
+(`always`), the exec-mapping deny rule, and the systrap set: 73 syscalls
+(`tools/gvisor_filters.py ~/src/gvisor --target`).
 
 Filter conditions do not say everything. Several base-set syscalls serve
 features that the target lacks, and the netstack's link endpoint, the image
@@ -182,21 +188,22 @@ Sentry more than it needs in several places:
 Roughly from hardest to easiest, for a nucleus with no dynamic allocation that
 must preserve the isolation invariant on every call:
 
-1. **The systrap mechanism, if emulated literally.** Systrap is a Linux
-   process model: stub processes forked from a stub master (`clone` with
-   `CLONE_FILES|CLONE_PARENT`), `ptrace` attach/register access including
-   `NT_ARM_TLS`, `seccomp` filters that trap tenant syscalls as `SIGSYS`,
-   signal frames built on an alternate stack that the Sentry shares and
-   rewrites (so the nucleus would have to reproduce Linux's arm64
-   `rt_sigframe` exactly, including FPSIMD/SVE records), `SIGSTOP`/`SIGKILL`
-   between processes, `wait4`/`waitid`, seccomp user notifications, and
-   futexes shared across address spaces. That is the largest and
-   least-isolating part of the list, and it duplicates the contract's
-   `resume`. gVisor's platform interface (`pkg/sentry/platform`:
-   `AddressSpace.MapFile`/`Unmap`, `Context.Switch`) maps directly onto
-   `map`/`unmap`/`resume`. A nucleus platform replaces these 10 syscalls and
-   all stub behaviour. This conflicts with the "systrap" target, which needs
-   a decision.
+1. **The trap path.** Emulating systrap would have been the hardest item by
+   far. Systrap is a Linux process model: stub processes forked from a stub
+   master (`clone` with `CLONE_FILES|CLONE_PARENT`), `ptrace` attach and
+   register access including `NT_ARM_TLS`, `seccomp` filters that trap
+   tenant syscalls as `SIGSYS`, signal frames on an alternate stack that the
+   Sentry shares and rewrites (Linux's arm64 `rt_sigframe` exactly, including
+   FPSIMD/SVE records), `SIGSTOP`/`SIGKILL` between processes,
+   `wait4`/`waitid`, seccomp user notifications, and futexes shared across
+   address spaces. The nucleus platform replaces all of it with `resume`:
+   the hardware traps tenant `SVC`s and faults to EL1, and gVisor's platform
+   interface (`pkg/sentry/platform`: `AddressSpace.MapFile`/`Unmap`,
+   `Context.Switch`) maps directly onto `map`/`unmap`/`resume`. What remains
+   hard is `resume` itself: exception entry, saving and restoring the full
+   register state (including FPSIMD/SVE), and switching address spaces with
+   correct TLB maintenance. These are the parts that DESIGN.md already plans
+   to prove at machine-code level.
 2. **Signals for the Sentry's own Go runtime.** `rt_sigaction`,
    `sigaltstack`, `rt_sigprocmask`, `rt_sigreturn` and `tgkill`. The runtime
    uses `SIGURG` for preemption, which `asyncpreemptoff=1` can switch off as
@@ -207,8 +214,8 @@ must preserve the isolation invariant on every call:
    synchronous fault-to-signal delivery with a Linux-compatible arm64 frame,
    at least for the fields Go reads.
 3. **`futex` with timeouts,** together with `nanosleep`, `epoll_pwait`
-   timeouts and thread blocking. This is the scheduler interface. Private
-   futexes are enough without systrap and the gofer.
+   timeouts and thread blocking. This is the scheduler interface. With the
+   nucleus platform and no gofer, private futexes are enough.
 4. **The MemoryFile:** `memfd_create`, `ftruncate`, `fallocate(PUNCH_HOLE)`,
    `mmap(MAP_SHARED)`, `madvise(DONTNEED)`, `mincore`, `mlock`. In nucleus
    terms this is a sparse per-tenant frame pool with decommit, where one

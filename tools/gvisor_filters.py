@@ -101,9 +101,9 @@ UNLISTED_OK = {
     "pkg/seccomp/victim/seccomp_test_victim_arm64.go": "test program",
 }
 
-# The target configuration from docs/DESIGN.md: systrap, directfs off,
-# netstack, image rootfs with an overlay, no proxies, no profiling, release
-# build without cgo or sanitizers.
+# The target configuration from docs/DESIGN.md, with systrap standing in for
+# the nucleus platform: directfs off, netstack, image rootfs with an overlay,
+# no proxies, no profiling, release build without cgo or sanitizers.
 TARGET = {("sentry", "always"), ("sentry", "deny"), ("sentry", "systrap"),
           ("stub", "stub-process"), ("stub", "sysmsg-thread"), ("stub", "syscall-thread")}
 
