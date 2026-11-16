@@ -1,0 +1,62 @@
+{
+  "abi": "host-abi",
+  "version": 1,
+  "registers": {"call": "x0", "args": "x1..x6", "result": "x0", "unused_args": "must be zero"},
+  "calls": [
+    {
+      "nr": 1,
+      "name": "map",
+      "args": [
+        {"name": "va", "kind": {"type": "vaddr", "align": 4096, "below": "2^48"}},
+        {"name": "frame", "kind": {"type": "handle", "bits": 32}},
+        {"name": "perms", "kind": {"type": "perms", "bits": {"r": 1, "w": 2, "x": 4}, "forbid": ["none", "w+x"]}}
+      ],
+      "returns": "unit"
+    },
+    {
+      "nr": 2,
+      "name": "unmap",
+      "args": [
+        {"name": "va", "kind": {"type": "vaddr", "align": 4096, "below": "2^48"}}
+      ],
+      "returns": "unit"
+    },
+    {
+      "nr": 3,
+      "name": "resume",
+      "args": [
+        {"name": "thread", "kind": {"type": "handle", "bits": 32}}
+      ],
+      "returns": "trap_event"
+    },
+    {
+      "nr": 4,
+      "name": "tx_pkt",
+      "args": [
+        {"name": "ring", "kind": {"type": "handle", "bits": 32}},
+        {"name": "count", "kind": {"type": "count", "min": 1, "max": 256}}
+      ],
+      "returns": "count"
+    },
+    {
+      "nr": 5,
+      "name": "rx_pkt",
+      "args": [
+        {"name": "ring", "kind": {"type": "handle", "bits": 32}},
+        {"name": "max", "kind": {"type": "count", "min": 1, "max": 256}}
+      ],
+      "returns": "count"
+    },
+    {
+      "nr": 6,
+      "name": "blk_read",
+      "args": [
+        {"name": "dev", "kind": {"type": "handle", "bits": 32}},
+        {"name": "lba", "kind": {"type": "lba", "no_overflow_with": "sectors"}},
+        {"name": "sectors", "kind": {"type": "count", "min": 1, "max": 256}},
+        {"name": "buf", "kind": {"type": "vaddr", "align": 4096, "below": "2^48"}}
+      ],
+      "returns": "unit"
+    }
+  ]
+}

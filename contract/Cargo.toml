@@ -1,0 +1,8 @@
+[package]
+name = "host-abi"
+version = "0.1.0"
+edition = "2024"
+description = "Contract for the calls a tenant's Sentry makes into the nucleus"
+publish = false
+
+[dependencies]
