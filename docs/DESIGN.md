@@ -62,11 +62,28 @@ their own sandbox. The proof covers only what sits below the Sentry.
     invalidate on all cores (AArch64 broadcast `TLBI ...IS` plus `DSB`)
     before it returns.
   - The TLB in the model becomes one TLB per core.
-  - Proposed, not yet decided: a core belongs to one tenant at a time, like
-    a frame. The nucleus then has no scheduler (the tenant schedules its own
-    threads on its cores), a core's TLB only ever holds its tenant's
-    entries, and no cache or predictor is time-shared between tenants. The
-    cost is that cores cannot be oversubscribed.
+- **Cores are oversubscribed.** A host runs more tenants than it has cores,
+  so the nucleus time-shares cores between tenants. Consequences:
+  - The nucleus schedules virtual CPUs, not threads. Each tenant has a fixed
+    number of vCPUs; the tenant schedules its own threads onto them. A timer
+    interrupt can take a core away from a tenant at any instruction. The
+    nucleus itself stays non-preemptible.
+  - The context switch is part of the proof: every register a tenant can
+    read or write (general, FP/SIMD/SVE, thread-ID, pointer-authentication
+    keys, debug and performance-counter registers, timer state) is saved and
+    restored per vCPU, and no value from one tenant is left for the next.
+  - Which vCPU runs next is policy and is not in the proof. The proof only
+    needs that the chosen vCPU exists and gets exactly its own state back.
+    A tenant can still be given dedicated cores as a policy setting.
+  - A core's TLB now holds entries of several tenants, so entries must be
+    tagged with ASIDs. Proposed: each address-space slot of each tenant gets
+    a fixed ASID for its lifetime, from a fixed range given to the tenant at
+    creation. Then no ASID is ever rebound to a different page table, which
+    is what the Lean model's TLB tagging assumes. A tenant that needs more
+    address spaces than slots must empty and reuse a slot, which is the
+    platform's job inside the Sentry.
+  - Tenants now share caches and branch predictors over time. The proof
+    does not cover this; see Trusted assumptions.
   - Proposed, not yet decided: nucleus state is partitioned per tenant, and
     only the control plane moves frames or cores between tenants. Tenant
     calls then touch only the caller's partition, so one global lock can
@@ -92,8 +109,14 @@ their own sandbox. The proof covers only what sits below the Sentry.
 ## Trusted assumptions
 
 Cloud hypervisor and hardware implement the ISA; boot chain and firmware;
-Lean's kernel and the ISA and virtio models; no side channels (pin tenants to
-dedicated cores, ideally on dedicated hosts). Availability is not covered.
+Lean's kernel and the ISA and virtio models. Availability is not covered.
+
+Side channels are outside the theorem. Because cores are time-shared between
+tenants, caches and branch predictors carry state from one tenant to the
+next. The nucleus will flush what the hardware lets it flush on a switch
+between tenants (branch-predictor state through the firmware or CPU
+mitigations), but this is a mitigation, not a proof. A tenant that needs
+more can be given dedicated cores by policy.
 
 ## Next steps
 
