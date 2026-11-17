@@ -1,152 +1,219 @@
 # Design notes
 
-Summary of the design discussion that led to this repository (November 2026).
-Starting point: Google DeepMind's AlphaProof Code paper, which proved Signal's
-security properties against the compiled AArch64 binary of libsignal in Lean.
+State of the design as of 2026-11-17. The starting point was Google
+DeepMind's AlphaProof Code paper, which proved Signal's security properties
+against the compiled AArch64 binary of libsignal in Lean.
 
 ## Goal
 
-A multi-tenant Linux container host with a machine-checked proof that no
-tenant can escape its sandbox. gVisor's Sentry handles the Linux ABI inside
-each tenant's sandbox and is untrusted: compromising it only gets an attacker
-their own sandbox. The proof covers only what sits below the Sentry.
+A host that runs many customers' Docker images side by side, in the way
+Joyent ran them in Zones, with a machine-checked proof that no tenant can
+escape its sandbox. A host runs more tenants than it has cores and promises
+more memory than it has.
 
-## Options considered
+## Layers
 
-| Option | Verdict |
+```
+ tenant applications          untrusted   EL0, one address space per process
+ gVisor Sentry (runsc)        untrusted   EL0, implements Linux for the applications
+ shim                         untrusted   EL0, implements Linux for the Sentry
+ ─────────────────────────────────────────────────────────────────────────────
+ nucleus                      proven      EL1, about ten calls
+ cloud hypervisor, hardware   trusted
+```
+
+Everything above the line belongs to one tenant, and compromising it only
+gets an attacker that tenant. The proof covers the nucleus alone.
+
+- **Nucleus.** A separation kernel. It gives each tenant virtual CPUs,
+  frames, address spaces and I/O queues, and nothing shaped like Linux. It
+  only has to be proven isolating, not correct for the tenant: a bug that
+  breaks one tenant's own Sentry is not a security bug.
+- **Shim.** The Sentry is a Linux program and makes about 37 Linux syscalls
+  of its own (27 for the Go runtime, 10 for Sentry services; see
+  [gvisor-host-syscalls.md](gvisor-host-syscalls.md)). The nucleus hands
+  each of them back to a handler in the tenant, and the shim there emulates
+  them: threads, futex, signals, epoll, timers, memory mappings. Unmodified
+  `runsc` binaries run, so upstream gVisor can be followed without changes
+  to proven code. If measurements show the extra trap matters, the Go
+  runtime can later be ported to call the shim directly.
+- **gVisor platform.** Tenant applications run on a new gVisor platform
+  package built on the nucleus calls. gVisor's `AddressSpace.MapFile`/`Unmap`
+  and `Context.Switch` become `map`, `unmap` and `resume`.
+- **gVisor configuration.** The nucleus platform, directfs off, netstack on
+  the nucleus packet queue (no hostinet), rootfs from read-only image layers
+  with a writable overlay, no GPU/TPU/RDMA proxies, no profiling, release
+  build without cgo.
+
+## What the proof will say
+
+| Guarantee | Covered |
 |---|---|
-| Linux host, whole-kernel proof | Hopeless: millions of lines of concurrent C in one address space, changing weekly |
-| Linux + hardened gVisor + staged proofs | Best shippable path, but without hardware memory safety a partial proof gives no guarantee |
-| FreeBSD Jails / illumos Zones | Cleaner isolation policy, but their Linux emulation runs in the kernel, which enlarges what must be trusted |
-| CheriBSD + Capsicum + gVisor | Hardware memory safety makes partial proofs meaningful; no production CHERI hardware |
-| Redox | Right shape (microkernel, Rust), but no isolation model for tenants, no gVisor, moving target |
-| Arm MTE as an assumption | Not like a hash assumption: 1/16 per guess, tags leak through speculation (TikTag), forged pointers bypass it. Usable only as an explicit probability term |
-| seL4 + per-tenant VMs | Fastest route to an end-to-end theorem, since seL4's proofs exist |
-| **De novo nucleus that provides only what gVisor needs** | **Chosen direction** |
+| Integrity: no tenant can change another's memory, registers or device data | Yes, for any interleaving on any number of cores |
+| Confidentiality of stored state: no tenant can read another's data, including what is left in reused frames and registers | Yes |
+| A tenant's view depends only on its own actions, when it was scheduled, and how much memory it was asked to return | Yes; this is the exact statement of what leaks |
+| A tenant never drops below its reserved floor of frames | Yes |
+| Every nucleus call finishes in a bounded number of steps | Yes |
+| Timing and memory-pressure channels | No. Other tenants' load changes when a tenant runs and how much memory it must return |
+| Cache and branch-predictor channels | No. They are outside any model of the instruction set |
+| Availability beyond the floor and the bound on calls | No |
 
-## Chosen design
+The confidentiality row needs a two-run statement: two states that look the
+same to a tenant keep looking the same to it, whatever the other tenants do.
+The current Lean theorem only states integrity.
 
-- **The nucleus only has to be proven isolating, not Linux-correct.** Each
-  call must preserve the isolation invariant; compatibility is tested with
-  gVisor's own test suites. A buggy futex breaks the tenant's own Sentry, not
-  its neighbours.
-- **What the nucleus provides:** runtime services for the Sentry (threads,
-  futex, mmap, timers, a few signals, clock, randomness, polling), a platform
-  for tenant code (address spaces; syscalls and faults handed to the Sentry),
-  and per-tenant I/O (one packet queue, one block slice, a console). No host
-  filesystem, no host network stack.
-- **Tenant code runs on a gVisor platform written for the nucleus.** The
-  platform is a new package inside the Sentry, so it is untrusted like the
-  rest of gVisor. It implements gVisor's platform interface
-  (`AddressSpace.MapFile`/`Unmap`, `Context.Switch`) with the contract's
-  `map`, `unmap` and `resume`. Tenant `SVC`s and faults trap to the nucleus
-  at EL1 and come back to the Sentry as `resume` exits. Emulating systrap was
-  rejected: it would put Linux's process model into the proven code (stub
-  processes, `ptrace`, a seccomp BPF interpreter, `SIGSYS` frames in Linux's
-  exact layout, futexes shared across address spaces).
-- **Target gVisor configuration:** the nucleus platform, directfs off,
-  netstack with its link endpoint on the nucleus packet queue (no hostinet),
-  rootfs from a read-only image with a memory- or file-backed overlay, no
-  GPU/TPU/RDMA proxies, no profiling, release build without cgo. What this
-  needs from the nucleus is in [gvisor-host-syscalls.md](gvisor-host-syscalls.md).
-- **Runs as a guest on Arm cloud instances**, so the only hardware is virtio
-  plus a virtual interrupt controller and timer. The cloud hypervisor is trusted.
-- **Tenants are multi-core.** A tenant's Sentry and applications run on
-  several cores at once and share address spaces across them. This replaces
-  the earlier rule of one kernel instance per core. Consequences:
-  - Nucleus calls stay atomic: each runs to completion under a lock, so the
-    proofs stay sequential. Tenant code on other cores is already modelled
-    as arbitrary interleaved steps.
-  - The hardware walks page tables on other cores while a call runs, so
-    every page-table change must be a single 64-bit store, and `unmap` must
-    invalidate on all cores (AArch64 broadcast `TLBI ...IS` plus `DSB`)
-    before it returns.
-  - The TLB in the model becomes one TLB per core.
-- **Cores are oversubscribed.** A host runs more tenants than it has cores,
-  so the nucleus time-shares cores between tenants. Consequences:
-  - The nucleus schedules virtual CPUs, not threads. Each tenant has a fixed
-    number of vCPUs; the tenant schedules its own threads onto them. A timer
-    interrupt can take a core away from a tenant at any instruction. The
-    nucleus itself stays non-preemptible.
-  - The context switch is part of the proof: every register a tenant can
-    read or write (general, FP/SIMD/SVE, thread-ID, pointer-authentication
-    keys, debug and performance-counter registers, timer state) is saved and
-    restored per vCPU, and no value from one tenant is left for the next.
-  - Which vCPU runs next is policy and is not in the proof. The proof only
-    needs that the chosen vCPU exists and gets exactly its own state back.
-    A tenant can still be given dedicated cores as a policy setting.
-  - A core's TLB now holds entries of several tenants, so entries must be
-    tagged with ASIDs. Proposed: each address-space slot of each tenant gets
-    a fixed ASID for its lifetime, from a fixed range given to the tenant at
-    creation. Then no ASID is ever rebound to a different page table, which
-    is what the Lean model's TLB tagging assumes. A tenant that needs more
-    address spaces than slots must empty and reuse a slot, which is the
-    platform's job inside the Sentry.
-  - Tenants now share caches and branch predictors over time. The proof
-    does not cover this; see Trusted assumptions.
-- **Memory is overcommitted.** The frames promised to tenants can exceed
-  the frames the host has. Consequences:
-  - Frames are handed out on first touch, zero-filled, and can be taken
-    back. The reverse map is now needed to revoke a frame, not only to
-    check `release`.
-  - "Other tenants cannot change what a tenant reads" no longer holds as
-    stated, because another tenant's memory use can cause a reclaim. The
-    theorem has to treat scheduling and reclaim decisions as inputs: a
-    tenant's view depends only on its own actions and on those decisions.
-  - Proposed, not yet decided: tenants page themselves. Under pressure the
-    nucleus asks a tenant to return a number of frames by a deadline; the
-    Sentry picks them and swaps to its own block slice. A tenant that does
-    not comply is stopped. The nucleus then never moves tenant data, so no
-    swap code is trusted.
-  - Proposed, not yet decided: each tenant has a reserved floor of frames
-    that is never reclaimed; only memory above the floor is overcommitted.
-  - Proposed, not yet decided: frames are shared between tenants only for
-    read-only image data set up by the control plane. No merging of pages
-    by content, which is a known side channel.
-  - Proposed, not yet decided: nucleus state is partitioned per tenant, and
-    only the control plane moves frames or cores between tenants. Tenant
-    calls then touch only the caller's partition, so one global lock can
-    later become one lock per tenant without changing the model.
-- **Design rules:** no dynamic allocation in the kernel; non-preemptible,
-  event-driven; small finite interface; single-threaded shared components (drivers, packet
-  switch, block partitioner); control-plane configuration checked against the
-  invariant before it is applied.
-- **Two-layer structure:** an allocation-free nucleus that checks page
-  ownership on every change (security-critical, hot path) and a policy layer
-  above it (slow path, not security-critical because of the nucleus's checks).
-- **Language:** Rust for the nucleus and the contract. The contract is a
-  single table that generates the decoder and a checked-in `abi.json`, with a
-  CI drift check in the style of Oxide's Dropshot/OpenAPI workflow.
-- **Proof stack:** a Lean model as the top-level spec; source-level proofs
-  (Verus now, possibly Aeneas to keep everything in Lean) while the design
-  changes; machine-code proofs in the paper's style for trap entry, context
-  switch, TLB maintenance, descriptor encoding and MMU setup, and eventually
-  the whole nucleus binary. This needs a privileged AArch64 model (EL1,
-  system registers, page-table walk, TLB rules), validated against Arm's ASL
-  and Sail, which the paper's user-mode model does not have.
+## Nucleus interface
+
+The target is about ten calls. Today's contract has six of them (`map`,
+`unmap`, `resume`, `tx_pkt`, `rx_pkt`, `blk_read`).
+
+| Group | Calls | Notes |
+|---|---|---|
+| Memory | `alloc`, `release`, `map`, `unmap` | `alloc` returns a zeroed frame or fails. `map` takes an address-space slot. `unmap` invalidates the TLB on all cores before it returns. `release` needs the frame to be unmapped everywhere |
+| Virtual CPUs | `resume`, `wait`, `kick` | `resume` enters a register state in one of the tenant's address spaces. `wait` idles the vCPU until an event or a deadline. `kick` wakes another vCPU of the same tenant |
+| Upcalls | (from nucleus to tenant) | Syscalls, faults and timer expiry in tenant code, and requests to return memory, arrive at a handler the tenant registered |
+| I/O | packet ring, block slice, console | Shared-memory rings; the nucleus reads each ring entry once and validates it |
+
+Thread scheduling, futexes, signals and page-fault policy are not in this
+list because the shim builds them from these calls.
+
+## Resources
+
+- **Cores.** The nucleus schedules vCPUs onto cores and can take a core
+  away at any instruction with a timer interrupt. Each tenant has a fixed
+  number of vCPUs and schedules its own threads onto them. Which vCPU runs
+  next is policy and not in the proof; the proof needs that the chosen vCPU
+  gets exactly its own state back. A tenant can be given dedicated cores by
+  policy.
+- **Context switch.** Every register a tenant can read or write is saved
+  and restored per vCPU: general, FP/SIMD/SVE, thread-ID,
+  pointer-authentication keys, debug and performance-counter registers,
+  timer state. Nothing of one tenant is left for the next.
+- **Memory.** Frames are handed out by `alloc`, which the shim calls on
+  first touch. Each tenant has a limit and a reserved floor; the sum of
+  limits can exceed the host's memory, the sum of floors cannot. Both are
+  set by the control plane.
+- **Reclaim.** Tenants page themselves. Under pressure the nucleus asks a
+  tenant above its floor to return a number of frames by a deadline. The
+  Sentry chooses them and may swap to its own block slice. A tenant that
+  does not comply is stopped. The nucleus never moves tenant data, so no
+  swap code is trusted.
+- **Shared frames.** Tenants that use the same image layer (same digest)
+  map the same frames. These frames are never writable and never released
+  by a tenant. Pages are never merged by content. A tenant can be given
+  private copies by policy.
+- **Address spaces.** A tenant has a fixed number of address-space slots:
+  one for its Sentry and shim, the rest for application processes.
+
+## Concurrency
+
+- Every nucleus call is atomic: it runs to completion under a lock and
+  cannot be preempted. The proofs are therefore sequential. Tenant code on
+  other cores is modelled as arbitrary interleaved steps.
+- Nucleus state is partitioned: one part per tenant, plus the free-frame
+  pool and the image frames. A tenant's call touches only its own part and
+  the pool. The first implementation uses one global lock; the partition
+  lets it become one lock per tenant without changing the model.
+- Other cores walk page tables while a call runs, so every page-table
+  change is a single 64-bit store, and `map` never replaces a live entry.
+- No software transactional memory. Page-table writes and TLB invalidations
+  cannot be rolled back, and retries are unbounded. Its discipline is kept:
+  see the next section.
+
+## How the nucleus is built
+
+- Rust, no dynamic allocation, no unbounded loops.
+- **Pure core, thin shell.** The core is a state machine in safe Rust:
+  state and event in, new state and a list of hardware effects out. The
+  shell is trap entry, register save and restore, page-table stores and TLB
+  invalidation.
+- **Check, then commit.** A call first checks everything without changing
+  state, then commits without being able to fail. A failed call changes
+  nothing.
+- **Tenant memory is untrusted data.** It is reachable only through a type
+  that copies a value once and validates it. The nucleus keeps none of its
+  own data where a tenant can write.
+- **No foreign data mapped.** The nucleus maps only the current tenant's
+  frames, not all physical memory, so a speculative leak inside it has
+  nothing of another tenant to read.
+- **Scrubbing is in the types.** `alloc` accepts only frames typed as
+  zeroed.
+- **Policy outside the checks.** Scheduling and reclaim choices are made by
+  a policy layer. The nucleus checks every choice against the invariant, so
+  the policy layer is not security-critical.
+- **One contract table.** It generates the decoder and a checked-in
+  `abi.json`, with a drift check in CI.
+
+## Proof stack
+
+| Part | Method |
+|---|---|
+| Model and security theorems | Lean. The model is executable, so it also serves as the reference for fuzzing |
+| Nucleus core | Source-level proofs that each call matches the model's transition, checked on every build (Verus today) |
+| Nucleus shell | Machine-code proofs in the paper's style. Needs a privileged AArch64 model (EL1, system registers, page-table walk, TLB rules), validated against Arm's ASL and Sail |
+| Shim, platform, gVisor | Not proven. Tested with gVisor's own test suites |
 
 ## Trusted assumptions
 
-Cloud hypervisor and hardware implement the ISA; boot chain and firmware;
-Lean's kernel and the ISA and virtio models. Availability is not covered.
+The cloud hypervisor and hardware implement the instruction set; the boot
+chain and firmware; Lean's kernel; the hardware and device models; the
+control plane's inputs, which the nucleus checks against the invariant
+before applying them.
 
-Side channels are outside the theorem. Because cores are time-shared between
-tenants, caches and branch predictors carry state from one tenant to the
-next. The nucleus will flush what the hardware lets it flush on a switch
-between tenants (branch-predictor state through the firmware or CPU
-mitigations), but this is a mitigation, not a proof. A tenant that needs
-more can be given dedicated cores by policy.
+Side channels are outside the theorem. Cores are time-shared, so caches and
+branch predictors carry state from one tenant to the next, and shared image
+frames allow cache-timing observations of which pages a neighbour uses. The
+nucleus flushes what the hardware lets it flush when it switches tenants,
+which is a mitigation, not a proof.
+
+## Open questions
+
+- **ASIDs.** Proposed: each address-space slot has a fixed ASID for its
+  lifetime, from a range given to the tenant at creation, so no ASID is
+  ever rebound to another page table. This caps address spaces per host at
+  the ASID space (65,536 with 16-bit ASIDs). A tenant with more processes
+  than slots has to empty and reuse a slot inside the Sentry.
+- **Devices.** The plan assumed virtio only. AWS Graviton instances appear
+  to expose ENA and NVMe instead; this needs checking per cloud. Without an
+  IOMMU, drivers are trusted for one property: every address handed to a
+  device lies in a frame of the right owner. One network interface and one
+  volume per tenant would remove the packet switch and block partitioner
+  from the trusted code.
+- **Proof toolchain for the core.** Verus, Flux (refinement types), or
+  Aeneas to keep everything in Lean. The pure core keeps all three possible.
+- **Linking model and code.** Today the Verus specs match the Lean model by
+  inspection only.
+- **Bare metal.** On own hardware the nucleus would run at EL2 with an
+  IOMMU available. Nothing above should prevent that.
+
+## Rejected
+
+| Option | Why not |
+|---|---|
+| Linux host, whole-kernel proof | Millions of lines of concurrent C, changing weekly |
+| Linux + hardened gVisor + staged proofs | Without hardware memory safety a partial proof gives no guarantee |
+| FreeBSD Jails / illumos Zones | Their Linux emulation runs in the kernel and has to follow Linux indefinitely |
+| CheriBSD + Capsicum + gVisor | No production CHERI hardware |
+| Redox | No isolation model for tenants, no gVisor, moving target |
+| Arm MTE as an assumption | 1/16 per guess, tags leak through speculation, forged pointers bypass it |
+| seL4 + per-tenant VMs | Fastest route to a theorem, but a VM per tenant gives up density |
+| Emulating gVisor's systrap platform | Puts Linux's process model into proven code: stub processes, `ptrace`, a seccomp BPF interpreter, Linux signal frames |
+| Linux syscalls for the Sentry inside the nucleus | Same work as the shim, but trusted, and it changes whenever Go or gVisor does |
+| One kernel instance per core, tenants pinned | Tenants need several cores and hosts need more tenants than cores |
+| Swap inside the nucleus | Trusted swap code, faults that wait for disk, and neighbours that slow each other down |
+| Merging identical pages by content | Needs a scanner over all tenant memory, and write timing reveals a neighbour's page contents |
+| Software transactional memory in the nucleus | See Concurrency |
 
 ## Next steps
 
-1. Measure what gVisor needs from its host: first statically, from the
-   Sentry's seccomp allowlists in the gVisor source (an upper bound), then
-   dynamically by tracing real workloads (a lower bound). The static part is
-   done: with the nucleus platform, 37 syscalls need Linux semantics (27 for
-   the Go runtime, 10 Sentry services), besides the contract's own calls; see
-   [gvisor-host-syscalls.md](gvisor-host-syscalls.md).
-2. Prove the hard calls: frame release with a TLB model, and one shared ring
-   with the tenant writing concurrently. Make one source of truth for the specs.
-3. Run it: a minimal nucleus on QEMU's Arm `virt` board (own EL1 kernel or
-   seL4/Microkit), two tenants trapping through the real `decode`, the fuzzer
-   running against it with the Lean model as the reference.
+1. Rework the Lean model for this design: cores and vCPUs with register
+   state, the context switch, `alloc` and reclaim with floors, image
+   frames, and the two-run confidentiality theorem.
+2. Bring the contract, the fuzzer and the Verus code level with the model,
+   with the core written as a pure state machine.
+3. Trace real workloads on Linux to see which of the 37 syscalls the shim
+   needs first (the static estimate is an upper bound).
+4. Run it: a minimal nucleus on QEMU's Arm `virt` board, two tenants
+   trapping through the real `decode`, the fuzzer running against it with
+   the Lean model as the reference.
+5. Prove one shared ring with the tenant writing concurrently.

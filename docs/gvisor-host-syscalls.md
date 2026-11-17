@@ -41,13 +41,15 @@ gVisor needs.
 | Of the 73: tenant I/O (network, image, console) | 8 |
 | Of the 73: control channel to runsc (urpc over a Unix socket) | 6 |
 | Of the 73: allowed, but probably unused in the target | 16 |
-| **With the nucleus platform: syscalls the nucleus provides with Linux semantics** | **37** |
+| **With the nucleus platform: syscalls that still need Linux semantics** | **37** |
 
 With the nucleus platform, the 10 systrap syscalls become the contract's
 `map`/`unmap`/`resume`, the 8 I/O syscalls become `tx_pkt`/`rx_pkt`/`blk_read`
 and a console, and the 6 control syscalls become a control-plane channel.
 That leaves **37 Linux-shaped syscalls** (27 Go runtime and 10 Sentry
-services). See [Hardest to provide](#hardest-to-provide).
+services). The nucleus does not implement them: it hands each one back to an
+untrusted shim inside the tenant, which emulates it (decided 2026-11-17; see
+[DESIGN.md](DESIGN.md)). See [Hardest to provide](#hardest-to-provide).
 
 ## Reading the argument column
 
@@ -126,7 +128,7 @@ slimvm. Under systrap, Go's async preemption with `SIGURG` is on.
 ### What the allowlist does not cover
 
 Anything before `filter.Install` (`runsc/boot/loader.go:installSeccompFilters`)
-is unrestricted and absent from these tables. The nucleus has to provide that
+is unrestricted and absent from these tables. The shim has to provide that
 too, or the Sentry's startup has to change:
 
 - Go runtime startup: the `openat`/`read`/`sched_getaffinity`/`uname`/`mincore` row above.
@@ -185,8 +187,9 @@ Sentry more than it needs in several places:
 
 ## Hardest to provide
 
-Roughly from hardest to easiest, for a nucleus with no dynamic allocation that
-must preserve the isolation invariant on every call:
+Roughly from hardest to easiest. Item 1 is the nucleus's work and is proven.
+Items 2 to 6 are the shim's work: untrusted code inside the tenant, built on
+the nucleus's vCPU, memory, wait and upcall primitives.
 
 1. **The trap path.** Emulating systrap would have been the hardest item by
    far. Systrap is a Linux process model: stub processes forked from a stub
@@ -210,11 +213,12 @@ must preserve the isolation invariant on every call:
    gVisor does for KVM. `pkg/safecopy` cannot be switched off: the Sentry
    touches tenant memory through it and relies on synchronous
    `SIGSEGV`/`SIGBUS` delivery, where the handler reads the fault address
-   and rewrites the PC in the `ucontext`. The nucleus therefore needs
-   synchronous fault-to-signal delivery with a Linux-compatible arm64 frame,
-   at least for the fields Go reads.
+   and rewrites the PC in the `ucontext`. The shim therefore has to turn
+   the nucleus's fault upcall into a synchronous signal with a
+   Linux-compatible arm64 frame, at least for the fields Go reads.
 3. **`futex` with timeouts,** together with `nanosleep`, `epoll_pwait`
-   timeouts and thread blocking. This is the scheduler interface. With the
+   timeouts and thread blocking. This is the scheduler interface: the shim
+   schedules the Sentry's threads onto the tenant's vCPUs. With the
    nucleus platform and no gofer, private futexes are enough.
 4. **The MemoryFile:** `memfd_create`, `ftruncate`, `fallocate(PUNCH_HOLE)`,
    `mmap(MAP_SHARED)`, `madvise(DONTNEED)`, `mincore`, `mlock`. In nucleus
@@ -225,9 +229,9 @@ must preserve the isolation invariant on every call:
 5. **Readiness:** `epoll_*`, `eventfd2`, `ppoll` over nucleus objects
    (packet ring, console, timers). This is moderate work, and its semantics
    matter only to the tenant's own Sentry.
-6. **Easy:** `getrandom`, `clock_gettime` (or a vDSO), `getcpu` (trivial
-   when tenants are pinned), `getpid`/`gettid`, `sched_yield`, `membarrier`
-   (one core per tenant), `prctl` as a no-op, `exit`/`exit_group`.
+6. **Easy:** `getrandom`, `clock_gettime` (or a vDSO), `getcpu`,
+   `getpid`/`gettid`, `sched_yield`, `membarrier` (the shim kicks the
+   tenant's other vCPUs), `prctl` as a no-op, `exit`/`exit_group`.
 
 ## Architecture differences
 

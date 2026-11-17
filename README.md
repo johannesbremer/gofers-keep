@@ -1,15 +1,15 @@
 # gofers-keep
 
 A multi-tenant container host where each tenant runs under its own gVisor
-Sentry, on top of a small nucleus that only provides what gVisor leaves out,
-with a machine-checked proof that tenants are isolated. Background and the
-decisions so far are in [docs/DESIGN.md](docs/DESIGN.md).
+Sentry, on top of a small separation kernel (the nucleus), with a
+machine-checked proof that tenants are isolated. The design is in
+[docs/DESIGN.md](docs/DESIGN.md).
 
 The current proof of concept covers the contract between a tenant's Sentry
 and the nucleus for six calls (`map`, `unmap`, `resume`, `tx_pkt`, `rx_pkt`,
 `blk_read`), with isolation proofs for `map` and `unmap`. The Lean model is
 ahead of the code: it also has `release`, a TLB, and several address spaces
-per tenant.
+per tenant. The design is ahead of both: see "Not modelled yet".
 
 | Path | What it is | Status |
 |---|---|---|
@@ -50,6 +50,11 @@ reverse map lists every mapping of a frame.
 
 ## Not modelled yet
 
+- Most of the current design: several cores with one TLB each, vCPUs with
+  register state and the context switch, `alloc` and memory reclaim with
+  reserved floors, shared image frames, upcalls, and the confidentiality
+  theorem. `reads_unaffected` states integrity only, and it will not hold
+  as written once other tenants' memory use can cause a reclaim.
 - `release`, the reverse map, the TLB and several address spaces in the
   contract, the fuzzer and the Verus code (they are in the Lean model only).
 - TLB details: the model's TLB is tagged by tenant and address space, so it
@@ -65,6 +70,5 @@ reverse map lists every mapping of a frame.
 - Capability tables (handle to frame lookup) as part of the state.
 - `resume`, the packet rings and `blk_read`: the shared-memory rings need the
   tenant modelled as writing concurrently while the nucleus reads.
-- Multiple cores.
 - Connecting the Lean model to the Verus code, or to the compiled binary.
   Today the Verus specs match the Lean model by inspection only.
