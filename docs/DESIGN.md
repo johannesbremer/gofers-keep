@@ -84,6 +84,25 @@ their own sandbox. The proof covers only what sits below the Sentry.
     platform's job inside the Sentry.
   - Tenants now share caches and branch predictors over time. The proof
     does not cover this; see Trusted assumptions.
+- **Memory is overcommitted.** The frames promised to tenants can exceed
+  the frames the host has. Consequences:
+  - Frames are handed out on first touch, zero-filled, and can be taken
+    back. The reverse map is now needed to revoke a frame, not only to
+    check `release`.
+  - "Other tenants cannot change what a tenant reads" no longer holds as
+    stated, because another tenant's memory use can cause a reclaim. The
+    theorem has to treat scheduling and reclaim decisions as inputs: a
+    tenant's view depends only on its own actions and on those decisions.
+  - Proposed, not yet decided: tenants page themselves. Under pressure the
+    nucleus asks a tenant to return a number of frames by a deadline; the
+    Sentry picks them and swaps to its own block slice. A tenant that does
+    not comply is stopped. The nucleus then never moves tenant data, so no
+    swap code is trusted.
+  - Proposed, not yet decided: each tenant has a reserved floor of frames
+    that is never reclaimed; only memory above the floor is overcommitted.
+  - Proposed, not yet decided: frames are shared between tenants only for
+    read-only image data set up by the control plane. No merging of pages
+    by content, which is a known side channel.
   - Proposed, not yet decided: nucleus state is partitioned per tenant, and
     only the control plane moves frames or cores between tenants. Tenant
     calls then touch only the caller's partition, so one global lock can
