@@ -51,9 +51,28 @@ their own sandbox. The proof covers only what sits below the Sentry.
   needs from the nucleus is in [gvisor-host-syscalls.md](gvisor-host-syscalls.md).
 - **Runs as a guest on Arm cloud instances**, so the only hardware is virtio
   plus a virtual interrupt controller and timer. The cloud hypervisor is trusted.
+- **Tenants are multi-core.** A tenant's Sentry and applications run on
+  several cores at once and share address spaces across them. This replaces
+  the earlier rule of one kernel instance per core. Consequences:
+  - Nucleus calls stay atomic: each runs to completion under a lock, so the
+    proofs stay sequential. Tenant code on other cores is already modelled
+    as arbitrary interleaved steps.
+  - The hardware walks page tables on other cores while a call runs, so
+    every page-table change must be a single 64-bit store, and `unmap` must
+    invalidate on all cores (AArch64 broadcast `TLBI ...IS` plus `DSB`)
+    before it returns.
+  - The TLB in the model becomes one TLB per core.
+  - Proposed, not yet decided: a core belongs to one tenant at a time, like
+    a frame. The nucleus then has no scheduler (the tenant schedules its own
+    threads on its cores), a core's TLB only ever holds its tenant's
+    entries, and no cache or predictor is time-shared between tenants. The
+    cost is that cores cannot be oversubscribed.
+  - Proposed, not yet decided: nucleus state is partitioned per tenant, and
+    only the control plane moves frames or cores between tenants. Tenant
+    calls then touch only the caller's partition, so one global lock can
+    later become one lock per tenant without changing the model.
 - **Design rules:** no dynamic allocation in the kernel; non-preemptible,
-  event-driven; one kernel instance per core with tenants pinned to cores;
-  small finite interface; single-threaded shared components (drivers, packet
+  event-driven; small finite interface; single-threaded shared components (drivers, packet
   switch, block partitioner); control-plane configuration checked against the
   invariant before it is applied.
 - **Two-layer structure:** an allocation-free nucleus that checks page
