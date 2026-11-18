@@ -209,7 +209,8 @@ impl Nucleus {
 
     /// Whether tenant `t` may map frame `f` with permissions `p`.
     fn may_map(&self, t: usize, f: usize, p: Perms) -> bool {
-        match self.owner[f] {
+        let owner = self.owner[f];
+        match owner {
             Owner::Tenant(o) => o == t,
             Owner::Image(i) => self.grant[t][i] && !p.w,
             Owner::Free => false,
@@ -257,7 +258,8 @@ impl Nucleus {
                 self.nmap[f] += 1;
             }
             Op::Unmap { l } => {
-                let Some(e) = self.pt[l.t][l.a][l.v] else {
+                let old = self.pt[l.t][l.a][l.v];
+                let Some(e) = old else {
                     return Err(Refused::NotMapped);
                 };
                 self.pt[l.t][l.a][l.v] = None;
@@ -265,7 +267,8 @@ impl Nucleus {
                 hw.tlb_invalidate(l);
             }
             Op::Preempt { t, c } => {
-                let k = match self.cur[c] {
+                let running = self.cur[c];
+                let k = match running {
                     Some((t1, k)) if t1 == t => k,
                     _ => return Err(Refused::NotRunning),
                 };
@@ -273,7 +276,8 @@ impl Nucleus {
                 self.cur[c] = None;
             }
             Op::Dispatch { c, t, k } => {
-                let Some(r) = self.saved[t][k] else {
+                let regs = self.saved[t][k];
+                let Some(r) = regs else {
                     return Err(Refused::NoSavedState);
                 };
                 if self.cur[c].is_some() {
@@ -287,13 +291,15 @@ impl Nucleus {
                 self.saved[t][k] = None;
             }
             Op::ReclaimReq { t, n } => {
-                let after = self.floor[t]
-                    .checked_add(self.debt[t])
-                    .and_then(|x| x.checked_add(n));
-                match after {
-                    Some(need) if need <= self.used[t] => self.debt[t] += n,
-                    _ => return Err(Refused::BelowFloor),
+                // floor + debt + n <= used, without overflow.
+                if self.used[t] < self.floor[t] {
+                    return Err(Refused::BelowFloor);
                 }
+                let above_floor = self.used[t] - self.floor[t];
+                if above_floor < self.debt[t] || above_floor - self.debt[t] < n {
+                    return Err(Refused::BelowFloor);
+                }
+                self.debt[t] += n;
             }
             Op::Stop { t } => {
                 if self.debt[t] == 0 {
@@ -312,7 +318,8 @@ impl Nucleus {
                 // are the only ones to search.
                 for a in 0..NAS {
                     for v in 0..NPAGES {
-                        if matches!(self.pt[t][a][v], Some(e) if e.frame == f) {
+                        let e = self.pt[t][a][v];
+                        if matches!(e, Some(e) if e.frame == f) {
                             self.pt[t][a][v] = None;
                             hw.tlb_invalidate(Loc { t, a, v });
                         }

@@ -34,7 +34,7 @@ MUTANTS = [
     ("dispatch: do not load the registers", "                hw.load_regs(c, r);\n", ""),
     ("dispatch: onto a core that is not idle", "if self.cur[c].is_some() {", "if false {"),
     ("reclaim_req: one frame below the floor",
-     "Some(need) if need <= self.used[t] =>", "Some(need) if need <= self.used[t] + 1 =>"),
+     "above_floor - self.debt[t] < n {", "above_floor - self.debt[t] + 1 < n {"),
     ("stop: a tenant that owes nothing", "if self.debt[t] == 0 {", "if false {"),
     ("reap: a tenant that is not stopped", "if !self.stopped[t] {", "if false {"),
     ("reap: no TLB invalidation",

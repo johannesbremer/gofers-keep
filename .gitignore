@@ -25,3 +25,6 @@ rustc-ice-*.txt
 
 # Lake build output
 .lake
+
+# Nix: garbage-collector root of the development shell
+.nix
