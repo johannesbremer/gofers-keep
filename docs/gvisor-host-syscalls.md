@@ -10,7 +10,8 @@ workloads (step 1, second half) will give the lower bound.
 - gVisor commit `89cacadae21eca4270a8f7c79281d0426d33ac5f` (2026-11-15,
   "Disable CFI checks on executable syscall stubs in arch_prctl"), shallow
   clone in `~/src/gvisor`. It was read only, never built or run.
-- Architecture: arm64, because the nucleus runs on Arm cloud instances. On
+- Architecture: arm64, because arm64 images on arm64 hosts are the first
+  target. On
   amd64 the target set is the same 73 Sentry syscalls (see
   [Architecture differences](#architecture-differences)).
 - Go runtime: gVisor's `go.mod` asks for Go 1.27.3. The runtime syscalls
@@ -23,11 +24,15 @@ workloads (step 1, second half) will give the lower bound.
 
 ## Result
 
-Tenant code will run on a gVisor platform written for the nucleus, not on
-systrap (decided 2026-11-16; see [DESIGN.md](DESIGN.md)). That platform does
-not exist in gVisor yet, so the filter counts use systrap in its place.
-Systrap is gVisor's default Linux platform, and it shows what unmodified
-gVisor needs.
+Since 2026-11-18 the nucleus is a user-space program, and the Sentry runs
+inside its sandbox as translated code (see [DESIGN.md](DESIGN.md)). The
+Sentry never executes a system-call instruction: the translator replaces
+each one with a call. This analysis still says which calls those are.
+
+Tenant code runs on a gVisor platform written for the nucleus, not on
+systrap. That platform does not exist in gVisor yet, so the filter counts
+use systrap in its place. Systrap is gVisor's default Linux platform, and it
+shows what unmodified gVisor needs.
 
 | Set | Distinct syscalls (arm64) |
 |---|---|
@@ -44,12 +49,14 @@ gVisor needs.
 | **With the nucleus platform: syscalls that still need Linux semantics** | **37** |
 
 With the nucleus platform, the 10 systrap syscalls become the contract's
-`map`/`unmap`/`resume`, the 8 I/O syscalls become `tx_pkt`/`rx_pkt`/`blk_read`
-and a console, and the 6 control syscalls become a control-plane channel.
-That leaves **37 Linux-shaped syscalls** (27 Go runtime and 10 Sentry
-services). The nucleus does not implement them: it hands each one back to an
-untrusted shim inside the tenant, which emulates it (decided 2026-11-17; see
-[DESIGN.md](DESIGN.md)). See [Hardest to provide](#hardest-to-provide).
+`map`/`unmap`/`resume`, the 8 I/O syscalls become the contract's I/O calls
+(network, image, console), and the 6 control syscalls become a control
+channel. That leaves **37 Linux-shaped syscalls** (27 Go runtime and 10
+Sentry services). The nucleus does not implement them. An untrusted shim
+inside the sandbox emulates them, and the translator can send the Sentry's
+system calls straight to the shim without entering the nucleus. Only what
+the shim cannot do by itself becomes a contract call. See
+[Hardest to provide](#hardest-to-provide).
 
 ## Reading the argument column
 
@@ -85,7 +92,7 @@ standing in for the nucleus platform, the filter level leaves the base set
 Filter conditions do not say everything. Several base-set syscalls serve
 features that the target lacks, and the netstack's link endpoint, the image
 and the console still use host FDs, which the nucleus replaces with its own
-I/O calls. The table sorts the 73 by what they are used for in the target.
+I/O calls (backed by host files and sockets). The table sorts the 73 by what they are used for in the target.
 "Used" here comes from reading the code, not from tracing.
 
 | Category | Syscalls | In the target |
@@ -187,26 +194,33 @@ Sentry more than it needs in several places:
 
 ## Hardest to provide
 
-Roughly from hardest to easiest. Item 1 is the nucleus's work and is proven.
-Items 2 to 6 are the shim's work: untrusted code inside the tenant, built on
-the nucleus's vCPU, memory, wait and upcall primitives.
+Roughly from hardest to easiest. Item 1 is the nucleus's work and is to be
+proven. Items 2 to 6 are the shim's work: untrusted code inside the sandbox,
+built on the nucleus's thread, memory, wait and upcall primitives.
 
-1. **The trap path.** Emulating systrap would have been the hardest item by
-   far. Systrap is a Linux process model: stub processes forked from a stub
-   master (`clone` with `CLONE_FILES|CLONE_PARENT`), `ptrace` attach and
-   register access including `NT_ARM_TLS`, `seccomp` filters that trap
-   tenant syscalls as `SIGSYS`, signal frames on an alternate stack that the
-   Sentry shares and rewrites (Linux's arm64 `rt_sigframe` exactly, including
-   FPSIMD/SVE records), `SIGSTOP`/`SIGKILL` between processes,
-   `wait4`/`waitid`, seccomp user notifications, and futexes shared across
-   address spaces. The nucleus platform replaces all of it with `resume`:
-   the hardware traps tenant `SVC`s and faults to EL1, and gVisor's platform
-   interface (`pkg/sentry/platform`: `AddressSpace.MapFile`/`Unmap`,
-   `Context.Switch`) maps directly onto `map`/`unmap`/`resume`. What remains
-   hard is `resume` itself: exception entry, saving and restoring the full
-   register state (including FPSIMD/SVE), and switching address spaces with
-   correct TLB maintenance. These are the parts that DESIGN.md already plans
-   to prove at machine-code level.
+1. **Entering and leaving tenant code.** Emulating systrap would have been
+   the hardest item by far. Systrap is a Linux process model: stub processes
+   forked from a stub master (`clone` with `CLONE_FILES|CLONE_PARENT`),
+   `ptrace` attach and register access including `NT_ARM_TLS`, `seccomp`
+   filters that trap tenant syscalls as `SIGSYS`, signal frames on an
+   alternate stack that the Sentry shares and rewrites (Linux's arm64
+   `rt_sigframe` exactly, including FPSIMD/SVE records), `SIGSTOP`/`SIGKILL`
+   between processes, `wait4`/`waitid`, seccomp user notifications, and
+   futexes shared across address spaces. The nucleus platform replaces all
+   of it with `resume`, and gVisor's platform interface
+   (`pkg/sentry/platform`: `AddressSpace.MapFile`/`Unmap`, `Context.Switch`)
+   maps directly onto `map`/`unmap`/`resume`.
+
+   There is no privilege level to trap to. An application's system call is
+   an instruction the translator has already replaced with a call into the
+   nucleus, which hands control back to the Sentry. What remains hard:
+   - The trampolines that enter and leave sandboxed code: they save and
+     restore the full register state (including FPSIMD/SVE), switch to the
+     application's region, and must not trust any register on the way out.
+   - Faults. An application's page fault is a host fault inside the region
+     (a signal, a Mach exception or a Windows exception). The nucleus has to
+     catch it without running on the tenant's stack and hand it to the
+     Sentry. DESIGN.md lists this as the largest risk on Windows.
 2. **Signals for the Sentry's own Go runtime.** `rt_sigaction`,
    `sigaltstack`, `rt_sigprocmask`, `rt_sigreturn` and `tgkill`. The runtime
    uses `SIGURG` for preemption, which `asyncpreemptoff=1` can switch off as
@@ -214,24 +228,25 @@ the nucleus's vCPU, memory, wait and upcall primitives.
    touches tenant memory through it and relies on synchronous
    `SIGSEGV`/`SIGBUS` delivery, where the handler reads the fault address
    and rewrites the PC in the `ucontext`. The shim therefore has to turn
-   the nucleus's fault upcall into a synchronous signal with a
-   Linux-compatible arm64 frame, at least for the fields Go reads.
+   the nucleus's fault upcall (which starts as a host fault, see item 1)
+   into a synchronous signal with a Linux-compatible arm64 frame, at least
+   for the fields Go reads.
 3. **`futex` with timeouts,** together with `nanosleep`, `epoll_pwait`
    timeouts and thread blocking. This is the scheduler interface: the shim
-   schedules the Sentry's threads onto the tenant's vCPUs. With the
-   nucleus platform and no gofer, private futexes are enough.
+   maps the Sentry's threads onto host threads the nucleus gives it. With
+   the nucleus platform and no gofer, private futexes are enough.
 4. **The MemoryFile:** `memfd_create`, `ftruncate`, `fallocate(PUNCH_HOLE)`,
    `mmap(MAP_SHARED)`, `madvise(DONTNEED)`, `mincore`, `mlock`. In nucleus
-   terms this is a sparse per-tenant frame pool with decommit, where one
-   frame is mapped in the Sentry and in a tenant address space at once. That
-   is exactly the frame-release and TLB question listed under "Not modelled
-   yet" in the README.
+   terms this is one sparse host memory object per tenant with decommit,
+   where one page is mapped in the Sentry's region and in an application's
+   region at once. The core's `alloc`, `release`, `map` and `unmap` are the
+   bookkeeping for it.
 5. **Readiness:** `epoll_*`, `eventfd2`, `ppoll` over nucleus objects
    (packet ring, console, timers). This is moderate work, and its semantics
    matter only to the tenant's own Sentry.
 6. **Easy:** `getrandom`, `clock_gettime` (or a vDSO), `getcpu`,
-   `getpid`/`gettid`, `sched_yield`, `membarrier` (the shim kicks the
-   tenant's other vCPUs), `prctl` as a no-op, `exit`/`exit_group`.
+   `getpid`/`gettid`, `sched_yield`, `membarrier` (the shim interrupts the
+   tenant's other threads), `prctl` as a no-op, `exit`/`exit_group`.
 
 ## Architecture differences
 

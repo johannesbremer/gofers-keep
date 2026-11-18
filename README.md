@@ -1,26 +1,30 @@
 # gofers-keep
 
-A multi-tenant container host where each tenant runs under its own gVisor
-Sentry, on top of a small separation kernel (the nucleus), with a
-machine-checked proof that tenants are isolated. The design is in
-[docs/DESIGN.md](docs/DESIGN.md).
+Runs unmodified Docker images natively on macOS, Windows, Linux and FreeBSD
+as an ordinary user-space program, with a machine-checked proof that a
+container cannot leave its sandbox. Each tenant runs under its own gVisor
+Sentry inside a software sandbox, and a small proven nucleus stands between
+the sandbox and the host. The design is in [docs/DESIGN.md](docs/DESIGN.md).
 
-Three parts fit together:
+Nothing runs a container yet. What exists is the proof side:
 
-- **The model** (`lean/`): the nucleus's operations in Lean, with a proof
-  that tenants cannot interfere with each other or learn about each other.
-- **The core** (`nucleus/`): the same operations in Rust, `no_std`, without
-  allocation or `unsafe`.
-- **The refinement proof** (`refinement/`): Aeneas translates the Rust core
-  to Lean, and every operation is proven to behave as the model's. So the
-  model's noninterference theorem holds for the Rust code.
+- **The sandbox rules** (`sfi/`): a first proof, on a toy arm64 machine,
+  that code accepted by the checker cannot load, store or jump outside its
+  sandbox.
+- **The nucleus core** (`nucleus/`, `lean/`, `refinement/`): the operations
+  the nucleus offers, as a Lean model, a Rust implementation, and a proof
+  that the Rust code behaves as the model.
 
-What the proof assumes, and what it does not cover, is listed under
-[Limits](#limits). The call contract (`contract/`) is older: it covers six
-calls for one address space per tenant and is not connected to the core yet.
+The core and its model were written for an earlier design in which the
+nucleus was an OS kernel serving many tenants (until 2026-11-18). The proofs
+still hold. Which of them still matter in user space is listed under
+[Limits](#limits) and in the design notes. The call contract (`contract/`)
+is older still and not connected to the core.
 
 | Path | What it is | Status |
 |---|---|---|
+| `sfi/Sfi.lean` | Toy arm64 machine (15 instruction forms), a checker that judges each instruction on its own, and the proof that checked code stays in its sandbox over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only |
+| `tools/sfi_mutants.py` | Drops or weakens one checker rule at a time (33 mutants) and expects the proof to fail | All 33 fail |
 | `abi/abi.json` | Machine-readable contract, generated from `CALLS` and checked in | Drift-checked by a test |
 | `contract/` | Rust crate: `CALLS`, table-driven `decode`, `Call`, the `HostAbi` trait, `dispatch` | `cargo test` passes |
 | `contract/tests/isolation.rs` | Toy nucleus fuzzed with 200k random raw calls from other tenants; checks `Inv` and the victim's view after each call | Passes |
@@ -43,6 +47,9 @@ with flakes enabled, then:
 ```sh
 nix develop                             # Lean, Rust, Charon, Aeneas at pinned versions
 
+cd sfi && lean Sfi.lean                 # check the sandbox proof
+tools/sfi_mutants.py                    # mutation tests for the checker rules, about 15 s
+
 cd nucleus && cargo test                # core against the Lean model; rechecks the proofs
 cd lean && lake build                   # check the model's proofs, build the oracle
 tools/translate_core.sh                 # Rust core to Lean (refinement/Nucleus), with Aeneas
@@ -55,7 +62,36 @@ cd contract && cargo test               # call contract and decoder
 cd contract && UPDATE_ABI=1 cargo test  # accept a reviewed contract change
 ```
 
-## The model's main result
+## The sandbox result
+
+```lean
+theorem step_safe (L : Layout) (cpu : Cpu) {s : State} (h : Inv L s) :
+    Safe L (step L cpu s)
+
+theorem run_safe (L : Layout) (cpu : Cpu) {s : State} (h : Inv L s) (es : List Event) :
+    (∀ a ∈ (run L cpu s es).accesses, inRegion L a) ∧
+    (∀ s', (run L cpu s es).final = some s' → Inv L s')
+```
+
+`Inv` says: the reserved registers hold valid values (the two base
+registers, two data-address registers, two code-address registers), the
+program counter is in the code cache, and the checker accepts every
+instruction in the code cache where it stands.
+
+`Safe` says what one step may do: run and keep `Inv`, with every load and
+store inside the tenant's region; or fault on the guard zone; or enter the
+nucleus (`svc`, `dc cvau`, `ic ivau`, `isb`) with `Inv` still holding.
+
+`run_safe` extends this to arbitrary runs. Between any two steps of the
+tenant, the nucleus may be asked to install any instruction anywhere in the
+code cache; it does so only if the checker accepts it. Whatever happens,
+every address the tenant loads or stores is inside its region, and unless
+the tenant faulted the final state satisfies `Inv`.
+
+The machine itself does not protect anything: a load or store outside
+region and guard zone is carried out. Only the checker stands in the way.
+
+## The core's model: main result
 
 ```lean
 theorem noninterference {u} (ops ops' : List Op) {s s' : State} (h : Inv s) (h' : Inv s')
@@ -135,24 +171,54 @@ underflow, which abort a Rust program.
 
 ## Limits
 
-What the proof for the code assumes:
+Of the sandbox proof:
+
+- **A toy machine.** Fifteen decoded instruction forms, not arm64's
+  encodings. Registers hold natural numbers, without 64-bit wrap-around.
+  Every access is eight bytes at one address. The reserved registers are a
+  choice of the toy; `x18` in particular cannot be used on macOS and
+  Windows.
+- **`svc` stands for the call into the nucleus.** Real accepted code
+  contains no `svc`: the translator emits a jump to a trampoline, and the
+  real checker has to reject `svc` and the cache-maintenance instructions.
+- **The code cache is not writable by the tenant.** In the model stores
+  never change code. On a real host that is a memory-protection fact.
+- **One thread.** Other cores appear only as instructions being installed
+  between steps.
+- **No checker code.** The rules exist in Lean only; there is no Rust
+  checker, translator, trampoline or host layer yet.
+
+Of the core, after the move to user space:
+
+- **Keep their meaning:** the refinement proof (the Rust core behaves as
+  the model, never panics, refuses out-of-range operations), and
+  `reach_owned`, `image_readonly` and `free_unreachable`.
+- **No longer the main theorem:** `noninterference` and
+  `core_noninterference` separate tenants inside one nucleus. Now each
+  tenant has its own host process, and the host separates them.
+- **Irrelevant to our code now:** everything about TLBs, cores and
+  scheduling (`preempt`, `dispatch`), and reclaim (`reclaimReq`, `stop`,
+  `reap`). The host kernel does these.
+- **Missing:** regions as address ranges, and the theorem that the
+  nucleus's host calls touch only the tenant's own resources.
+
+What the refinement proof assumes:
 
 - **The hardware.** `hwModel` in `refinement/Refinement/Basic.lean` says what
   the five hardware operations the core calls do: zero a frame, write a
   frame, invalidate a TLB entry on all cores, read and load a core's
-  registers. `hwStep` says what the hardware does on its own. The shell that
-  implements them is not written.
+  registers. `hwStep` says what the hardware does on its own. In user space
+  these become host calls; the layer that makes them is not written.
 - **Aeneas and Charon.** The proof is about their translation of the Rust
   code. They are not verified, and neither is the Rust compiler.
 - **The sizes.** The proof is for the core's current sizes (3 tenants, 8
   frames, 2 cores, 2 address spaces of 3 pages each), which appear as numbers
   in the proofs. Other sizes need those numbers changed.
-- **Page tables are arrays.** The core's page table is a Rust array, not the
-  tree the hardware walks.
 - **Atomic operations.** Each operation of the core is one step. The lock
-  that makes this true on several cores is not modelled.
+  that makes this true when several threads call the core is not modelled.
 
-What the model leaves out:
+What the core's model leaves out (several of these no longer matter in user
+space, see above):
 
 - Counting. The model trusts the nucleus's count of a tenant's frames, and
   does not prove that a tenant below its floor can always allocate (that
