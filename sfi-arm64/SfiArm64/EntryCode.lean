@@ -30,4 +30,11 @@ def entryCode : List (BitVec 32) := [
   0xD61F0300#32  -- br   x24
 ]
 
+/-- The entry slot, the first word of the code cache: `b` to the entry
+code, which starts one page (16384 bytes) before the code cache. -/
+def slotWord : BitVec 32 := 0x17FFF000#32
+
+/-- How far the entry slot jumps: 16384 bytes back. -/
+def slotOffset : BitVec 64 := 0xFFFFFFFFFFFFC000#64
+
 end SfiArm64

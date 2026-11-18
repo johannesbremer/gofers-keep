@@ -6,6 +6,7 @@
 import SfiArm64.Run
 import SfiArm64.Install
 import SfiArm64.Example
+import SfiArm64.Entry
 
 /-- info: 'SfiArm64.decode_agree' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
@@ -50,3 +51,15 @@ import SfiArm64.Example
 /-- info: 'SfiArm64.move_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms SfiArm64.move_frame
+
+/-- info: 'SfiArm64.entry_call' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.entry_call
+
+/-- info: 'SfiArm64.entry_return' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.entry_return
+
+/-- info: 'SfiArm64.entry_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.entry_inv

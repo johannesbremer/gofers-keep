@@ -46,3 +46,29 @@ fn the_binary_has_the_entry_code_of_the_proofs() {
     // The way out of the sandbox starts right after them.
     assert_eq!(tramp::blob_exit_offset(), 4 * proven.len() as u64);
 }
+
+#[test]
+fn the_entry_slot_is_the_slot_of_the_proofs() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../sfi-arm64/SfiArm64/EntryCode.lean"
+    );
+    let lean = std::fs::read_to_string(path).unwrap();
+    let hex = |name: &str| {
+        let def = lean.split(name).nth(1).expect(name);
+        let at = def.find(":= 0x").expect(name) + 5;
+        let digits: String = def[at..]
+            .chars()
+            .take_while(|c| c.is_ascii_hexdigit())
+            .collect();
+        u64::from_str_radix(&digits, 16).unwrap()
+    };
+    let host = keep::host::HostLayer::reserve(tramp::blob()).unwrap();
+    let slot = unsafe { core::ptr::read(host.cache.code_base as *const u32) };
+    assert_eq!(slot as u64, hex("def slotWord"));
+    // The entry code starts where the slot jumps to.
+    assert_eq!(
+        host.cache.entry_code,
+        host.cache.code_base.wrapping_add(hex("def slotOffset"))
+    );
+}

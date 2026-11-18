@@ -371,12 +371,23 @@ machine at hand.
    - Entry into the nucleus, which the main theorems leave out.
 4. **Grow the whitelist and the nucleus's services** until a static C
    program runs, then threads and signals, then the shim and the Sentry.
-5. **The entry code at machine-code level.** In work. The entry code is
-   11 instructions, and what it has to do is stated in Lean (`Started`,
-   `Resumed` in `refinement/CheckerProof/Gate.lean`). To prove on the
-   Arm64 engine: from the entry slot the machine reaches the address the
-   handler returned with `x25` to `x28` and `sp` as they were. Then the
-   start of the sandbox and the fault path.
+5. **The entry code at machine-code level.** Done for an entry and back.
+   `sfi-arm64/SfiArm64/Entry.lean` runs the entry slot and the 11
+   instructions of entry code on the engine's semantics, and
+   `gate_entry_inv` joins that with the gate's proof: from a state that
+   satisfies the invariant at the entry slot, the machine reaches the
+   handler, and when the handler returns the address the gate gave, the
+   machine reaches that address in a state that satisfies the invariant
+   again. Tests check that the binary has the words the proof is about.
+   Assumed of the handler: it calls the gate and nothing else, and it keeps
+   to the host's calling convention (`sp` and `x25` to `x28` kept, return
+   to the caller). Open:
+   - The start of the sandbox (`keep_enter`) and the way out, in the same
+     manner.
+   - The fault path.
+   - One theorem about a single run of the real machine, with tenant steps
+     and entries in one sequence. Needs that the engine's step is
+     deterministic, or an invariant for the states inside the entry code.
 6. **Revise the model and the core** for user space, as listed above, and
    route the call contract (`contract/`) into the core.
 7. **The other hosts:** Linux on arm64 next, then Windows on Arm, which

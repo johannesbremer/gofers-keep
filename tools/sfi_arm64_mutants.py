@@ -7,6 +7,9 @@ about the layout (sfi-arm64/SfiArm64/Layout.lean). The proofs in sfi-arm64/
 must then fail. A mutant that still checks means the theorems do not depend
 on that rule.
 
+The last group is about the nucleus's entry code (Entry.lean): another
+instruction in its place, or less assumed of the handler and the frame.
+
 The work is done on a copy in a temporary directory. The copy shares the
 fetched engine (sfi-arm64/.lake/packages), so the engine is not fetched or
 built again. Run `lake build` in sfi-arm64/ once before.
@@ -25,7 +28,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 RULES = "sfi/Sfi/Rules.lean"
 WORD = "sfi/Sfi/Word.lean"
 LAYOUT = "sfi-arm64/SfiArm64/Layout.lean"
-FILES = [RULES, WORD, LAYOUT]
+ENTRY = "sfi-arm64/SfiArm64/Entry.lean"
+ENTRY_CODE = "sfi-arm64/SfiArm64/EntryCode.lean"
+FILES = [RULES, WORD, LAYOUT, ENTRY, ENTRY_CODE]
 
 RESERVED = "r == RT || r == RS || r == RA || r == RC || r == RB || r == LR || r == X18 || r == SP"
 ADD_RULE = """    (if d == RA || d == RS then b == RB && sh == 0
@@ -141,6 +146,38 @@ MUTANTS = [
      "acceptsWord L a w = true ∨ w = 0#32", "acceptsWord L a w = true ∨ w = w"),
     ("code cache: a system call may be in it",
      "acceptsWord L a w = true ∨ w = 0#32", "acceptsWord L a w = true ∨ w = 0xD4000001#32"),
+    # The entry code, and what its proof assumes of the handler and the frame.
+    ("entry code: the target is taken from x1",
+     "0xAA0003F8#32, -- mov  x24, x0", "0xAA0103F8#32, -- mov  x24, x1"),
+    ("entry code: jumps through x0, not through the guarded register",
+     "0xD61F0300#32  -- br   x24", "0xD61F0000#32  -- br   x0"),
+    ("entry code: the link register is not set",
+     "0xAA0003FE#32, -- mov  x30, x0", "0xAA0003F1#32, -- mov  x17, x0"),
+    ("entry code: the handler's address from another slot of the frame",
+     "0xF94003F1#32, -- ldr  x17, [sp]", "0xF9400FF1#32, -- ldr  x17, [sp, #24]"),
+    ("entry slot: jumps somewhere else",
+     "def slotOffset : BitVec 64 := 0xFFFFFFFFFFFFC000#64",
+     "def slotOffset : BitVec 64 := 0xFFFFFFFFFFFFC004#64"),
+    ("handler: need not keep x28 (region base)",
+     "rb : greg r RB = greg c RB", "rb : greg r RB = greg r RB"),
+    ("handler: need not keep x27 (code base)",
+     "rc : greg r RC = greg c RC", "rc : greg r RC = greg r RC"),
+    ("handler: need not keep x26 (data address)",
+     "ra : greg r RA = greg c RA", "ra : greg r RA = greg r RA"),
+    ("handler: need not keep x25 (guest stack pointer)",
+     "rs : greg r RS = greg c RS", "rs : greg r RS = greg r RS"),
+    ("handler: need not keep sp", "  sp : r.sp = c.sp\n", "  sp : r.sp = r.sp\n"),
+    ("handler: need not return to its caller",
+     "pc : r.pc = greg c LR", "pc : r.pc = r.pc"),
+    ("handler: may return any address",
+     "target : validPc L (greg r 0).toNat", "target : validPc L (greg r 0).toNat ∨ True"),
+    ("handler: may leave anything in the code cache",
+     "  codeOk : CodeOk progS L r.mem\n", "  codeOk : CodeOk progS L r.mem ∨ True\n"),
+    ("frame: need not be writable",
+     "rw : ∀ i, i < 32 → m.perm (F + BitVec.ofNat 64 i) = some Perm.rw",
+     "rw : ∀ i, i < 32 → m.perm (F + BitVec.ofNat 64 i) = some Perm.ro"),
+    ("frame: sp need not be a multiple of 16",
+     "aligned : F.toNat % 16 = 0", "aligned : F.toNat % 8 = 0"),
 ]
 
 

@@ -60,9 +60,11 @@ is older still and not connected to the core.
 | `translator/` | Rewrites guest arm64 code, a block at a time, into code the checker accepts. Untrusted; safe Rust without `unsafe` | `cargo test` passes: for 200k random guest blocks the checker accepts every emitted word |
 | `supervisor/` | Finds or translates the block for a guest address and emulates the system calls `write` and `exit`. Untrusted; safe Rust without `unsafe`, acts only through the gate | Tested through `keep/` |
 | `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. Holds what is trusted and not proven: the host layer (region, code cache), 11 instructions of entry code in assembly, the start of the sandbox, and the fault handler | `cargo test` passes: seven guest programs, and the gate refusing ten kinds of bad words |
-| `sfi-arm64/SfiArm64/EntryCode.lean` | The 11 instruction words of the entry code, for the proof about it that is in work | A test of `keep/` checks that the binary has exactly these words |
+| `sfi-arm64/SfiArm64/EntryCode.lean` | The 11 instruction words of the entry code and the word of the entry slot | Tests of `keep/` check that the binary and the code cache have exactly these words |
+| `sfi-arm64/SfiArm64/Entry.lean` | The entry code run on the engine's arm64 semantics: from the entry slot to the call of the handler (`entry_call`), from its return back into the sandbox (`entry_return`), and that an entry into the nucleus and back keeps the invariant if the handler does its part (`entry_inv`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
+| `refinement/CheckerProof/Entry.lean` | The handler's part discharged by the gate's proof (`gate_entry_inv`): machine code of the entry code and Rust of the gate in one theorem | Checked by Lean in one session with both proofs, same three axioms |
 | `guest/` | Guest programs in arm64 assembly, built as static Linux executables by `guest/build.sh` | Built by the tests of `keep/` |
-| `tools/sfi_arm64_mutants.py` | Drops or weakens one checker rule, one whitelist entry or one layout assumption at a time (51 mutants) and expects the proof in `sfi-arm64/` to fail | All 51 fail |
+| `tools/sfi_arm64_mutants.py` | Drops or weakens one checker rule, one whitelist entry or one layout assumption at a time (51 mutants), and puts another instruction into the entry code or assumes less of the handler and the frame (15 mutants), and expects the proof in `sfi-arm64/` to fail | All 66 fail |
 | `abi/abi.json` | Machine-readable contract, generated from `CALLS` and checked in | Drift-checked by a test |
 | `contract/` | Rust crate: `CALLS`, table-driven `decode`, `Call`, the `HostAbi` trait, `dispatch` | `cargo test` passes |
 | `contract/tests/isolation.rs` | Toy nucleus fuzzed with 200k random raw calls from other tenants; checks `Inv` and the victim's view after each call | Passes |
@@ -95,7 +97,7 @@ tools/checker_mutants.py                # mutation tests for the checker and the
 tools/sfi_mutants.py                    # mutation tests for the checker rules, about 1 min
 
 cd sfi-arm64 && lake build              # check the sandbox proof on the engine's arm64 semantics; fetches the engine the first time (about 1 min)
-tools/sfi_arm64_mutants.py              # mutation tests for it, about 5 min
+tools/sfi_arm64_mutants.py              # mutation tests for it, about 8 min
 
 cd nucleus && cargo test                # core against the Lean model; rechecks the proofs
 cd lean && lake build                   # check the model's proofs, build the oracle
@@ -320,7 +322,9 @@ says who supplies each thing it assumes.
 | Words enter the code cache only through `may_install` | The gate's `install` | Yes, of the Rust code |
 | Whatever untrusted code does in the nucleus keeps the code cache, the permissions and the nucleus's memory as the invariant asks | The gate | Yes, of the Rust code (`calls_keep`) |
 | The sandbox starts with the right registers and goes on only at an address of the code cache | The gate's `start` and `resume` | Yes, of the Rust code |
-| The entry code puts those values into the machine and keeps the other registers the sandbox relies on | 11 instructions of assembly and the handler in `keep/` | No, tested |
+| An entry into the nucleus and back keeps the invariant | The entry slot and the 11 instructions of entry code, with the gate | Yes, of the machine code as assembled, on the engine's model (`gate_entry_inv`) |
+| The handler returns the address the gate's `resume` gave, and keeps `sp` and `x25` to `x28` as the host's calling convention says | About ten lines of Rust in `keep/`, compiled | Assumed (the Rust compiler) |
+| The first entry puts the gate's `start` values into the machine | `keep_enter`, 19 instructions of assembly in `keep/` | No, tested |
 | The memory is mapped as the layout says when the sandbox starts | The host layer in `keep/` | No, tested |
 | A fault ends the run | The fault handler in `keep/` | No, tested |
 | Untrusted code can do nothing but call the gate | Rust: no `unsafe` in translator and supervisor, private fields | Assumed (the Rust compiler) |
@@ -338,10 +342,14 @@ What the run does not have yet:
   installed, an entry slot where the nucleus takes over. That the process
   starts in such a state, and that the CPU does at an entry slot what the
   theorem's entry point does, rests on the trusted code below.
-- **Proofs of the trusted code in `keep/`:** the entry code, the start of
-  the sandbox, the fault handler and the memory setup. What the entry code
-  has to do for the theorem is stated in Lean (`Started`, `Resumed`): put
-  the gate's values into the registers and keep `x25` to `x28`.
+- **Proofs of the rest of the trusted code in `keep/`:** the start of the
+  sandbox (`keep_enter`, for which `Started` says what it has to do), the
+  way out, the fault handler and the memory setup. The entry code itself is
+  proven.
+- **One theorem about one run of the real machine.** `gate_entry_inv` is
+  about one entry and `rust_run_inv` about runs in which an entry is one
+  step. They are not yet put together into a statement about a single run
+  of the engine's machine from start to end.
 - **Threads.** One thread; the registers kept in memory are at one fixed
   place in the region.
 - **Most of arm64 and of Linux.** The translator knows the 64-bit integer

@@ -42,6 +42,11 @@
   written), and the word at an entry point of the nucleus is not looked
   at.
 
+  The nucleus's entry code is run on the engine in `Entry.lean`:
+  `entry_inv` is the condition on entry points above, proven of the entry
+  slot and the entry code as assembled, with the handler's part as an
+  assumption (`Returned`).
+
   What is not covered is listed in the README.
 
   Check with `lake build` inside `nix develop`; see `lakefile.lean` for
@@ -55,4 +60,5 @@ import SfiArm64.Step
 import SfiArm64.Run
 import SfiArm64.Install
 import SfiArm64.Example
+import SfiArm64.Entry
 import SfiArm64.Axioms
