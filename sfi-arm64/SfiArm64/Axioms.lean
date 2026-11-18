@@ -63,3 +63,7 @@ import SfiArm64.Entry
 /-- info: 'SfiArm64.entry_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms SfiArm64.entry_inv
+
+/-- info: 'SfiArm64.start_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.start_run

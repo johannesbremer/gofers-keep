@@ -371,8 +371,9 @@ machine at hand.
    - Entry into the nucleus, which the main theorems leave out.
 4. **Grow the whitelist and the nucleus's services** until a static C
    program runs, then threads and signals, then the shim and the Sentry.
-5. **The entry code at machine-code level.** Done for an entry and back.
-   `sfi-arm64/SfiArm64/Entry.lean` runs the entry slot and the 11
+5. **The entry code at machine-code level.** Done for the first entry and
+   for an entry and back.
+   `sfi-arm64/SfiArm64/Entry.lean` runs the entry slot and the 10
    instructions of entry code on the engine's semantics, and
    `gate_entry_inv` joins that with the gate's proof: from a state that
    satisfies the invariant at the entry slot, the machine reaches the
@@ -381,9 +382,17 @@ machine at hand.
    again. Tests check that the binary has the words the proof is about.
    Assumed of the handler: it calls the gate and nothing else, and it keeps
    to the host's calling convention (`sp` and `x25` to `x28` kept, return
-   to the caller). Open:
-   - The start of the sandbox (`keep_enter`) and the way out, in the same
-     manner.
+   to the caller). `gate_start_inv` does the same for the first entry: the
+   8 instructions of start code, run with the values of the gate's
+   `start`, reach a state that satisfies the invariant. Two choices keep
+   these proofs small:
+   - The handler's address is a word on the entry code's page, not on the
+     stack. That page cannot be written, so nothing has to be proven about
+     who may have changed the address.
+   - The start code gets its values in registers and touches no memory.
+   Open:
+   - The way out of the sandbox (the code that restores the host's
+     registers and returns).
    - The fault path.
    - One theorem about a single run of the real machine, with tenant steps
      and entries in one sequence. Needs that the engine's step is

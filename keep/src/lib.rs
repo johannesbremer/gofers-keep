@@ -33,10 +33,9 @@ use checker::CODE_SIZE;
 use checker::DATA_SIZE;
 use checker::gate::Gate;
 use host::{GUARD, HostLayer, PAGE};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 pub use supervisor::Stop;
 use supervisor::Supervisor;
-use tramp::{Frame, Start};
 use translator::CTX;
 
 /// Guest address of the top of the initial stack, and its size.
@@ -61,12 +60,14 @@ pub struct Keep {
 static CODE_LO: AtomicU64 = AtomicU64::new(0);
 static CODE_HI: AtomicU64 = AtomicU64::new(0);
 static BLOB_EXIT: AtomicU64 = AtomicU64::new(0);
+// For the handler and the fault handler: the sandbox that is running.
+static RUNNING: AtomicPtr<Keep> = AtomicPtr::new(core::ptr::null_mut());
 
 impl Keep {
     /// Set up a sandbox and load the program `file` into it.
     pub fn load(file: &[u8], arg0: &str) -> Result<Keep, String> {
         let io = |what: &str, e: std::io::Error| format!("{what}: {e}");
-        let mut host = HostLayer::reserve(tramp::blob())
+        let mut host = HostLayer::reserve(&tramp::blob(handler))
             .map_err(|e| io("reserving the region and the code cache", e))?;
         let layout = checker::layout(host.region.base, GUARD, host.cache.code_base)
             .ok_or("the host placed the region or the code cache where no layout is possible")?;
@@ -107,22 +108,15 @@ impl Keep {
         let Some(regs) = self.gate.start(self.stack, target) else {
             return Stop::Denied;
         };
-        let start = Start {
-            handler: handler as extern "C" fn(*mut Keep) -> u64 as usize as u64,
-            ctx: self as *mut Keep as u64,
-            rt: regs.rt,
-            rs: regs.rs,
-            ra: regs.ra,
-            rc: regs.rc,
-            rb: regs.rb,
-        };
         let layout = self.gate.layout();
         CODE_LO.store(layout.code_base, Ordering::SeqCst);
         CODE_HI.store(layout.code_base + CODE_SIZE, Ordering::SeqCst);
         BLOB_EXIT.store(self.blob_exit, Ordering::SeqCst);
         install_fault_handler();
         self.stop = None;
-        unsafe { tramp::keep_enter(&start) };
+        RUNNING.store(self, Ordering::SeqCst);
+        unsafe { tramp::keep_enter(regs.rt, regs.rs, regs.ra, regs.rc, regs.rb) };
+        RUNNING.store(core::ptr::null_mut(), Ordering::SeqCst);
         self.stop
             .take()
             .expect("sandboxed code stopped without a reason")
@@ -169,8 +163,8 @@ fn initial_stack(host: &mut HostLayer, arg0: &str) -> Option<u64> {
 /// Called by the entry code, on the nucleus's stack. The supervisor
 /// proposes where the sandbox goes on, and the gate decides: the result is
 /// an address from `Gate::resume`, or 0 to leave the sandbox.
-extern "C" fn handler(keep: *mut Keep) -> u64 {
-    let keep = unsafe { &mut *keep };
+extern "C" fn handler() -> u64 {
+    let keep = unsafe { &mut *RUNNING.load(Ordering::SeqCst) };
     let stop = match keep.supervisor.entered(&mut keep.gate) {
         Ok(target) => match keep.gate.resume(target) {
             Some(addr) => return addr,
@@ -196,8 +190,7 @@ extern "C" fn on_fault(signal: i32, info: *mut libc::siginfo_t, uc: *mut libc::c
             libc::signal(signal, libc::SIG_DFL);
             return;
         }
-        let frame = ss.__sp as *const Frame;
-        let keep = &mut *((*frame).ctx as *mut Keep);
+        let keep = &mut *RUNNING.load(Ordering::SeqCst);
         let addr = (*info).si_addr as u64;
         keep.stop = Some(match keep.guest_addr(addr) {
             Some(g) => Stop::Fault {

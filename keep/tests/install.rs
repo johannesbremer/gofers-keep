@@ -9,7 +9,7 @@ use keep::tramp;
 
 #[test]
 fn the_gate_refuses_what_the_checker_refuses() {
-    let host = HostLayer::reserve(tramp::blob()).unwrap();
+    let host = HostLayer::reserve(tramp::blob_template()).unwrap();
     let (base, code_base) = (host.region.base, host.cache.code_base);
     let l = layout(base, GUARD, code_base).unwrap();
     let mut gate = Gate::new(l, host);
