@@ -1,0 +1,3 @@
+.lake
+# Holds the absolute path of the engine clone.
+lake-manifest.json
