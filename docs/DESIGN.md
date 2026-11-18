@@ -58,9 +58,11 @@ gets an attacker that tenant. The proof covers the nucleus alone.
 | Cache and branch-predictor channels | No. They are outside any model of the instruction set |
 | Availability beyond the floor and the bound on calls | No |
 
-The confidentiality row needs a two-run statement: two states that look the
+The first three rows are one two-run statement: two states that look the
 same to a tenant keep looking the same to it, whatever the other tenants do.
-The current Lean theorem only states integrity.
+The Lean model proves it as `noninterference`. The floor row is proven in
+part: a tenant at or below its floor is never stopped and never loses a
+frame, but not yet that it can always allocate up to its floor.
 
 ## Nucleus interface
 
@@ -208,7 +210,8 @@ which is a mitigation, not a proof.
 
 1. Rework the Lean model for this design: cores and vCPUs with register
    state, the context switch, `alloc` and reclaim with floors, image
-   frames, and the two-run confidentiality theorem.
+   frames, and the two-run confidentiality theorem. Done; what the model
+   still leaves out is listed in the README.
 2. Bring the contract, the fuzzer and the Verus code level with the model,
    with the core written as a pure state machine.
 3. Trace real workloads on Linux to see which of the 37 syscalls the shim
