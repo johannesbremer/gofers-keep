@@ -21,7 +21,7 @@ set_option maxRecDepth 2048
 namespace nucleus
 
 /-- [nucleus::Perms]
-    Source: 'src/lib.rs', lines 36:0-40:1
+    Source: 'src/lib.rs', lines 38:0-42:1
     Visibility: public -/
 structure Perms where
   r : Bool
@@ -29,14 +29,14 @@ structure Perms where
   x : Bool
 
 /-- [nucleus::Pte]
-    Source: 'src/lib.rs', lines 43:0-46:1
+    Source: 'src/lib.rs', lines 45:0-48:1
     Visibility: public -/
 structure Pte where
   frame : Std.Usize
   perms : Perms
 
 /-- [nucleus::Loc]
-    Source: 'src/lib.rs', lines 50:0-54:1
+    Source: 'src/lib.rs', lines 52:0-56:1
     Visibility: public -/
 structure Loc where
   t : Std.Usize
@@ -44,7 +44,7 @@ structure Loc where
   v : Std.Usize
 
 /-- [nucleus::Owner]
-    Source: 'src/lib.rs', lines 63:0-68:1
+    Source: 'src/lib.rs', lines 65:0-70:1
     Visibility: public -/
 @[discriminant isize]
 inductive Owner where
@@ -53,7 +53,7 @@ inductive Owner where
 | Image : Std.Usize → Owner
 
 /-- Trait declaration: [nucleus::Hw]
-    Source: 'src/lib.rs', lines 77:0-84:1
+    Source: 'src/lib.rs', lines 79:0-86:1
     Visibility: public -/
 structure Hw (Self : Type _) where
   zero_frame : Self → Std.Usize → Result Self
@@ -63,7 +63,7 @@ structure Hw (Self : Type _) where
   load_regs : Self → Std.Usize → Std.U64 → Result Self
 
 /-- [nucleus::Op]
-    Source: 'src/lib.rs', lines 89:0-100:1
+    Source: 'src/lib.rs', lines 91:0-102:1
     Visibility: public -/
 @[discriminant isize]
 inductive Op where
@@ -79,7 +79,7 @@ inductive Op where
 | ImgLoad : Std.Usize → Std.Usize → Std.U64 → Op
 
 /-- [nucleus::Refused]
-    Source: 'src/lib.rs', lines 121:0-137:1
+    Source: 'src/lib.rs', lines 123:0-139:1
     Visibility: public -/
 @[discriminant isize]
 inductive Refused where
@@ -100,7 +100,7 @@ inductive Refused where
 | NotStopped : Refused
 
 /-- [nucleus::Nucleus]
-    Source: 'src/lib.rs', lines 139:0-153:1
+    Source: 'src/lib.rs', lines 141:0-155:1
     Visibility: public -/
 structure Nucleus where
   limit : Array Std.U32 3#usize

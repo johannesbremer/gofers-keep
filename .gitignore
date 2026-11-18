@@ -28,3 +28,5 @@ rustc-ice-*.txt
 
 # Nix: garbage-collector root of the development shell
 .nix
+
+__pycache__

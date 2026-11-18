@@ -163,7 +163,8 @@ impl TrapEvent {
 
 /// The nucleus side of the contract, for one calling tenant. Isolation must
 /// hold for every implementation's behaviour on every input, so the trait only
-/// fixes the shape; the Verus specs in `verus/nucleus.rs` fix the meaning.
+/// fixes the shape. The meaning of the nucleus's operations is fixed by the
+/// Lean model (`lean/HostAbi.lean`), which this older contract predates.
 pub trait HostAbi {
     fn map(&mut self, va: VPage, frame: FrameHandle, perms: Perms) -> Result<(), Errno>;
     fn unmap(&mut self, va: VPage) -> Result<(), Errno>;

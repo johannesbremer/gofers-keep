@@ -7,6 +7,8 @@
 //! The reference for its behaviour is the Lean model in `lean/HostAbi.lean`.
 //! `tests/model.rs` runs both on the same operations and compares their whole
 //! state after each one, so a difference in either shows up in `cargo test`.
+//! `refinement/` proves that every function here behaves as the model: after
+//! a change, run `tools/translate_core.sh` and `lake build` there.
 //!
 //! Where the core differs from the model on purpose:
 //! * the model's state is unbounded; the core has fixed sizes and refuses

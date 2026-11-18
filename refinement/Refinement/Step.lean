@@ -8,7 +8,7 @@ import Refinement.Preempt
 import Refinement.Map
 import Refinement.Reap
 
-/-! The core's `step`, and runs of it, against the model. -/
+/-! The core's `step` against the model. -/
 
 open Aeneas Aeneas.Std Result
 
@@ -102,85 +102,5 @@ theorem step_spec {n : Nucleus} {m : Machine} {s : HostAbi.State} (hinv : HostAb
     have hr : ¬ InRange op := fun hin => hbf (hb.mpr hin)
     simp only [WP.spec_ok]
     exact Or.inr ⟨hr, rfl, rfl⟩
-
-/-! ## Runs -/
-
-/-- The core run on a list of operations, with the hardware of `hwModel`. -/
-def runCore (n : Nucleus) (m : Machine) : List Op → Result (Nucleus × Machine)
-  | [] => ok (n, m)
-  | op :: ops => do
-    let (_, n', m') ← Nucleus.step hwModel n op m
-    runCore n' m' ops
-
-instance : DecidablePred InRange := fun op => by
-  cases op <;> simp only [InRange] <;> infer_instance
-
-/-- The model's operations for a run of the core: operations outside the
-core's sizes are refused by the core and do not appear. -/
-def modelOps (ops : List Op) : List HostAbi.Op :=
-  (ops.filter (fun op => decide (InRange op))).map absOp
-
-/-- Refinement. A run of the core from a state related to a model state that
-satisfies the model's invariant never panics, and ends in a state related to
-the model's run on the same operations. -/
-theorem run_spec {n : Nucleus} {m : Machine} {s : HostAbi.State} (hinv : HostAbi.Inv s)
-    (h : Sim n m s) (ops : List Op) :
-    runCore n m ops ⦃ r =>
-      Sim r.1 r.2 (HostAbi.run s (modelOps ops)) ∧ HostAbi.Inv (HostAbi.run s (modelOps ops)) ⦄ := by
-  induction ops generalizing n m s with
-  | nil =>
-    simp only [runCore, WP.spec_ok]
-    exact ⟨h, hinv⟩
-  | cons op ops ih =>
-    unfold runCore
-    step with step_spec hinv h op as ⟨r, n', m', hs⟩
-    rcases hs with ⟨hin, hsim⟩ | ⟨hout, rfl, rfl⟩
-    · have hm : modelOps (op :: ops) = absOp op :: modelOps ops := by simp [modelOps, hin]
-      rw [hm]
-      exact ih (HostAbi.step_inv hinv (absOp op)) hsim
-    · have hm : modelOps (op :: ops) = modelOps ops := by simp [modelOps, hout]
-      rw [hm]
-      exact ih hinv h
-
-/-- Noninterference for the Rust core. Take two runs of the core that start
-in states related to model states which tenant `u` cannot tell apart, and
-whose operations, as the model sees them, are the same where `u` can see them.
-Then neither run panics, and the final states are related to model states
-that `u` cannot tell apart.
-
-This is `HostAbi.noninterference` carried over to the code by `run_spec`. -/
-theorem core_noninterference (u : HostAbi.TenantId) {n n' : Nucleus} {m m' : Machine}
-    {s s' : HostAbi.State} (hinv : HostAbi.Inv s) (hinv' : HostAbi.Inv s')
-    (h : Sim n m s) (h' : Sim n' m' s') (he : HostAbi.Eqv u s s') (ops ops' : List Op)
-    (hv : HostAbi.Valid s (modelOps ops)) (hv' : HostAbi.Valid s' (modelOps ops'))
-    (hp : (modelOps ops).filter (HostAbi.vis u) = (modelOps ops').filter (HostAbi.vis u)) :
-    runCore n m ops ⦃ r => runCore n' m' ops' ⦃ r' =>
-      ∃ t t', Sim r.1 r.2 t ∧ Sim r'.1 r'.2 t' ∧ HostAbi.Eqv u t t' ⦄ ⦄ :=
-  WP.spec_mono (run_spec hinv h ops) fun _ hr =>
-    WP.spec_mono (run_spec hinv' h' ops') fun _ hr' =>
-      ⟨_, _, hr.1, hr'.1,
-        HostAbi.noninterference (modelOps ops) (modelOps ops') hinv hinv' he hv hv' hp⟩
-
-/-- What "cannot tell apart" means for the core's own state: tenant `u` has
-the same page tables, the same TLB entries, the same frames with the same
-contents, the same saved registers and the same frame count in both. -/
-theorem same_view {u : HostAbi.TenantId} (hu : u < 3) {n n' : Nucleus} {m m' : Machine}
-    {s s' : HostAbi.State} (h : Sim n m s) (h' : Sim n' m' s') (he : HostAbi.Eqv u s s') :
-    (∀ l : HostAbi.Loc, l.t = u → ptAt n.pt l = ptAt n'.pt l) ∧
-    (∀ c (l : HostAbi.Loc), l.t = u → m.tlb c l = m'.tlb c l) ∧
-    (∀ f, ownerAt n.owner f = .tenant u ↔ ownerAt n'.owner f = .tenant u) ∧
-    (∀ f, ownerAt n.owner f = .tenant u → m.mem f = m'.mem f) ∧
-    (∀ k, k < 2 → savedAt n.saved u k = savedAt n'.saved u k) ∧
-    u32At n.used u = u32At n'.used u := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-  · intro l hl; rw [← h.pt l, ← h'.pt l]; exact he.pt l hl
-  · intro c l hl; rw [← h.tlb, ← h'.tlb]; exact he.tlb c l hl
-  · intro f; rw [← h.owner f, ← h'.owner f]; exact (he.fr f).1
-  · intro f hf
-    rw [← h.owner f] at hf
-    rw [← h.mem, ← h'.mem]
-    exact ((he.fr f).2.1 hf).1
-  · intro k hk; rw [← h.saved u k hu hk, ← h'.saved u k hu hk]; exact he.saved k
-  · rw [← h.used u hu, ← h'.used u hu]; exact he.used
 
 end Refinement

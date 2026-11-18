@@ -35,62 +35,62 @@ def core.option.Option.Insts.CoreCloneClone {T : Type _} (cloneCloneInst :
 }
 
 /-- [nucleus::NTENANTS]
-    Source: 'src/lib.rs', lines 24:0-24:30
+    Source: 'src/lib.rs', lines 26:0-26:30
     Visibility: public -/
 @[global_simps, irreducible] def NTENANTS : Std.Usize := 3#usize
 
 /-- [nucleus::NFRAMES]
-    Source: 'src/lib.rs', lines 25:0-25:29
+    Source: 'src/lib.rs', lines 27:0-27:29
     Visibility: public -/
 @[global_simps, irreducible] def NFRAMES : Std.Usize := 8#usize
 
 /-- [nucleus::NCORES]
-    Source: 'src/lib.rs', lines 26:0-26:28
+    Source: 'src/lib.rs', lines 28:0-28:28
     Visibility: public -/
 @[global_simps, irreducible] def NCORES : Std.Usize := 2#usize
 
 /-- [nucleus::NVCPUS]
-    Source: 'src/lib.rs', lines 28:0-28:28
+    Source: 'src/lib.rs', lines 30:0-30:28
     Visibility: public -/
 @[global_simps, irreducible] def NVCPUS : Std.Usize := 2#usize
 
 /-- [nucleus::NAS]
-    Source: 'src/lib.rs', lines 30:0-30:25
+    Source: 'src/lib.rs', lines 32:0-32:25
     Visibility: public -/
 @[global_simps, irreducible] def NAS : Std.Usize := 2#usize
 
 /-- [nucleus::NPAGES]
-    Source: 'src/lib.rs', lines 32:0-32:28
+    Source: 'src/lib.rs', lines 34:0-34:28
     Visibility: public -/
 @[global_simps, irreducible] def NPAGES : Std.Usize := 3#usize
 
 /-- [nucleus::NIMAGES]
-    Source: 'src/lib.rs', lines 33:0-33:29
+    Source: 'src/lib.rs', lines 35:0-35:29
     Visibility: public -/
 @[global_simps, irreducible] def NIMAGES : Std.Usize := 2#usize
 
 /-- [nucleus::{impl core::clone::Clone for nucleus::Perms}::clone]:
-    Source: 'src/lib.rs', lines 35:9-35:14
+    Source: 'src/lib.rs', lines 37:9-37:14
     Visibility: public -/
 def Perms.Insts.CoreCloneClone.clone (self : Perms) : Result Perms := do
   ok self
 
 /-- Trait implementation: [nucleus::{impl core::clone::Clone for nucleus::Perms}]
-    Source: 'src/lib.rs', lines 35:9-35:14 -/
+    Source: 'src/lib.rs', lines 37:9-37:14 -/
 @[reducible]
 def Perms.Insts.CoreCloneClone : core.clone.Clone Perms := {
   clone := Perms.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [nucleus::{impl core::marker::Copy for nucleus::Perms}]
-    Source: 'src/lib.rs', lines 35:16-35:20 -/
+    Source: 'src/lib.rs', lines 37:16-37:20 -/
 @[reducible]
 def Perms.Insts.CoreMarkerCopy : core.marker.Copy Perms := {
   cloneInst := Perms.Insts.CoreCloneClone
 }
 
 /-- [nucleus::{impl core::fmt::Debug for nucleus::Perms}::fmt]:
-    Source: 'src/lib.rs', lines 35:22-35:27
+    Source: 'src/lib.rs', lines 37:22-37:27
     Visibility: public -/
 def Perms.Insts.CoreFmtDebug.fmt
   (self : Perms) (f : core.fmt.Formatter) :
@@ -103,21 +103,21 @@ def Perms.Insts.CoreFmtDebug.fmt
     dyn (toStr "w") dyn1 (toStr "x") dyn2
 
 /-- Trait implementation: [nucleus::{impl core::fmt::Debug for nucleus::Perms}]
-    Source: 'src/lib.rs', lines 35:22-35:27 -/
+    Source: 'src/lib.rs', lines 37:22-37:27 -/
 @[reducible]
 def Perms.Insts.CoreFmtDebug : core.fmt.Debug Perms := {
   fmt := Perms.Insts.CoreFmtDebug.fmt
 }
 
 /-- Trait implementation: [nucleus::{impl core::marker::StructuralPartialEq for nucleus::Perms}]
-    Source: 'src/lib.rs', lines 35:29-35:38 -/
+    Source: 'src/lib.rs', lines 37:29-37:38 -/
 @[reducible]
 def Perms.Insts.CoreMarkerStructuralPartialEq : core.marker.StructuralPartialEq
   Perms := {
 }
 
 /-- [nucleus::{impl core::cmp::PartialEq<nucleus::Perms> for nucleus::Perms}::eq]:
-    Source: 'src/lib.rs', lines 35:29-35:38
+    Source: 'src/lib.rs', lines 37:29-37:38
     Visibility: public -/
 def Perms.Insts.CoreCmpPartialEqPerms.eq
   (self : Perms) (other : Perms) : Result Bool := do
@@ -128,21 +128,21 @@ def Perms.Insts.CoreCmpPartialEqPerms.eq
   else ok false
 
 /-- Trait implementation: [nucleus::{impl core::cmp::PartialEq<nucleus::Perms> for nucleus::Perms}]
-    Source: 'src/lib.rs', lines 35:29-35:38 -/
+    Source: 'src/lib.rs', lines 37:29-37:38 -/
 @[reducible]
 def Perms.Insts.CoreCmpPartialEqPerms : core.cmp.PartialEq Perms Perms := {
   eq := Perms.Insts.CoreCmpPartialEqPerms.eq
 }
 
 /-- [nucleus::{impl core::cmp::Eq for nucleus::Perms}::assert_fields_are_eq]:
-    Source: 'src/lib.rs', lines 35:40-35:42
+    Source: 'src/lib.rs', lines 37:40-37:42
     Visibility: public -/
 def Perms.Insts.CoreCmpEq.assert_fields_are_eq
   (self : Perms) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [nucleus::{impl core::cmp::Eq for nucleus::Perms}]
-    Source: 'src/lib.rs', lines 35:40-35:42 -/
+    Source: 'src/lib.rs', lines 37:40-37:42 -/
 @[reducible]
 def Perms.Insts.CoreCmpEq : core.cmp.Eq Perms := {
   partialEqInst := Perms.Insts.CoreCmpPartialEqPerms
@@ -150,27 +150,27 @@ def Perms.Insts.CoreCmpEq : core.cmp.Eq Perms := {
 }
 
 /-- [nucleus::{impl core::clone::Clone for nucleus::Pte}::clone]:
-    Source: 'src/lib.rs', lines 42:9-42:14
+    Source: 'src/lib.rs', lines 44:9-44:14
     Visibility: public -/
 def Pte.Insts.CoreCloneClone.clone (self : Pte) : Result Pte := do
   ok self
 
 /-- Trait implementation: [nucleus::{impl core::clone::Clone for nucleus::Pte}]
-    Source: 'src/lib.rs', lines 42:9-42:14 -/
+    Source: 'src/lib.rs', lines 44:9-44:14 -/
 @[reducible]
 def Pte.Insts.CoreCloneClone : core.clone.Clone Pte := {
   clone := Pte.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [nucleus::{impl core::marker::Copy for nucleus::Pte}]
-    Source: 'src/lib.rs', lines 42:16-42:20 -/
+    Source: 'src/lib.rs', lines 44:16-44:20 -/
 @[reducible]
 def Pte.Insts.CoreMarkerCopy : core.marker.Copy Pte := {
   cloneInst := Pte.Insts.CoreCloneClone
 }
 
 /-- [nucleus::{impl core::fmt::Debug for nucleus::Pte}::fmt]:
-    Source: 'src/lib.rs', lines 42:22-42:27
+    Source: 'src/lib.rs', lines 44:22-44:27
     Visibility: public -/
 def Pte.Insts.CoreFmtDebug.fmt
   (self : Pte) (f : core.fmt.Formatter) :
@@ -183,21 +183,21 @@ def Pte.Insts.CoreFmtDebug.fmt
     dyn (toStr "perms") dyn1
 
 /-- Trait implementation: [nucleus::{impl core::fmt::Debug for nucleus::Pte}]
-    Source: 'src/lib.rs', lines 42:22-42:27 -/
+    Source: 'src/lib.rs', lines 44:22-44:27 -/
 @[reducible]
 def Pte.Insts.CoreFmtDebug : core.fmt.Debug Pte := {
   fmt := Pte.Insts.CoreFmtDebug.fmt
 }
 
 /-- Trait implementation: [nucleus::{impl core::marker::StructuralPartialEq for nucleus::Pte}]
-    Source: 'src/lib.rs', lines 42:29-42:38 -/
+    Source: 'src/lib.rs', lines 44:29-44:38 -/
 @[reducible]
 def Pte.Insts.CoreMarkerStructuralPartialEq : core.marker.StructuralPartialEq
   Pte := {
 }
 
 /-- [nucleus::{impl core::cmp::PartialEq<nucleus::Pte> for nucleus::Pte}::eq]:
-    Source: 'src/lib.rs', lines 42:29-42:38
+    Source: 'src/lib.rs', lines 44:29-44:38
     Visibility: public -/
 def Pte.Insts.CoreCmpPartialEqPte.eq
   (self : Pte) (other : Pte) : Result Bool := do
@@ -206,20 +206,20 @@ def Pte.Insts.CoreCmpPartialEqPte.eq
   else ok false
 
 /-- Trait implementation: [nucleus::{impl core::cmp::PartialEq<nucleus::Pte> for nucleus::Pte}]
-    Source: 'src/lib.rs', lines 42:29-42:38 -/
+    Source: 'src/lib.rs', lines 44:29-44:38 -/
 @[reducible]
 def Pte.Insts.CoreCmpPartialEqPte : core.cmp.PartialEq Pte Pte := {
   eq := Pte.Insts.CoreCmpPartialEqPte.eq
 }
 
 /-- [nucleus::{impl core::cmp::Eq for nucleus::Pte}::assert_fields_are_eq]:
-    Source: 'src/lib.rs', lines 42:40-42:42
+    Source: 'src/lib.rs', lines 44:40-44:42
     Visibility: public -/
 def Pte.Insts.CoreCmpEq.assert_fields_are_eq (self : Pte) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [nucleus::{impl core::cmp::Eq for nucleus::Pte}]
-    Source: 'src/lib.rs', lines 42:40-42:42 -/
+    Source: 'src/lib.rs', lines 44:40-44:42 -/
 @[reducible]
 def Pte.Insts.CoreCmpEq : core.cmp.Eq Pte := {
   partialEqInst := Pte.Insts.CoreCmpPartialEqPte
@@ -227,27 +227,27 @@ def Pte.Insts.CoreCmpEq : core.cmp.Eq Pte := {
 }
 
 /-- [nucleus::{impl core::clone::Clone for nucleus::Loc}::clone]:
-    Source: 'src/lib.rs', lines 49:9-49:14
+    Source: 'src/lib.rs', lines 51:9-51:14
     Visibility: public -/
 def Loc.Insts.CoreCloneClone.clone (self : Loc) : Result Loc := do
   ok self
 
 /-- Trait implementation: [nucleus::{impl core::clone::Clone for nucleus::Loc}]
-    Source: 'src/lib.rs', lines 49:9-49:14 -/
+    Source: 'src/lib.rs', lines 51:9-51:14 -/
 @[reducible]
 def Loc.Insts.CoreCloneClone : core.clone.Clone Loc := {
   clone := Loc.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [nucleus::{impl core::marker::Copy for nucleus::Loc}]
-    Source: 'src/lib.rs', lines 49:16-49:20 -/
+    Source: 'src/lib.rs', lines 51:16-51:20 -/
 @[reducible]
 def Loc.Insts.CoreMarkerCopy : core.marker.Copy Loc := {
   cloneInst := Loc.Insts.CoreCloneClone
 }
 
 /-- [nucleus::{impl core::fmt::Debug for nucleus::Loc}::fmt]:
-    Source: 'src/lib.rs', lines 49:22-49:27
+    Source: 'src/lib.rs', lines 51:22-51:27
     Visibility: public -/
 def Loc.Insts.CoreFmtDebug.fmt
   (self : Loc) (f : core.fmt.Formatter) :
@@ -260,21 +260,21 @@ def Loc.Insts.CoreFmtDebug.fmt
     (toStr "a") dyn1 (toStr "v") dyn2
 
 /-- Trait implementation: [nucleus::{impl core::fmt::Debug for nucleus::Loc}]
-    Source: 'src/lib.rs', lines 49:22-49:27 -/
+    Source: 'src/lib.rs', lines 51:22-51:27 -/
 @[reducible]
 def Loc.Insts.CoreFmtDebug : core.fmt.Debug Loc := {
   fmt := Loc.Insts.CoreFmtDebug.fmt
 }
 
 /-- Trait implementation: [nucleus::{impl core::marker::StructuralPartialEq for nucleus::Loc}]
-    Source: 'src/lib.rs', lines 49:29-49:38 -/
+    Source: 'src/lib.rs', lines 51:29-51:38 -/
 @[reducible]
 def Loc.Insts.CoreMarkerStructuralPartialEq : core.marker.StructuralPartialEq
   Loc := {
 }
 
 /-- [nucleus::{impl core::cmp::PartialEq<nucleus::Loc> for nucleus::Loc}::eq]:
-    Source: 'src/lib.rs', lines 49:29-49:38
+    Source: 'src/lib.rs', lines 51:29-51:38
     Visibility: public -/
 def Loc.Insts.CoreCmpPartialEqLoc.eq
   (self : Loc) (other : Loc) : Result Bool := do
@@ -285,20 +285,20 @@ def Loc.Insts.CoreCmpPartialEqLoc.eq
   else ok false
 
 /-- Trait implementation: [nucleus::{impl core::cmp::PartialEq<nucleus::Loc> for nucleus::Loc}]
-    Source: 'src/lib.rs', lines 49:29-49:38 -/
+    Source: 'src/lib.rs', lines 51:29-51:38 -/
 @[reducible]
 def Loc.Insts.CoreCmpPartialEqLoc : core.cmp.PartialEq Loc Loc := {
   eq := Loc.Insts.CoreCmpPartialEqLoc.eq
 }
 
 /-- [nucleus::{impl core::cmp::Eq for nucleus::Loc}::assert_fields_are_eq]:
-    Source: 'src/lib.rs', lines 49:40-49:42
+    Source: 'src/lib.rs', lines 51:40-51:42
     Visibility: public -/
 def Loc.Insts.CoreCmpEq.assert_fields_are_eq (self : Loc) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [nucleus::{impl core::cmp::Eq for nucleus::Loc}]
-    Source: 'src/lib.rs', lines 49:40-49:42 -/
+    Source: 'src/lib.rs', lines 51:40-51:42 -/
 @[reducible]
 def Loc.Insts.CoreCmpEq : core.cmp.Eq Loc := {
   partialEqInst := Loc.Insts.CoreCmpPartialEqLoc
@@ -306,7 +306,7 @@ def Loc.Insts.CoreCmpEq : core.cmp.Eq Loc := {
 }
 
 /-- [nucleus::{nucleus::Loc}::in_range]:
-    Source: 'src/lib.rs', lines 57:4-59:5
+    Source: 'src/lib.rs', lines 59:4-61:5
     Visibility: public -/
 def Loc.in_range (self : Loc) : Result Bool := do
   if self.t < NTENANTS
@@ -316,27 +316,27 @@ def Loc.in_range (self : Loc) : Result Bool := do
   else ok false
 
 /-- [nucleus::{impl core::clone::Clone for nucleus::Owner}::clone]:
-    Source: 'src/lib.rs', lines 62:9-62:14
+    Source: 'src/lib.rs', lines 64:9-64:14
     Visibility: public -/
 def Owner.Insts.CoreCloneClone.clone (self : Owner) : Result Owner := do
   ok self
 
 /-- Trait implementation: [nucleus::{impl core::clone::Clone for nucleus::Owner}]
-    Source: 'src/lib.rs', lines 62:9-62:14 -/
+    Source: 'src/lib.rs', lines 64:9-64:14 -/
 @[reducible]
 def Owner.Insts.CoreCloneClone : core.clone.Clone Owner := {
   clone := Owner.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [nucleus::{impl core::marker::Copy for nucleus::Owner}]
-    Source: 'src/lib.rs', lines 62:16-62:20 -/
+    Source: 'src/lib.rs', lines 64:16-64:20 -/
 @[reducible]
 def Owner.Insts.CoreMarkerCopy : core.marker.Copy Owner := {
   cloneInst := Owner.Insts.CoreCloneClone
 }
 
 /-- [nucleus::{impl core::fmt::Debug for nucleus::Owner}::fmt]:
-    Source: 'src/lib.rs', lines 62:22-62:27
+    Source: 'src/lib.rs', lines 64:22-64:27
     Visibility: public -/
 def Owner.Insts.CoreFmtDebug.fmt
   (self : Owner) (f : core.fmt.Formatter) :
@@ -354,21 +354,21 @@ def Owner.Insts.CoreFmtDebug.fmt
     core.fmt.Formatter.debug_tuple_field1_finish f (toStr "Image") __self_01
 
 /-- Trait implementation: [nucleus::{impl core::fmt::Debug for nucleus::Owner}]
-    Source: 'src/lib.rs', lines 62:22-62:27 -/
+    Source: 'src/lib.rs', lines 64:22-64:27 -/
 @[reducible]
 def Owner.Insts.CoreFmtDebug : core.fmt.Debug Owner := {
   fmt := Owner.Insts.CoreFmtDebug.fmt
 }
 
 /-- Trait implementation: [nucleus::{impl core::marker::StructuralPartialEq for nucleus::Owner}]
-    Source: 'src/lib.rs', lines 62:29-62:38 -/
+    Source: 'src/lib.rs', lines 64:29-64:38 -/
 @[reducible]
 def Owner.Insts.CoreMarkerStructuralPartialEq : core.marker.StructuralPartialEq
   Owner := {
 }
 
 /-- [nucleus::{impl core::cmp::PartialEq<nucleus::Owner> for nucleus::Owner}::eq]:
-    Source: 'src/lib.rs', lines 62:29-62:38
+    Source: 'src/lib.rs', lines 64:29-64:38
     Visibility: public -/
 def Owner.Insts.CoreCmpPartialEqOwner.eq
   (self : Owner) (other : Owner) : Result Bool := do
@@ -393,21 +393,21 @@ def Owner.Insts.CoreCmpPartialEqOwner.eq
   else ok false
 
 /-- Trait implementation: [nucleus::{impl core::cmp::PartialEq<nucleus::Owner> for nucleus::Owner}]
-    Source: 'src/lib.rs', lines 62:29-62:38 -/
+    Source: 'src/lib.rs', lines 64:29-64:38 -/
 @[reducible]
 def Owner.Insts.CoreCmpPartialEqOwner : core.cmp.PartialEq Owner Owner := {
   eq := Owner.Insts.CoreCmpPartialEqOwner.eq
 }
 
 /-- [nucleus::{impl core::cmp::Eq for nucleus::Owner}::assert_fields_are_eq]:
-    Source: 'src/lib.rs', lines 62:40-62:42
+    Source: 'src/lib.rs', lines 64:40-64:42
     Visibility: public -/
 def Owner.Insts.CoreCmpEq.assert_fields_are_eq
   (self : Owner) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [nucleus::{impl core::cmp::Eq for nucleus::Owner}]
-    Source: 'src/lib.rs', lines 62:40-62:42 -/
+    Source: 'src/lib.rs', lines 64:40-64:42 -/
 @[reducible]
 def Owner.Insts.CoreCmpEq : core.cmp.Eq Owner := {
   partialEqInst := Owner.Insts.CoreCmpPartialEqOwner
@@ -415,27 +415,27 @@ def Owner.Insts.CoreCmpEq : core.cmp.Eq Owner := {
 }
 
 /-- [nucleus::{impl core::clone::Clone for nucleus::Op}::clone]:
-    Source: 'src/lib.rs', lines 88:9-88:14
+    Source: 'src/lib.rs', lines 90:9-90:14
     Visibility: public -/
 def Op.Insts.CoreCloneClone.clone (self : Op) : Result Op := do
   ok self
 
 /-- Trait implementation: [nucleus::{impl core::clone::Clone for nucleus::Op}]
-    Source: 'src/lib.rs', lines 88:9-88:14 -/
+    Source: 'src/lib.rs', lines 90:9-90:14 -/
 @[reducible]
 def Op.Insts.CoreCloneClone : core.clone.Clone Op := {
   clone := Op.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [nucleus::{impl core::marker::Copy for nucleus::Op}]
-    Source: 'src/lib.rs', lines 88:16-88:20 -/
+    Source: 'src/lib.rs', lines 90:16-90:20 -/
 @[reducible]
 def Op.Insts.CoreMarkerCopy : core.marker.Copy Op := {
   cloneInst := Op.Insts.CoreCloneClone
 }
 
 /-- [nucleus::{impl core::fmt::Debug for nucleus::Op}::fmt]:
-    Source: 'src/lib.rs', lines 88:22-88:27
+    Source: 'src/lib.rs', lines 90:22-90:27
     Visibility: public -/
 def Op.Insts.CoreFmtDebug.fmt
   (self : Op) (f : core.fmt.Formatter) :
@@ -503,21 +503,21 @@ def Op.Insts.CoreFmtDebug.fmt
       "i") __self_01 (toStr "f") __self_11 (toStr "d") __self_21
 
 /-- Trait implementation: [nucleus::{impl core::fmt::Debug for nucleus::Op}]
-    Source: 'src/lib.rs', lines 88:22-88:27 -/
+    Source: 'src/lib.rs', lines 90:22-90:27 -/
 @[reducible]
 def Op.Insts.CoreFmtDebug : core.fmt.Debug Op := {
   fmt := Op.Insts.CoreFmtDebug.fmt
 }
 
 /-- Trait implementation: [nucleus::{impl core::marker::StructuralPartialEq for nucleus::Op}]
-    Source: 'src/lib.rs', lines 88:29-88:38 -/
+    Source: 'src/lib.rs', lines 90:29-90:38 -/
 @[reducible]
 def Op.Insts.CoreMarkerStructuralPartialEq : core.marker.StructuralPartialEq Op
   := {
 }
 
 /-- [nucleus::{impl core::cmp::PartialEq<nucleus::Op> for nucleus::Op}::eq]:
-    Source: 'src/lib.rs', lines 88:29-88:38
+    Source: 'src/lib.rs', lines 90:29-90:38
     Visibility: public -/
 def Op.Insts.CoreCmpPartialEqOp.eq (self : Op) (other : Op) : Result Bool := do
   let self1 := read_discriminant self
@@ -693,20 +693,20 @@ def Op.Insts.CoreCmpPartialEqOp.eq (self : Op) (other : Op) : Result Bool := do
   else ok false
 
 /-- Trait implementation: [nucleus::{impl core::cmp::PartialEq<nucleus::Op> for nucleus::Op}]
-    Source: 'src/lib.rs', lines 88:29-88:38 -/
+    Source: 'src/lib.rs', lines 90:29-90:38 -/
 @[reducible]
 def Op.Insts.CoreCmpPartialEqOp : core.cmp.PartialEq Op Op := {
   eq := Op.Insts.CoreCmpPartialEqOp.eq
 }
 
 /-- [nucleus::{impl core::cmp::Eq for nucleus::Op}::assert_fields_are_eq]:
-    Source: 'src/lib.rs', lines 88:40-88:42
+    Source: 'src/lib.rs', lines 90:40-90:42
     Visibility: public -/
 def Op.Insts.CoreCmpEq.assert_fields_are_eq (self : Op) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [nucleus::{impl core::cmp::Eq for nucleus::Op}]
-    Source: 'src/lib.rs', lines 88:40-88:42 -/
+    Source: 'src/lib.rs', lines 90:40-90:42 -/
 @[reducible]
 def Op.Insts.CoreCmpEq : core.cmp.Eq Op := {
   partialEqInst := Op.Insts.CoreCmpPartialEqOp
@@ -714,7 +714,7 @@ def Op.Insts.CoreCmpEq : core.cmp.Eq Op := {
 }
 
 /-- [nucleus::{nucleus::Op}::in_range]:
-    Source: 'src/lib.rs', lines 104:4-116:5
+    Source: 'src/lib.rs', lines 106:4-118:5
     Visibility: public -/
 def Op.in_range (self : Op) : Result Bool := do
   match self with
@@ -749,27 +749,27 @@ def Op.in_range (self : Op) : Result Bool := do
                         else ok false
 
 /-- [nucleus::{impl core::clone::Clone for nucleus::Refused}::clone]:
-    Source: 'src/lib.rs', lines 120:9-120:14
+    Source: 'src/lib.rs', lines 122:9-122:14
     Visibility: public -/
 def Refused.Insts.CoreCloneClone.clone (self : Refused) : Result Refused := do
   ok self
 
 /-- Trait implementation: [nucleus::{impl core::clone::Clone for nucleus::Refused}]
-    Source: 'src/lib.rs', lines 120:9-120:14 -/
+    Source: 'src/lib.rs', lines 122:9-122:14 -/
 @[reducible]
 def Refused.Insts.CoreCloneClone : core.clone.Clone Refused := {
   clone := Refused.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [nucleus::{impl core::marker::Copy for nucleus::Refused}]
-    Source: 'src/lib.rs', lines 120:16-120:20 -/
+    Source: 'src/lib.rs', lines 122:16-122:20 -/
 @[reducible]
 def Refused.Insts.CoreMarkerCopy : core.marker.Copy Refused := {
   cloneInst := Refused.Insts.CoreCloneClone
 }
 
 /-- [nucleus::{impl core::fmt::Debug for nucleus::Refused}::fmt]:
-    Source: 'src/lib.rs', lines 120:22-120:27
+    Source: 'src/lib.rs', lines 122:22-122:27
     Visibility: public -/
 def Refused.Insts.CoreFmtDebug.fmt
   (self : Refused) (f : core.fmt.Formatter) :
@@ -795,21 +795,21 @@ def Refused.Insts.CoreFmtDebug.fmt
   | Refused.NotStopped => core.fmt.Formatter.write_str f (toStr "NotStopped")
 
 /-- Trait implementation: [nucleus::{impl core::fmt::Debug for nucleus::Refused}]
-    Source: 'src/lib.rs', lines 120:22-120:27 -/
+    Source: 'src/lib.rs', lines 122:22-122:27 -/
 @[reducible]
 def Refused.Insts.CoreFmtDebug : core.fmt.Debug Refused := {
   fmt := Refused.Insts.CoreFmtDebug.fmt
 }
 
 /-- Trait implementation: [nucleus::{impl core::marker::StructuralPartialEq for nucleus::Refused}]
-    Source: 'src/lib.rs', lines 120:29-120:38 -/
+    Source: 'src/lib.rs', lines 122:29-122:38 -/
 @[reducible]
 def Refused.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq Refused := {
 }
 
 /-- [nucleus::{impl core::cmp::PartialEq<nucleus::Refused> for nucleus::Refused}::eq]:
-    Source: 'src/lib.rs', lines 120:29-120:38
+    Source: 'src/lib.rs', lines 122:29-122:38
     Visibility: public -/
 def Refused.Insts.CoreCmpPartialEqRefused.eq
   (self : Refused) (other : Refused) : Result Bool := do
@@ -818,7 +818,7 @@ def Refused.Insts.CoreCmpPartialEqRefused.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [nucleus::{impl core::cmp::PartialEq<nucleus::Refused> for nucleus::Refused}]
-    Source: 'src/lib.rs', lines 120:29-120:38 -/
+    Source: 'src/lib.rs', lines 122:29-122:38 -/
 @[reducible]
 def Refused.Insts.CoreCmpPartialEqRefused : core.cmp.PartialEq Refused Refused
   := {
@@ -826,7 +826,7 @@ def Refused.Insts.CoreCmpPartialEqRefused : core.cmp.PartialEq Refused Refused
 }
 
 /-- Trait implementation: [nucleus::{impl core::cmp::Eq for nucleus::Refused}]
-    Source: 'src/lib.rs', lines 120:40-120:42 -/
+    Source: 'src/lib.rs', lines 122:40-122:42 -/
 @[reducible]
 impl_def Refused.Insts.CoreCmpEq : core.cmp.Eq Refused := {
   partialEqInst := Refused.Insts.CoreCmpPartialEqRefused
@@ -835,7 +835,7 @@ impl_def Refused.Insts.CoreCmpEq : core.cmp.Eq Refused := {
 }
 
 /-- [nucleus::{nucleus::Nucleus}::new]:
-    Source: 'src/lib.rs', lines 157:4-175:5
+    Source: 'src/lib.rs', lines 159:4-177:5
     Visibility: public -/
 def Nucleus.new
   (limit : Array Std.U32 3#usize) (floor : Array Std.U32 3#usize)
@@ -869,37 +869,37 @@ def Nucleus.new
     }
 
 /-- [nucleus::{nucleus::Nucleus}::owner]:
-    Source: 'src/lib.rs', lines 177:4-179:5
+    Source: 'src/lib.rs', lines 179:4-181:5
     Visibility: public -/
 def Nucleus.impl.owner (self : Nucleus) (f : Std.Usize) : Result Owner := do
   Array.index_usize self.owner f
 
 /-- [nucleus::{nucleus::Nucleus}::nmap]:
-    Source: 'src/lib.rs', lines 181:4-183:5
+    Source: 'src/lib.rs', lines 183:4-185:5
     Visibility: public -/
 def Nucleus.impl.nmap (self : Nucleus) (f : Std.Usize) : Result Std.U32 := do
   Array.index_usize self.nmap f
 
 /-- [nucleus::{nucleus::Nucleus}::used]:
-    Source: 'src/lib.rs', lines 185:4-187:5
+    Source: 'src/lib.rs', lines 187:4-189:5
     Visibility: public -/
 def Nucleus.impl.used (self : Nucleus) (t : Std.Usize) : Result Std.U32 := do
   Array.index_usize self.used t
 
 /-- [nucleus::{nucleus::Nucleus}::debt]:
-    Source: 'src/lib.rs', lines 189:4-191:5
+    Source: 'src/lib.rs', lines 191:4-193:5
     Visibility: public -/
 def Nucleus.impl.debt (self : Nucleus) (t : Std.Usize) : Result Std.U32 := do
   Array.index_usize self.debt t
 
 /-- [nucleus::{nucleus::Nucleus}::stopped]:
-    Source: 'src/lib.rs', lines 193:4-195:5
+    Source: 'src/lib.rs', lines 195:4-197:5
     Visibility: public -/
 def Nucleus.impl.stopped (self : Nucleus) (t : Std.Usize) : Result Bool := do
   Array.index_usize self.stopped t
 
 /-- [nucleus::{nucleus::Nucleus}::pte]:
-    Source: 'src/lib.rs', lines 198:4-200:5
+    Source: 'src/lib.rs', lines 200:4-202:5
     Visibility: public -/
 def Nucleus.pte (self : Nucleus) (l : Loc) : Result (Option Pte) := do
   let a ← Array.index_usize self.pt l.t
@@ -907,7 +907,7 @@ def Nucleus.pte (self : Nucleus) (l : Loc) : Result (Option Pte) := do
   Array.index_usize a1 l.v
 
 /-- [nucleus::{nucleus::Nucleus}::cur]:
-    Source: 'src/lib.rs', lines 202:4-204:5
+    Source: 'src/lib.rs', lines 204:4-206:5
     Visibility: public -/
 def Nucleus.impl.cur
   (self : Nucleus) (c : Std.Usize) :
@@ -916,7 +916,7 @@ def Nucleus.impl.cur
   Array.index_usize self.cur c
 
 /-- [nucleus::{nucleus::Nucleus}::saved]:
-    Source: 'src/lib.rs', lines 206:4-208:5
+    Source: 'src/lib.rs', lines 208:4-210:5
     Visibility: public -/
 def Nucleus.impl.saved
   (self : Nucleus) (t : Std.Usize) (k : Std.Usize) :
@@ -926,7 +926,7 @@ def Nucleus.impl.saved
   Array.index_usize a k
 
 /-- [nucleus::{nucleus::Nucleus}::may_map]:
-    Source: 'src/lib.rs', lines 211:4-218:5 -/
+    Source: 'src/lib.rs', lines 213:4-220:5 -/
 def Nucleus.may_map
   (self : Nucleus) (t : Std.Usize) (f : Std.Usize) (p : Perms) :
   Result Bool
@@ -943,7 +943,7 @@ def Nucleus.may_map
     else ok false
 
 /-- [nucleus::{nucleus::Nucleus}::is_free]:
-    Source: 'src/lib.rs', lines 220:4-223:5 -/
+    Source: 'src/lib.rs', lines 222:4-225:5 -/
 def Nucleus.is_free (self : Nucleus) (f : Std.Usize) : Result Bool := do
   let owner ← Array.index_usize self.owner f
   match owner with
@@ -952,7 +952,7 @@ def Nucleus.is_free (self : Nucleus) (f : Std.Usize) : Result Bool := do
   | Owner.Image _ => ok false
 
 /-- [nucleus::{nucleus::Nucleus}::owned_by]:
-    Source: 'src/lib.rs', lines 225:4-231:5 -/
+    Source: 'src/lib.rs', lines 227:4-233:5 -/
 def Nucleus.owned_by
   (self : Nucleus) (f : Std.Usize) (t : Std.Usize) : Result Bool := do
   let owner ← Array.index_usize self.owner f
@@ -962,7 +962,7 @@ def Nucleus.owned_by
   | Owner.Image _ => ok false
 
 /-- [nucleus::{nucleus::Nucleus}::img_load]:
-    Source: 'src/lib.rs', lines 378:4-386:5 -/
+    Source: 'src/lib.rs', lines 380:4-388:5 -/
 def Nucleus.img_load
   {H : Type _} (HwInst : Hw H) (self : Nucleus) (i : Std.Usize) (f : Std.Usize)
   (d : Std.U64) (hw : H) :
@@ -978,7 +978,7 @@ def Nucleus.img_load
   else ok (core.result.Result.Err Refused.NotFree, self, hw)
 
 /-- [nucleus::{nucleus::Nucleus}::give_back]:
-    Source: 'src/lib.rs', lines 402:4-406:5 -/
+    Source: 'src/lib.rs', lines 404:4-408:5 -/
 def Nucleus.give_back
   (self : Nucleus) (t : Std.Usize) (f : Std.Usize) : Result Nucleus := do
   let a ← Array.update self.owner f Owner.Free
@@ -991,7 +991,7 @@ def Nucleus.give_back
   ok { self with owner := a, used := a1, debt := a2 }
 
 /-- [nucleus::{nucleus::Nucleus}::unmap_if_frame]:
-    Source: 'src/lib.rs', lines 389:4-398:5 -/
+    Source: 'src/lib.rs', lines 391:4-400:5 -/
 def Nucleus.unmap_if_frame
   (self : Nucleus) (l : Loc) (f : Std.Usize) : Result (Bool × Nucleus) := do
   let a ← Array.index_usize self.pt l.t
@@ -1012,7 +1012,7 @@ def Nucleus.unmap_if_frame
     else ok (false, self)
 
 /-- [nucleus::{nucleus::Nucleus}::reap]: loop body 1:
-    Source: 'src/lib.rs', lines 366:12-371:13 -/
+    Source: 'src/lib.rs', lines 368:12-373:13 -/
 @[rust_loop_body]
 def Nucleus.reap_loop0_loop0.body
   {H : Type _} (HwInst : Hw H) (t : Std.Usize) (f : Std.Usize) (a : Std.Usize)
@@ -1033,7 +1033,7 @@ def Nucleus.reap_loop0_loop0.body
     else ok (cont (iter1, self1, hw))
 
 /-- [nucleus::{nucleus::Nucleus}::reap]: loop 1:
-    Source: 'src/lib.rs', lines 366:12-371:13 -/
+    Source: 'src/lib.rs', lines 368:12-373:13 -/
 @[rust_loop]
 def Nucleus.reap_loop0_loop0
   {H : Type _} (HwInst : Hw H) (iter : core.ops.range.Range Std.Usize)
@@ -1046,7 +1046,7 @@ def Nucleus.reap_loop0_loop0
     (iter, self, hw)
 
 /-- [nucleus::{nucleus::Nucleus}::reap]: loop body 0:
-    Source: 'src/lib.rs', lines 365:8-372:9 -/
+    Source: 'src/lib.rs', lines 367:8-374:9 -/
 @[rust_loop_body]
 def Nucleus.reap_loop0.body
   {H : Type _} (HwInst : Hw H) (t : Std.Usize) (f : Std.Usize)
@@ -1065,7 +1065,7 @@ def Nucleus.reap_loop0.body
     ok (cont (iter1, self1, hw1))
 
 /-- [nucleus::{nucleus::Nucleus}::reap]: loop 0:
-    Source: 'src/lib.rs', lines 365:8-372:9 -/
+    Source: 'src/lib.rs', lines 367:8-374:9 -/
 @[rust_loop]
 def Nucleus.reap_loop0
   {H : Type _} (HwInst : Hw H) (iter : core.ops.range.Range Std.Usize)
@@ -1078,7 +1078,7 @@ def Nucleus.reap_loop0
     (iter, self, hw)
 
 /-- [nucleus::{nucleus::Nucleus}::reap]:
-    Source: 'src/lib.rs', lines 356:4-376:5 -/
+    Source: 'src/lib.rs', lines 358:4-378:5 -/
 def Nucleus.reap
   {H : Type _} (HwInst : Hw H) (self : Nucleus) (t : Std.Usize) (f : Std.Usize)
   (hw : H) :
@@ -1100,7 +1100,7 @@ def Nucleus.reap
   else ok (core.result.Result.Err Refused.NotStopped, self, hw)
 
 /-- [nucleus::{nucleus::Nucleus}::stop]:
-    Source: 'src/lib.rs', lines 348:4-354:5 -/
+    Source: 'src/lib.rs', lines 350:4-356:5 -/
 def Nucleus.stop
   (self : Nucleus) (t : Std.Usize) :
   Result ((core.result.Result Unit Refused) × Nucleus)
@@ -1113,7 +1113,7 @@ def Nucleus.stop
     ok (core.result.Result.Ok (), { self with stopped := a })
 
 /-- [nucleus::{nucleus::Nucleus}::reclaim_req]:
-    Source: 'src/lib.rs', lines 335:4-346:5 -/
+    Source: 'src/lib.rs', lines 337:4-348:5 -/
 def Nucleus.reclaim_req
   (self : Nucleus) (t : Std.Usize) (n : Std.U32) :
   Result ((core.result.Result Unit Refused) × Nucleus)
@@ -1137,7 +1137,7 @@ def Nucleus.reclaim_req
         ok (core.result.Result.Ok (), { self with debt := a })
 
 /-- [nucleus::{nucleus::Nucleus}::dispatch]:
-    Source: 'src/lib.rs', lines 317:4-333:5 -/
+    Source: 'src/lib.rs', lines 319:4-335:5 -/
 def Nucleus.dispatch
   {H : Type _} (HwInst : Hw H) (self : Nucleus) (c : Std.Usize) (t : Std.Usize)
   (k : Std.Usize) (hw : H) :
@@ -1166,7 +1166,7 @@ def Nucleus.dispatch
           hw1)
 
 /-- [nucleus::{nucleus::Nucleus}::preempt]:
-    Source: 'src/lib.rs', lines 306:4-315:5 -/
+    Source: 'src/lib.rs', lines 308:4-317:5 -/
 def Nucleus.preempt
   {H : Type _} (HwInst : Hw H) (self : Nucleus) (t : Std.Usize) (c : Std.Usize)
   (hw : H) :
@@ -1188,7 +1188,7 @@ def Nucleus.preempt
     else ok (core.result.Result.Err Refused.NotRunning, self, hw)
 
 /-- [nucleus::{nucleus::Nucleus}::unmap]:
-    Source: 'src/lib.rs', lines 295:4-304:5 -/
+    Source: 'src/lib.rs', lines 297:4-306:5 -/
 def Nucleus.unmap
   {H : Type _} (HwInst : Hw H) (self : Nucleus) (l : Loc) (hw : H) :
   Result ((core.result.Result Unit Refused) × Nucleus × H)
@@ -1212,7 +1212,7 @@ def Nucleus.unmap
     ok (core.result.Result.Ok (), { self with nmap := a5, pt := a7 }, hw1)
 
 /-- [nucleus::{nucleus::Nucleus}::map]:
-    Source: 'src/lib.rs', lines 282:4-293:5 -/
+    Source: 'src/lib.rs', lines 284:4-295:5 -/
 def Nucleus.map
   (self : Nucleus) (l : Loc) (f : Std.Usize) (p : Perms) :
   Result ((core.result.Result Unit Refused) × Nucleus)
@@ -1240,7 +1240,7 @@ def Nucleus.map
   else ok (core.result.Result.Err Refused.NotAllowed, self)
 
 /-- [nucleus::{nucleus::Nucleus}::release]:
-    Source: 'src/lib.rs', lines 271:4-280:5 -/
+    Source: 'src/lib.rs', lines 273:4-282:5 -/
 def Nucleus.release
   (self : Nucleus) (t : Std.Usize) (f : Std.Usize) :
   Result ((core.result.Result Unit Refused) × Nucleus)
@@ -1257,7 +1257,7 @@ def Nucleus.release
   else ok (core.result.Result.Err Refused.NotOwner, self)
 
 /-- [nucleus::{nucleus::Nucleus}::alloc]:
-    Source: 'src/lib.rs', lines 254:4-269:5 -/
+    Source: 'src/lib.rs', lines 256:4-271:5 -/
 def Nucleus.alloc
   {H : Type _} (HwInst : Hw H) (self : Nucleus) (t : Std.Usize) (f : Std.Usize)
   (hw : H) :
@@ -1285,7 +1285,7 @@ def Nucleus.alloc
   else ok (core.result.Result.Err Refused.NotFree, self, hw)
 
 /-- [nucleus::{nucleus::Nucleus}::step]:
-    Source: 'src/lib.rs', lines 234:4-250:5
+    Source: 'src/lib.rs', lines 236:4-252:5
     Visibility: public -/
 def Nucleus.step
   {H : Type _} (HwInst : Hw H) (self : Nucleus) (op : Op) (hw : H) :

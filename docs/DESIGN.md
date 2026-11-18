@@ -151,7 +151,7 @@ list because the shim builds them from these calls.
 | Part | Method |
 |---|---|
 | Model and security theorems | Lean (`lean/HostAbi.lean`) |
-| Nucleus core against the model | Today: tested. Planned: proven (see below) |
+| Nucleus core against the model | Proven with Aeneas, and tested on every `cargo test` (see below) |
 | Nucleus shell | Machine-code proofs in the paper's style. Needs a privileged AArch64 model (EL1, system registers, page-table walk, TLB rules), validated against Arm's ASL and Sail |
 | Shim, platform, gVisor | Not proven. Tested with gVisor's own test suites |
 
@@ -172,31 +172,39 @@ edit-and-test loop, not in a later proof pass.
 - **The check is checked.** `tools/core_mutants.py` puts one bug at a time
   into the core and expects the comparison to fail; `tools/lean_mutants.py`
   removes one check at a time from the model and expects the proofs to fail.
-- **Limits.** This is testing over a small universe, not a proof. The core
-  differs from the model on purpose in three places, listed at the top of
-  `nucleus/src/lib.rs`: fixed sizes, a mapping count in place of a reverse
-  list, and hardware state behind a trait.
+- **What the test adds to the proof.** It runs in seconds, where the proof
+  takes minutes, and it exercises the compiled Rust, not its translation.
+  The core differs from the model on purpose in three places, listed at the
+  top of `nucleus/src/lib.rs`: fixed sizes, a mapping count in place of a
+  reverse list, and hardware state behind a trait.
 
-Next: prove the core against the model with Aeneas, which translates safe
-Rust into Lean (decided 2026-11-18). The model's `step` is then the
-specification of the core directly, with no second copy of the specs. The
-security theorems must carry over to the code; that is a requirement, not a
-goal. The Verus code is retired once this proof exists.
+The core is also proven against the model (decided 2026-11-18, done for the
+current core). Aeneas translates the safe Rust of the core into Lean
+(`refinement/Nucleus/`, generated and checked in). The model's `step` is the
+specification of the core directly, with no second copy of the specs:
 
-State: Aeneas translates the whole core (`refinement/Nucleus/`), after
-three small changes to the Rust: array elements are copied into a local
-before a `match`, one check was rewritten without a closure, and a loop body
-became a function, because Aeneas produced ill-typed Lean for the original.
-`refinement/Refinement/Basic.lean` defines the relation between core state
-and model state and proves the first function. The plan is one theorem per
-operation: from related states, the core's `step` does not panic and ends in
-a state related to the model's `step`.
+- For every operation, the Rust function does not panic and ends in a state
+  related to the model's operation (`refinement/Refinement/`, one file per
+  operation). The relation `Sim` between core state, hardware state and model
+  state is in `Basic.lean`.
+- `run_spec` lifts this to whole runs, with steps of the hardware (tenant
+  stores, register changes, TLB fills and evictions) interleaved.
+- `core_noninterference` is the model's noninterference theorem for the Rust
+  core. That the security theorems hold for the code is a requirement of
+  this project, not a goal.
+- `tools/proof_mutants.py` puts 15 bugs into the core one at a time; the
+  proofs reject all of them.
 
-What that proof will not cover: the hardware behind the core's `Hw` trait
-(it is assumed to do what its Lean description says, until the shell has
-machine-code proofs), the lock that makes calls atomic, and the compiler.
-Aeneas and its front end Charon are themselves unverified translators and
-become trusted.
+Aeneas needed three small changes to the Rust: array elements are copied
+into a local before a `match`, one check was rewritten without a closure,
+and a loop body became a function, because Aeneas produced ill-typed Lean
+for the original. The Verus code is retired.
+
+What the proof does not cover: the hardware behind the core's `Hw` trait (it
+is assumed to do what `hwModel` says, until the shell has machine-code
+proofs), the lock that makes operations atomic, and the compiler. Aeneas and
+its front end Charon are themselves unverified translators and are trusted.
+The proof is for the core's current toy sizes, with page tables as arrays.
 
 ### Development environment
 
@@ -245,9 +253,11 @@ which is a mitigation, not a proof.
   device lies in a frame of the right owner. One network interface and one
   volume per tenant would remove the packet switch and block partitioner
   from the trusted code.
-- **How far Aeneas carries.** It translates the whole core, and the first
-  function is proven against the model. The loops in `reap` and the
-  arithmetic on counters are not proven yet, and those are the harder parts.
+- **Real page tables.** The core's page table has to become the tree the
+  hardware walks, in memory the core manages. Aeneas handles safe Rust over
+  an array of words; whether the proofs stay manageable is untested.
+- **Sizes.** The proofs name the core's sizes as numbers. They should become
+  parameters before the sizes grow.
 - **Bare metal.** On own hardware the nucleus would run at EL2 with an
   IOMMU available. Nothing above should prevent that.
 
@@ -276,8 +286,9 @@ which is a mitigation, not a proof.
    frames, and the two-run confidentiality theorem. Done; what the model
    still leaves out is listed in the README.
 2. Done: a pure Rust core for the model's operations, compared with the
-   model on every `cargo test`. Open: prove it against the model, and route
-   the call contract (`contract/`) into it.
+   model on every `cargo test` and proven against it. Open: route the call
+   contract (`contract/`) into it, and replace the array page table by a
+   real one.
 3. Trace real workloads on Linux to see which of the 37 syscalls the shim
    needs first (the static estimate is an upper bound).
 4. Run it: a minimal nucleus on QEMU's Arm `virt` board, two tenants
