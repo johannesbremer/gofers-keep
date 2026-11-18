@@ -139,6 +139,12 @@ fn br_off(w: u32, lo: u32, len: u32) -> i64 {
     }
 }
 
+/// `x` scaled by an access size of `2^size` bytes. Needs `x < 4096` and
+/// `size < 4`.
+fn scaled(x: u32, size: u32) -> u64 {
+    (x as u64) * (1u64 << size)
+}
+
 /// A load or store: `opc` 0 stores, 1 loads zero-extending, others are
 /// refused.
 fn load_store(w: u32, m: Mode) -> Option<Instr> {
@@ -177,7 +183,7 @@ pub fn decode(w: u32) -> Option<Instr> {
     } else if w & 0x3F000000 == 0x39000000 {
         match reg_sp(w, 5) {
             Some(b) => {
-                let off = (fld(w, 10, 12) as u64) * (1u64 << fld(w, 30, 2));
+                let off = scaled(fld(w, 10, 12), fld(w, 30, 2));
                 load_store(w, Mode::Imm { b, off })
             }
             None => None,

@@ -17,10 +17,14 @@ theorem two_pow_lt {n : Nat} (h : n < 32) : 2 ^ n < 4294967296 := by
   have : 2 ^ n < 2 ^ 32 := Nat.pow_lt_pow_right (by decide) h
   simpa using this
 
+theorem fld_lt (w : BitVec 32) (lo len : Nat) : Sfi.fld w lo len < 2 ^ len := by
+  simp only [Sfi.fld, BitVec.extractLsb'_toNat]
+  exact Nat.mod_lt _ (Nat.two_pow_pos _)
+
 /-- `fld` does not panic and extracts the bit field. -/
 @[step]
 theorem fld_spec (w lo len : U32) (hlo : lo.val < 32) (hlen : len.val < 32) :
-    checker.fld w lo len ⦃ r => r.val = Sfi.fld w.bv lo.val len.val ⦄ := by
+    checker.fld w lo len ⦃ r => Sfi.fld w.bv lo.val len.val = r.val ∧ r.val < 2 ^ len.val ⦄ := by
   have hpos : 0 < 2 ^ len.val := Nat.two_pow_pos _
   have hsz : (1 <<< len.val) % U32.size = 2 ^ len.val := by
     rw [Nat.one_shiftLeft]
@@ -31,33 +35,32 @@ theorem fld_spec (w lo len : U32) (hlo : lo.val < 32) (hlen : len.val < 32) :
   unfold checker.fld
   step*
   have hi2 : i2.val = 2 ^ len.val - 1 := by rw [i2_post, i1_post, hsz]
-  simp only [Sfi.fld, BitVec.extractLsb'_toNat, UScalar.bv_toNat]
-  rw [UScalar.val_and, i_post, hi2, Nat.and_two_pow_sub_one_eq_mod]
+  have heq : Sfi.fld w.bv lo.val len.val = (i &&& i2).val := by
+    simp only [Sfi.fld, BitVec.extractLsb'_toNat, UScalar.bv_toNat]
+    rw [UScalar.val_and, i_post, hi2, Nat.and_two_pow_sub_one_eq_mod]
+  exact ⟨heq, heq ▸ fld_lt _ _ _⟩
 
-theorem fld_lt (w : BitVec 32) (lo len : Nat) : Sfi.fld w lo len < 2 ^ len := by
-  simp only [Sfi.fld, BitVec.extractLsb'_toNat]
-  exact Nat.mod_lt _ (Nat.two_pow_pos _)
 
 /-- `reg_sp` does not panic and reads a register field where 31 means `sp`. -/
 @[step]
 theorem reg_sp_spec (w lo : U32) (hlo : lo.val < 32) :
-    checker.reg_sp w lo ⦃ r => r.map (·.val) = Sfi.regSp w.bv lo.val ⦄ := by
+    checker.reg_sp w lo ⦃ r => Sfi.regSp w.bv lo.val = r.map (·.val) ⦄ := by
   unfold checker.reg_sp Sfi.regSp
   step*
   · have hv : r.val = 31 := by scalar_tac
-    simp [← r_post, hv]
+    simp [r_post, hv]
   · have hv : r.val ≠ 31 := by scalar_tac
-    simp [← r_post, hv]
+    simp [r_post, hv]
 
 /-- `reg_zr` does not panic and reads a register field where 31 means the
 zero register. -/
 @[step]
 theorem reg_zr_spec (w lo : U32) (hlo : lo.val < 32) :
-    checker.reg_zr w lo ⦃ r => r.val = Sfi.regZr w.bv lo.val ⦄ := by
+    checker.reg_zr w lo ⦃ r => Sfi.regZr w.bv lo.val = r.val ⦄ := by
   unfold checker.reg_zr Sfi.regZr
   step*
   have hv : r.val = 31 := by scalar_tac
-  simp [← r_post, hv, checker.XZR]
+  simp [r_post, hv, checker.XZR]
 
 /-- A `u32` keeps its value as an `i64`. -/
 @[simp, scalar_tac_simps]
@@ -69,10 +72,9 @@ theorem hcast_u32_i64 (x : U32) : (UScalar.hcast IScalarTy.I64 x).val = x.val :=
 @[step]
 theorem br_off_spec (w lo len : U32) (hlo : lo.val < 32) (hlen1 : 1 ≤ len.val)
     (hlen : len.val < 32) :
-    checker.br_off w lo len ⦃ r => r.val = Sfi.brOff w.bv lo.val len.val ⦄ := by
+    checker.br_off w lo len ⦃ r => Sfi.brOff w.bv lo.val len.val = r.val ⦄ := by
   unfold checker.br_off Sfi.brOff
-  step as ⟨x, hx⟩
-  have hxb : x.val < 2 ^ len.val := by rw [hx]; exact fld_lt _ _ _
+  step as ⟨x, hx, hxb⟩
   have hp := two_pow_lt hlen
   have hp1 : 2 ^ (len.val - 1) < 4294967296 := two_pow_lt (by omega)
   have hdbl : 2 ^ len.val = 2 * 2 ^ (len.val - 1) := by
@@ -86,7 +88,7 @@ theorem br_off_spec (w lo len : U32) (hlo : lo.val < 32) (hlen1 : 1 ≤ len.val)
       have h32 : U32.size = 4294967296 := by scalar_tac
       rw [h32]; exact hp1
   all_goals
-    have hnat : (BitVec.extractLsb' lo.val len.val w.bv).toNat = x.val := by rw [hx]; rfl
+    have hnat : (BitVec.extractLsb' lo.val len.val w.bv).toNat = x.val := by rw [← hx]; rfl
   all_goals have hpow : 2 ^ len.val = 2 * half.val := by rw [hhalf]; exact hdbl
   · have hge : half.val ≤ x.val := by scalar_tac
     have hi1 : i1.val = x.val := by rw [i1_post]; simp
@@ -103,5 +105,32 @@ theorem br_off_spec (w lo len : U32) (hlo : lo.val < 32) (hlen1 : 1 ≤ len.val)
     rw [BitVec.toInt_eq_toNat_cond, hnat]
     simp only [hcond, ↓reduceIte]
     rw [r_post, hi4]
+
+/-- `scaled` does not panic and multiplies by the access size. -/
+@[step]
+theorem scaled_spec (x size : U32) (hx : x.val < 4096) (hs : size.val < 4) :
+    checker.scaled x size ⦃ r => r.val = x.val * 2 ^ size.val ⦄ := by
+  have hp : 2 ^ size.val ≤ 8 := by
+    have : 2 ^ size.val ≤ 2 ^ 3 := Nat.pow_le_pow_right (by decide) (by omega)
+    simpa using this
+  have hsz : (1 <<< size.val) % U64.size = 2 ^ size.val := by
+    rw [Nat.one_shiftLeft]
+    apply Nat.mod_eq_of_lt
+    have h64 : U64.size = 18446744073709551616 := by scalar_tac
+    omega
+  unfold checker.scaled
+  step*
+
+/-- A masked comparison of a word, as a comparison of numbers. -/
+theorem bv_and_eq_iff (w : U32) (m v : Nat) (hm : m < 4294967296) (hv : v < 4294967296) :
+    (w.bv &&& BitVec.ofNat 32 m = BitVec.ofNat 32 v) ↔ (w.val &&& m = v) := by
+  rw [← BitVec.toNat_inj]
+  simp [BitVec.toNat_and, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hm, Nat.mod_eq_of_lt hv]
+
+/-- A comparison of a word with a constant, as a comparison of numbers. -/
+theorem bv_eq_iff (w : U32) (v : Nat) (hv : v < 4294967296) :
+    (w.bv = BitVec.ofNat 32 v) ↔ (w.val = v) := by
+  rw [← BitVec.toNat_inj]
+  simp [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hv]
 
 end CheckerProof

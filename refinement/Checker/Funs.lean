@@ -176,8 +176,15 @@ def br_off (w : Std.U32) (lo : Std.U32) (len : Std.U32) : Result Std.I64 := do
   else let i1 ← lift (UScalar.hcast .I64 x)
        i1 * 4#i64
 
+/-- [checker::scaled]:
+    Source: 'src/lib.rs', lines 144:0-146:1 -/
+def scaled (x : Std.U32) (size : Std.U32) : Result Std.U64 := do
+  let i ← lift (UScalar.cast .U64 x)
+  let i1 ← 1#u64 <<< size
+  i * i1
+
 /-- [checker::load_store]:
-    Source: 'src/lib.rs', lines 144:0-154:1 -/
+    Source: 'src/lib.rs', lines 150:0-160:1 -/
 def load_store (w : Std.U32) (m : Mode) : Result (Option Instr) := do
   let opc ← fld w 22#u32 2#u32
   let t ← reg_zr w 0#u32
@@ -188,7 +195,7 @@ def load_store (w : Std.U32) (m : Mode) : Result (Option Instr) := do
        else ok none
 
 /-- [checker::decode]:
-    Source: 'src/lib.rs', lines 157:0-295:1
+    Source: 'src/lib.rs', lines 163:0-301:1
     Visibility: public -/
 def decode (w : Std.U32) : Result (Option Instr) := do
   let i ← lift (w &&& 4292927488#u32)
@@ -216,10 +223,8 @@ def decode (w : Std.U32) : Result (Option Instr) := do
       | none => ok none
       | some b =>
         let i2 ← fld w 10#u32 12#u32
-        let i3 ← lift (UScalar.cast .U64 i2)
-        let i4 ← fld w 30#u32 2#u32
-        let i5 ← 1#u64 <<< i4
-        let off ← i3 * i5
+        let i3 ← fld w 30#u32 2#u32
+        let off ← scaled i2 i3
         load_store w (Mode.Imm b off)
     else
       let i2 ← lift (w &&& 1059126272#u32)
@@ -325,7 +330,7 @@ def decode (w : Std.U32) : Result (Option Instr) := do
                               else ok none
 
 /-- [checker::reserved]:
-    Source: 'src/lib.rs', lines 298:0-300:1 -/
+    Source: 'src/lib.rs', lines 304:0-306:1 -/
 def reserved (r : Std.U32) : Result Bool := do
   if r = RT
   then ok true
@@ -349,7 +354,7 @@ def reserved (r : Std.U32) : Result Bool := do
                  else ok (r = SP)
 
 /-- [checker::valid_pc]:
-    Source: 'src/lib.rs', lines 303:0-305:1 -/
+    Source: 'src/lib.rs', lines 309:0-311:1 -/
 def valid_pc (l : Layout) (a : Std.U64) : Result Bool := do
   if a >= l.code_base
   then
@@ -361,7 +366,7 @@ def valid_pc (l : Layout) (a : Std.U64) : Result Bool := do
   else ok false
 
 /-- [checker::fall]:
-    Source: 'src/lib.rs', lines 308:0-314:1 -/
+    Source: 'src/lib.rs', lines 314:0-320:1 -/
 def fall (l : Layout) (a : Std.U64) : Result Bool := do
   if a > 18446744073709551611#u64
   then ok false
@@ -369,7 +374,7 @@ def fall (l : Layout) (a : Std.U64) : Result Bool := do
        valid_pc l i
 
 /-- [checker::target_ok]:
-    Source: 'src/lib.rs', lines 317:0-334:1 -/
+    Source: 'src/lib.rs', lines 323:0-340:1 -/
 def target_ok (l : Layout) (a : Std.U64) (off : Std.I64) : Result Bool := do
   if off >= 0#i64
   then
@@ -390,7 +395,7 @@ def target_ok (l : Layout) (a : Std.U64) (off : Std.I64) : Result Bool := do
     else valid_pc l 0#u64
 
 /-- [checker::mode_ok]:
-    Source: 'src/lib.rs', lines 339:0-347:1 -/
+    Source: 'src/lib.rs', lines 345:0-353:1 -/
 def mode_ok (l : Layout) (m : Mode) : Result Bool := do
   match m with
   | Mode.Imm b off =>
@@ -437,7 +442,7 @@ def mode_ok (l : Layout) (m : Mode) : Result Bool := do
   | Mode.Uxtw b _ => ok (b = RB)
 
 /-- [checker::accepts]:
-    Source: 'src/lib.rs', lines 350:0-387:1
+    Source: 'src/lib.rs', lines 356:0-393:1
     Visibility: public -/
 def accepts (l : Layout) (a : Std.U64) (i : Instr) : Result Bool := do
   match i with
@@ -532,7 +537,7 @@ def accepts (l : Layout) (a : Std.U64) (i : Instr) : Result Bool := do
   | Instr.Ret => ok true
 
 /-- [checker::accepts_word]:
-    Source: 'src/lib.rs', lines 390:0-395:1
+    Source: 'src/lib.rs', lines 396:0-401:1
     Visibility: public -/
 def accepts_word (l : Layout) (a : Std.U64) (w : Std.U32) : Result Bool := do
   let o ← decode w
