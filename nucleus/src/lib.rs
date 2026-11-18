@@ -217,125 +217,171 @@ impl Nucleus {
         }
     }
 
+    fn is_free(&self, f: usize) -> bool {
+        let owner = self.owner[f];
+        matches!(owner, Owner::Free)
+    }
+
+    fn owned_by(&self, f: usize, t: usize) -> bool {
+        let owner = self.owner[f];
+        match owner {
+            Owner::Tenant(o) => o == t,
+            _ => false,
+        }
+    }
+
     /// Check an operation and, if it passes, commit it.
     pub fn step<H: Hw>(&mut self, op: Op, hw: &mut H) -> Result<(), Refused> {
         if !op.in_range() {
             return Err(Refused::OutOfRange);
         }
         match op {
-            Op::Alloc { t, f } => {
-                if self.owner[f] != Owner::Free {
-                    return Err(Refused::NotFree);
+            Op::Alloc { t, f } => self.alloc(t, f, hw),
+            Op::Release { t, f } => self.release(t, f),
+            Op::Map { l, f, p } => self.map(l, f, p),
+            Op::Unmap { l } => self.unmap(l, hw),
+            Op::Preempt { t, c } => self.preempt(t, c, hw),
+            Op::Dispatch { c, t, k } => self.dispatch(c, t, k, hw),
+            Op::ReclaimReq { t, n } => self.reclaim_req(t, n),
+            Op::Stop { t } => self.stop(t),
+            Op::Reap { t, f } => self.reap(t, f, hw),
+            Op::ImgLoad { i, f, d } => self.img_load(i, f, d, hw),
+        }
+    }
+
+    // The functions below assume their indices are in range; `step` checks.
+
+    fn alloc<H: Hw>(&mut self, t: usize, f: usize, hw: &mut H) -> Result<(), Refused> {
+        if !self.is_free(f) {
+            return Err(Refused::NotFree);
+        }
+        if self.used[t] >= self.limit[t] {
+            return Err(Refused::OverLimit);
+        }
+        if self.stopped[t] {
+            return Err(Refused::Stopped);
+        }
+        hw.zero_frame(f);
+        self.owner[f] = Owner::Tenant(t);
+        self.nmap[f] = 0;
+        self.used[t] += 1;
+        Ok(())
+    }
+
+    fn release(&mut self, t: usize, f: usize) -> Result<(), Refused> {
+        if !self.owned_by(f, t) {
+            return Err(Refused::NotOwner);
+        }
+        if self.nmap[f] != 0 {
+            return Err(Refused::StillMapped);
+        }
+        self.give_back(t, f);
+        Ok(())
+    }
+
+    fn map(&mut self, l: Loc, f: usize, p: Perms) -> Result<(), Refused> {
+        if !self.may_map(l.t, f, p) {
+            return Err(Refused::NotAllowed);
+        }
+        let old = self.pt[l.t][l.a][l.v];
+        if old.is_some() {
+            return Err(Refused::AlreadyMapped);
+        }
+        self.pt[l.t][l.a][l.v] = Some(Pte { frame: f, perms: p });
+        self.nmap[f] += 1;
+        Ok(())
+    }
+
+    fn unmap<H: Hw>(&mut self, l: Loc, hw: &mut H) -> Result<(), Refused> {
+        let old = self.pt[l.t][l.a][l.v];
+        let Some(e) = old else {
+            return Err(Refused::NotMapped);
+        };
+        self.pt[l.t][l.a][l.v] = None;
+        self.nmap[e.frame] -= 1;
+        hw.tlb_invalidate(l);
+        Ok(())
+    }
+
+    fn preempt<H: Hw>(&mut self, t: usize, c: usize, hw: &mut H) -> Result<(), Refused> {
+        let running = self.cur[c];
+        let k = match running {
+            Some((t1, k)) if t1 == t => k,
+            _ => return Err(Refused::NotRunning),
+        };
+        self.saved[t][k] = Some(hw.read_regs(c));
+        self.cur[c] = None;
+        Ok(())
+    }
+
+    fn dispatch<H: Hw>(&mut self, c: usize, t: usize, k: usize, hw: &mut H) -> Result<(), Refused> {
+        let regs = self.saved[t][k];
+        let Some(r) = regs else {
+            return Err(Refused::NoSavedState);
+        };
+        let running = self.cur[c];
+        if running.is_some() {
+            return Err(Refused::NotIdle);
+        }
+        if self.stopped[t] {
+            return Err(Refused::Stopped);
+        }
+        hw.load_regs(c, r);
+        self.cur[c] = Some((t, k));
+        self.saved[t][k] = None;
+        Ok(())
+    }
+
+    fn reclaim_req(&mut self, t: usize, n: u32) -> Result<(), Refused> {
+        // floor + debt + n <= used, without overflow.
+        if self.used[t] < self.floor[t] {
+            return Err(Refused::BelowFloor);
+        }
+        let above_floor = self.used[t] - self.floor[t];
+        if above_floor < self.debt[t] || above_floor - self.debt[t] < n {
+            return Err(Refused::BelowFloor);
+        }
+        self.debt[t] += n;
+        Ok(())
+    }
+
+    fn stop(&mut self, t: usize) -> Result<(), Refused> {
+        if self.debt[t] == 0 {
+            return Err(Refused::NoDebt);
+        }
+        self.stopped[t] = true;
+        Ok(())
+    }
+
+    fn reap<H: Hw>(&mut self, t: usize, f: usize, hw: &mut H) -> Result<(), Refused> {
+        if !self.stopped[t] {
+            return Err(Refused::NotStopped);
+        }
+        if !self.owned_by(f, t) {
+            return Err(Refused::NotOwner);
+        }
+        // Only the owner can have mapped the frame, so its tables are the
+        // only ones to search.
+        for a in 0..NAS {
+            for v in 0..NPAGES {
+                let l = Loc { t, a, v };
+                if self.unmap_if_frame(l, f) {
+                    hw.tlb_invalidate(l);
                 }
-                if self.used[t] >= self.limit[t] {
-                    return Err(Refused::OverLimit);
-                }
-                if self.stopped[t] {
-                    return Err(Refused::Stopped);
-                }
-                hw.zero_frame(f);
-                self.owner[f] = Owner::Tenant(t);
-                self.nmap[f] = 0;
-                self.used[t] += 1;
-            }
-            Op::Release { t, f } => {
-                if self.owner[f] != Owner::Tenant(t) {
-                    return Err(Refused::NotOwner);
-                }
-                if self.nmap[f] != 0 {
-                    return Err(Refused::StillMapped);
-                }
-                self.give_back(t, f);
-            }
-            Op::Map { l, f, p } => {
-                if !self.may_map(l.t, f, p) {
-                    return Err(Refused::NotAllowed);
-                }
-                if self.pt[l.t][l.a][l.v].is_some() {
-                    return Err(Refused::AlreadyMapped);
-                }
-                self.pt[l.t][l.a][l.v] = Some(Pte { frame: f, perms: p });
-                self.nmap[f] += 1;
-            }
-            Op::Unmap { l } => {
-                let old = self.pt[l.t][l.a][l.v];
-                let Some(e) = old else {
-                    return Err(Refused::NotMapped);
-                };
-                self.pt[l.t][l.a][l.v] = None;
-                self.nmap[e.frame] -= 1;
-                hw.tlb_invalidate(l);
-            }
-            Op::Preempt { t, c } => {
-                let running = self.cur[c];
-                let k = match running {
-                    Some((t1, k)) if t1 == t => k,
-                    _ => return Err(Refused::NotRunning),
-                };
-                self.saved[t][k] = Some(hw.read_regs(c));
-                self.cur[c] = None;
-            }
-            Op::Dispatch { c, t, k } => {
-                let regs = self.saved[t][k];
-                let Some(r) = regs else {
-                    return Err(Refused::NoSavedState);
-                };
-                if self.cur[c].is_some() {
-                    return Err(Refused::NotIdle);
-                }
-                if self.stopped[t] {
-                    return Err(Refused::Stopped);
-                }
-                hw.load_regs(c, r);
-                self.cur[c] = Some((t, k));
-                self.saved[t][k] = None;
-            }
-            Op::ReclaimReq { t, n } => {
-                // floor + debt + n <= used, without overflow.
-                if self.used[t] < self.floor[t] {
-                    return Err(Refused::BelowFloor);
-                }
-                let above_floor = self.used[t] - self.floor[t];
-                if above_floor < self.debt[t] || above_floor - self.debt[t] < n {
-                    return Err(Refused::BelowFloor);
-                }
-                self.debt[t] += n;
-            }
-            Op::Stop { t } => {
-                if self.debt[t] == 0 {
-                    return Err(Refused::NoDebt);
-                }
-                self.stopped[t] = true;
-            }
-            Op::Reap { t, f } => {
-                if !self.stopped[t] {
-                    return Err(Refused::NotStopped);
-                }
-                if self.owner[f] != Owner::Tenant(t) {
-                    return Err(Refused::NotOwner);
-                }
-                // Only the owner can have mapped the frame, so its tables
-                // are the only ones to search.
-                for a in 0..NAS {
-                    for v in 0..NPAGES {
-                        let l = Loc { t, a, v };
-                        if self.unmap_if_frame(l, f) {
-                            hw.tlb_invalidate(l);
-                        }
-                    }
-                }
-                self.nmap[f] = 0;
-                self.give_back(t, f);
-            }
-            Op::ImgLoad { i, f, d } => {
-                if self.owner[f] != Owner::Free {
-                    return Err(Refused::NotFree);
-                }
-                hw.write_frame(f, d);
-                self.owner[f] = Owner::Image(i);
-                self.nmap[f] = 0;
             }
         }
+        self.nmap[f] = 0;
+        self.give_back(t, f);
+        Ok(())
+    }
+
+    fn img_load<H: Hw>(&mut self, i: usize, f: usize, d: Data, hw: &mut H) -> Result<(), Refused> {
+        if !self.is_free(f) {
+            return Err(Refused::NotFree);
+        }
+        hw.write_frame(f, d);
+        self.owner[f] = Owner::Image(i);
+        self.nmap[f] = 0;
         Ok(())
     }
 

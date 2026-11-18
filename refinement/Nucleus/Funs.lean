@@ -130,10 +130,8 @@ def Perms.Insts.CoreCmpPartialEqPerms.eq
 /-- Trait implementation: [nucleus::{impl core::cmp::PartialEq<nucleus::Perms> for nucleus::Perms}]
     Source: 'src/lib.rs', lines 35:29-35:38 -/
 @[reducible]
-impl_def Perms.Insts.CoreCmpPartialEqPerms : core.cmp.PartialEq Perms Perms
-  := {
+def Perms.Insts.CoreCmpPartialEqPerms : core.cmp.PartialEq Perms Perms := {
   eq := Perms.Insts.CoreCmpPartialEqPerms.eq
-  ne := core.cmp.PartialEq.ne.trait_default Perms.Insts.CoreCmpPartialEqPerms
 }
 
 /-- [nucleus::{impl core::cmp::Eq for nucleus::Perms}::assert_fields_are_eq]:
@@ -210,9 +208,8 @@ def Pte.Insts.CoreCmpPartialEqPte.eq
 /-- Trait implementation: [nucleus::{impl core::cmp::PartialEq<nucleus::Pte> for nucleus::Pte}]
     Source: 'src/lib.rs', lines 42:29-42:38 -/
 @[reducible]
-impl_def Pte.Insts.CoreCmpPartialEqPte : core.cmp.PartialEq Pte Pte := {
+def Pte.Insts.CoreCmpPartialEqPte : core.cmp.PartialEq Pte Pte := {
   eq := Pte.Insts.CoreCmpPartialEqPte.eq
-  ne := core.cmp.PartialEq.ne.trait_default Pte.Insts.CoreCmpPartialEqPte
 }
 
 /-- [nucleus::{impl core::cmp::Eq for nucleus::Pte}::assert_fields_are_eq]:
@@ -290,9 +287,8 @@ def Loc.Insts.CoreCmpPartialEqLoc.eq
 /-- Trait implementation: [nucleus::{impl core::cmp::PartialEq<nucleus::Loc> for nucleus::Loc}]
     Source: 'src/lib.rs', lines 49:29-49:38 -/
 @[reducible]
-impl_def Loc.Insts.CoreCmpPartialEqLoc : core.cmp.PartialEq Loc Loc := {
+def Loc.Insts.CoreCmpPartialEqLoc : core.cmp.PartialEq Loc Loc := {
   eq := Loc.Insts.CoreCmpPartialEqLoc.eq
-  ne := core.cmp.PartialEq.ne.trait_default Loc.Insts.CoreCmpPartialEqLoc
 }
 
 /-- [nucleus::{impl core::cmp::Eq for nucleus::Loc}::assert_fields_are_eq]:
@@ -399,10 +395,8 @@ def Owner.Insts.CoreCmpPartialEqOwner.eq
 /-- Trait implementation: [nucleus::{impl core::cmp::PartialEq<nucleus::Owner> for nucleus::Owner}]
     Source: 'src/lib.rs', lines 62:29-62:38 -/
 @[reducible]
-impl_def Owner.Insts.CoreCmpPartialEqOwner : core.cmp.PartialEq Owner Owner
-  := {
+def Owner.Insts.CoreCmpPartialEqOwner : core.cmp.PartialEq Owner Owner := {
   eq := Owner.Insts.CoreCmpPartialEqOwner.eq
-  ne := core.cmp.PartialEq.ne.trait_default Owner.Insts.CoreCmpPartialEqOwner
 }
 
 /-- [nucleus::{impl core::cmp::Eq for nucleus::Owner}::assert_fields_are_eq]:
@@ -701,9 +695,8 @@ def Op.Insts.CoreCmpPartialEqOp.eq (self : Op) (other : Op) : Result Bool := do
 /-- Trait implementation: [nucleus::{impl core::cmp::PartialEq<nucleus::Op> for nucleus::Op}]
     Source: 'src/lib.rs', lines 88:29-88:38 -/
 @[reducible]
-impl_def Op.Insts.CoreCmpPartialEqOp : core.cmp.PartialEq Op Op := {
+def Op.Insts.CoreCmpPartialEqOp : core.cmp.PartialEq Op Op := {
   eq := Op.Insts.CoreCmpPartialEqOp.eq
-  ne := core.cmp.PartialEq.ne.trait_default Op.Insts.CoreCmpPartialEqOp
 }
 
 /-- [nucleus::{impl core::cmp::Eq for nucleus::Op}::assert_fields_are_eq]:
@@ -827,11 +820,9 @@ def Refused.Insts.CoreCmpPartialEqRefused.eq
 /-- Trait implementation: [nucleus::{impl core::cmp::PartialEq<nucleus::Refused> for nucleus::Refused}]
     Source: 'src/lib.rs', lines 120:29-120:38 -/
 @[reducible]
-impl_def Refused.Insts.CoreCmpPartialEqRefused : core.cmp.PartialEq Refused
-  Refused := {
+def Refused.Insts.CoreCmpPartialEqRefused : core.cmp.PartialEq Refused Refused
+  := {
   eq := Refused.Insts.CoreCmpPartialEqRefused.eq
-  ne := core.cmp.PartialEq.ne.trait_default
-    Refused.Insts.CoreCmpPartialEqRefused
 }
 
 /-- Trait implementation: [nucleus::{impl core::cmp::Eq for nucleus::Refused}]
@@ -951,8 +942,43 @@ def Nucleus.may_map
     then ok (¬ p.w)
     else ok false
 
+/-- [nucleus::{nucleus::Nucleus}::is_free]:
+    Source: 'src/lib.rs', lines 220:4-223:5 -/
+def Nucleus.is_free (self : Nucleus) (f : Std.Usize) : Result Bool := do
+  let owner ← Array.index_usize self.owner f
+  match owner with
+  | Owner.Free => ok true
+  | Owner.Tenant _ => ok false
+  | Owner.Image _ => ok false
+
+/-- [nucleus::{nucleus::Nucleus}::owned_by]:
+    Source: 'src/lib.rs', lines 225:4-231:5 -/
+def Nucleus.owned_by
+  (self : Nucleus) (f : Std.Usize) (t : Std.Usize) : Result Bool := do
+  let owner ← Array.index_usize self.owner f
+  match owner with
+  | Owner.Free => ok false
+  | Owner.Tenant o => ok (o = t)
+  | Owner.Image _ => ok false
+
+/-- [nucleus::{nucleus::Nucleus}::img_load]:
+    Source: 'src/lib.rs', lines 378:4-386:5 -/
+def Nucleus.img_load
+  {H : Type _} (HwInst : Hw H) (self : Nucleus) (i : Std.Usize) (f : Std.Usize)
+  (d : Std.U64) (hw : H) :
+  Result ((core.result.Result Unit Refused) × Nucleus × H)
+  := do
+  let b ← Nucleus.is_free self f
+  if b
+  then
+    let hw1 ← HwInst.write_frame hw f d
+    let a ← Array.update self.owner f (Owner.Image i)
+    let a1 ← Array.update self.nmap f 0#u32
+    ok (core.result.Result.Ok (), { self with owner := a, nmap := a1 }, hw1)
+  else ok (core.result.Result.Err Refused.NotFree, self, hw)
+
 /-- [nucleus::{nucleus::Nucleus}::give_back]:
-    Source: 'src/lib.rs', lines 356:4-360:5 -/
+    Source: 'src/lib.rs', lines 402:4-406:5 -/
 def Nucleus.give_back
   (self : Nucleus) (t : Std.Usize) (f : Std.Usize) : Result Nucleus := do
   let a ← Array.update self.owner f Owner.Free
@@ -965,7 +991,7 @@ def Nucleus.give_back
   ok { self with owner := a, used := a1, debt := a2 }
 
 /-- [nucleus::{nucleus::Nucleus}::unmap_if_frame]:
-    Source: 'src/lib.rs', lines 343:4-352:5 -/
+    Source: 'src/lib.rs', lines 389:4-398:5 -/
 def Nucleus.unmap_if_frame
   (self : Nucleus) (l : Loc) (f : Std.Usize) : Result (Bool × Nucleus) := do
   let a ← Array.index_usize self.pt l.t
@@ -985,11 +1011,10 @@ def Nucleus.unmap_if_frame
       ok (true, { self with pt := a6 })
     else ok (false, self)
 
-/-- [nucleus::{nucleus::Nucleus}::step]: loop body 1:
-    Source: 'src/lib.rs', lines 320:20-325:21
-    Visibility: public -/
+/-- [nucleus::{nucleus::Nucleus}::reap]: loop body 1:
+    Source: 'src/lib.rs', lines 366:12-371:13 -/
 @[rust_loop_body]
-def Nucleus.step_loop0_loop0.body
+def Nucleus.reap_loop0_loop0.body
   {H : Type _} (HwInst : Hw H) (t : Std.Usize) (f : Std.Usize) (a : Std.Usize)
   (iter : core.ops.range.Range Std.Usize) (self : Nucleus) (hw : H) :
   Result (ControlFlow ((core.ops.range.Range Std.Usize) × Nucleus × H)
@@ -1007,25 +1032,23 @@ def Nucleus.step_loop0_loop0.body
       ok (cont (iter1, self1, hw1))
     else ok (cont (iter1, self1, hw))
 
-/-- [nucleus::{nucleus::Nucleus}::step]: loop 1:
-    Source: 'src/lib.rs', lines 320:20-325:21
-    Visibility: public -/
+/-- [nucleus::{nucleus::Nucleus}::reap]: loop 1:
+    Source: 'src/lib.rs', lines 366:12-371:13 -/
 @[rust_loop]
-def Nucleus.step_loop0_loop0
+def Nucleus.reap_loop0_loop0
   {H : Type _} (HwInst : Hw H) (iter : core.ops.range.Range Std.Usize)
-  (self : Nucleus) (hw : H) (t : Std.Usize) (f : Std.Usize) (a : Std.Usize) :
+  (self : Nucleus) (t : Std.Usize) (f : Std.Usize) (hw : H) (a : Std.Usize) :
   Result (Nucleus × H)
   := do
   loop
-    (fun (iter1, self1, hw1) => Nucleus.step_loop0_loop0.body HwInst t f a
+    (fun (iter1, self1, hw1) => Nucleus.reap_loop0_loop0.body HwInst t f a
       iter1 self1 hw1)
     (iter, self, hw)
 
-/-- [nucleus::{nucleus::Nucleus}::step]: loop body 0:
-    Source: 'src/lib.rs', lines 319:16-326:17
-    Visibility: public -/
+/-- [nucleus::{nucleus::Nucleus}::reap]: loop body 0:
+    Source: 'src/lib.rs', lines 365:8-372:9 -/
 @[rust_loop_body]
-def Nucleus.step_loop0.body
+def Nucleus.reap_loop0.body
   {H : Type _} (HwInst : Hw H) (t : Std.Usize) (f : Std.Usize)
   (iter : core.ops.range.Range Std.Usize) (self : Nucleus) (hw : H) :
   Result (ControlFlow ((core.ops.range.Range Std.Usize) × Nucleus × H)
@@ -1037,26 +1060,232 @@ def Nucleus.step_loop0.body
   | none => ok (done (self, hw))
   | some a =>
     let (self1, hw1) ←
-      Nucleus.step_loop0_loop0 HwInst { start := 0#usize, «end» := NPAGES }
-        self hw t f a
+      Nucleus.reap_loop0_loop0 HwInst { start := 0#usize, «end» := NPAGES }
+        self t f hw a
     ok (cont (iter1, self1, hw1))
 
-/-- [nucleus::{nucleus::Nucleus}::step]: loop 0:
-    Source: 'src/lib.rs', lines 319:16-326:17
-    Visibility: public -/
+/-- [nucleus::{nucleus::Nucleus}::reap]: loop 0:
+    Source: 'src/lib.rs', lines 365:8-372:9 -/
 @[rust_loop]
-def Nucleus.step_loop0
+def Nucleus.reap_loop0
   {H : Type _} (HwInst : Hw H) (iter : core.ops.range.Range Std.Usize)
-  (self : Nucleus) (hw : H) (t : Std.Usize) (f : Std.Usize) :
+  (self : Nucleus) (t : Std.Usize) (f : Std.Usize) (hw : H) :
   Result (Nucleus × H)
   := do
   loop
-    (fun (iter1, self1, hw1) => Nucleus.step_loop0.body HwInst t f iter1 self1
+    (fun (iter1, self1, hw1) => Nucleus.reap_loop0.body HwInst t f iter1 self1
       hw1)
     (iter, self, hw)
 
+/-- [nucleus::{nucleus::Nucleus}::reap]:
+    Source: 'src/lib.rs', lines 356:4-376:5 -/
+def Nucleus.reap
+  {H : Type _} (HwInst : Hw H) (self : Nucleus) (t : Std.Usize) (f : Std.Usize)
+  (hw : H) :
+  Result ((core.result.Result Unit Refused) × Nucleus × H)
+  := do
+  let b ← Array.index_usize self.stopped t
+  if b
+  then
+    let b1 ← Nucleus.owned_by self f t
+    if b1
+    then
+      let (self1, hw1) ←
+        Nucleus.reap_loop0 HwInst { start := 0#usize, «end» := NAS } self t f
+          hw
+      let a ← Array.update self1.nmap f 0#u32
+      let self2 ← Nucleus.give_back { self1 with nmap := a } t f
+      ok (core.result.Result.Ok (), self2, hw1)
+    else ok (core.result.Result.Err Refused.NotOwner, self, hw)
+  else ok (core.result.Result.Err Refused.NotStopped, self, hw)
+
+/-- [nucleus::{nucleus::Nucleus}::stop]:
+    Source: 'src/lib.rs', lines 348:4-354:5 -/
+def Nucleus.stop
+  (self : Nucleus) (t : Std.Usize) :
+  Result ((core.result.Result Unit Refused) × Nucleus)
+  := do
+  let i ← Array.index_usize self.debt t
+  if i = 0#u32
+  then ok (core.result.Result.Err Refused.NoDebt, self)
+  else
+    let a ← Array.update self.stopped t true
+    ok (core.result.Result.Ok (), { self with stopped := a })
+
+/-- [nucleus::{nucleus::Nucleus}::reclaim_req]:
+    Source: 'src/lib.rs', lines 335:4-346:5 -/
+def Nucleus.reclaim_req
+  (self : Nucleus) (t : Std.Usize) (n : Std.U32) :
+  Result ((core.result.Result Unit Refused) × Nucleus)
+  := do
+  let i ← Array.index_usize self.used t
+  let i1 ← Array.index_usize self.floor t
+  if i < i1
+  then ok (core.result.Result.Err Refused.BelowFloor, self)
+  else
+    let above_floor ← i - i1
+    let i2 ← Array.index_usize self.debt t
+    if above_floor < i2
+    then ok (core.result.Result.Err Refused.BelowFloor, self)
+    else
+      let i3 ← above_floor - i2
+      if i3 < n
+      then ok (core.result.Result.Err Refused.BelowFloor, self)
+      else
+        let i4 ← i2 + n
+        let a ← Array.update self.debt t i4
+        ok (core.result.Result.Ok (), { self with debt := a })
+
+/-- [nucleus::{nucleus::Nucleus}::dispatch]:
+    Source: 'src/lib.rs', lines 317:4-333:5 -/
+def Nucleus.dispatch
+  {H : Type _} (HwInst : Hw H) (self : Nucleus) (c : Std.Usize) (t : Std.Usize)
+  (k : Std.Usize) (hw : H) :
+  Result ((core.result.Result Unit Refused) × Nucleus × H)
+  := do
+  let a ← Array.index_usize self.saved t
+  let regs ← Array.index_usize a k
+  match regs with
+  | none => ok (core.result.Result.Err Refused.NoSavedState, self, hw)
+  | some r =>
+    let running ← Array.index_usize self.cur c
+    let b := core.option.Option.is_some running
+    if b
+    then ok (core.result.Result.Err Refused.NotIdle, self, hw)
+    else
+      let b1 ← Array.index_usize self.stopped t
+      if b1
+      then ok (core.result.Result.Err Refused.Stopped, self, hw)
+      else
+        let hw1 ← HwInst.load_regs hw c r
+        let a1 ← Array.update self.cur c (some (t, k))
+        let (a2, index_mut_back) ← Array.index_mut_usize self.saved t
+        let a3 ← Array.update a2 k none
+        let a4 := index_mut_back a3
+        ok (core.result.Result.Ok (), { self with cur := a1, saved := a4 },
+          hw1)
+
+/-- [nucleus::{nucleus::Nucleus}::preempt]:
+    Source: 'src/lib.rs', lines 306:4-315:5 -/
+def Nucleus.preempt
+  {H : Type _} (HwInst : Hw H) (self : Nucleus) (t : Std.Usize) (c : Std.Usize)
+  (hw : H) :
+  Result ((core.result.Result Unit Refused) × Nucleus × H)
+  := do
+  let running ← Array.index_usize self.cur c
+  match running with
+  | none => ok (core.result.Result.Err Refused.NotRunning, self, hw)
+  | some p =>
+    let (t1, k) := p
+    if t1 = t
+    then
+      let i ← HwInst.read_regs hw c
+      let (a, index_mut_back) ← Array.index_mut_usize self.saved t
+      let a1 ← Array.update a k (some i)
+      let a2 ← Array.update self.cur c none
+      let a3 := index_mut_back a1
+      ok (core.result.Result.Ok (), { self with cur := a2, saved := a3 }, hw)
+    else ok (core.result.Result.Err Refused.NotRunning, self, hw)
+
+/-- [nucleus::{nucleus::Nucleus}::unmap]:
+    Source: 'src/lib.rs', lines 295:4-304:5 -/
+def Nucleus.unmap
+  {H : Type _} (HwInst : Hw H) (self : Nucleus) (l : Loc) (hw : H) :
+  Result ((core.result.Result Unit Refused) × Nucleus × H)
+  := do
+  let a ← Array.index_usize self.pt l.t
+  let a1 ← Array.index_usize a l.a
+  let old ← Array.index_usize a1 l.v
+  match old with
+  | none => ok (core.result.Result.Err Refused.NotMapped, self, hw)
+  | some e =>
+    let _ ← Array.index_usize a l.a
+    let (a2, index_mut_back) ← Array.index_mut_usize self.pt l.t
+    let (a3, index_mut_back1) ← Array.index_mut_usize a2 l.a
+    let a4 ← Array.update a3 l.v none
+    let i ← Array.index_usize self.nmap e.frame
+    let i1 ← i - 1#u32
+    let a5 ← Array.update self.nmap e.frame i1
+    let hw1 ← HwInst.tlb_invalidate hw l
+    let a6 := index_mut_back1 a4
+    let a7 := index_mut_back a6
+    ok (core.result.Result.Ok (), { self with nmap := a5, pt := a7 }, hw1)
+
+/-- [nucleus::{nucleus::Nucleus}::map]:
+    Source: 'src/lib.rs', lines 282:4-293:5 -/
+def Nucleus.map
+  (self : Nucleus) (l : Loc) (f : Std.Usize) (p : Perms) :
+  Result ((core.result.Result Unit Refused) × Nucleus)
+  := do
+  let b ← Nucleus.may_map self l.t f p
+  if b
+  then
+    let a ← Array.index_usize self.pt l.t
+    let a1 ← Array.index_usize a l.a
+    let old ← Array.index_usize a1 l.v
+    let b1 := core.option.Option.is_some old
+    if b1
+    then ok (core.result.Result.Err Refused.AlreadyMapped, self)
+    else
+      let _ ← Array.index_usize a l.a
+      let (a2, index_mut_back) ← Array.index_mut_usize self.pt l.t
+      let (a3, index_mut_back1) ← Array.index_mut_usize a2 l.a
+      let a4 ← Array.update a3 l.v (some ({ frame := f, perms := p } : Pte))
+      let i ← Array.index_usize self.nmap f
+      let i1 ← i + 1#u32
+      let a5 ← Array.update self.nmap f i1
+      let a6 := index_mut_back1 a4
+      let a7 := index_mut_back a6
+      ok (core.result.Result.Ok (), { self with nmap := a5, pt := a7 })
+  else ok (core.result.Result.Err Refused.NotAllowed, self)
+
+/-- [nucleus::{nucleus::Nucleus}::release]:
+    Source: 'src/lib.rs', lines 271:4-280:5 -/
+def Nucleus.release
+  (self : Nucleus) (t : Std.Usize) (f : Std.Usize) :
+  Result ((core.result.Result Unit Refused) × Nucleus)
+  := do
+  let b ← Nucleus.owned_by self f t
+  if b
+  then
+    let i ← Array.index_usize self.nmap f
+    if i != 0#u32
+    then ok (core.result.Result.Err Refused.StillMapped, self)
+    else
+      let self1 ← Nucleus.give_back self t f
+      ok (core.result.Result.Ok (), self1)
+  else ok (core.result.Result.Err Refused.NotOwner, self)
+
+/-- [nucleus::{nucleus::Nucleus}::alloc]:
+    Source: 'src/lib.rs', lines 254:4-269:5 -/
+def Nucleus.alloc
+  {H : Type _} (HwInst : Hw H) (self : Nucleus) (t : Std.Usize) (f : Std.Usize)
+  (hw : H) :
+  Result ((core.result.Result Unit Refused) × Nucleus × H)
+  := do
+  let b ← Nucleus.is_free self f
+  if b
+  then
+    let i ← Array.index_usize self.used t
+    let i1 ← Array.index_usize self.limit t
+    if i >= i1
+    then ok (core.result.Result.Err Refused.OverLimit, self, hw)
+    else
+      let b1 ← Array.index_usize self.stopped t
+      if b1
+      then ok (core.result.Result.Err Refused.Stopped, self, hw)
+      else
+        let hw1 ← HwInst.zero_frame hw f
+        let a ← Array.update self.owner f (Owner.Tenant t)
+        let a1 ← Array.update self.nmap f 0#u32
+        let i2 ← i + 1#u32
+        let a2 ← Array.update self.used t i2
+        ok (core.result.Result.Ok (),
+          { self with owner := a, nmap := a1, used := a2 }, hw1)
+  else ok (core.result.Result.Err Refused.NotFree, self, hw)
+
 /-- [nucleus::{nucleus::Nucleus}::step]:
-    Source: 'src/lib.rs', lines 221:4-340:5
+    Source: 'src/lib.rs', lines 234:4-250:5
     Visibility: public -/
 def Nucleus.step
   {H : Type _} (HwInst : Hw H) (self : Nucleus) (op : Op) (hw : H) :
@@ -1066,179 +1295,23 @@ def Nucleus.step
   if b
   then
     match op with
-    | Op.Alloc t f =>
-      let o ← Array.index_usize self.owner f
-      let b1 ←
-        core.cmp.PartialEq.ne.trait_default Owner.Insts.CoreCmpPartialEqOwner o
-          Owner.Free
-      if b1
-      then ok (core.result.Result.Err Refused.NotFree, self, hw)
-      else
-        let i ← Array.index_usize self.used t
-        let i1 ← Array.index_usize self.limit t
-        if i >= i1
-        then ok (core.result.Result.Err Refused.OverLimit, self, hw)
-        else
-          let b2 ← Array.index_usize self.stopped t
-          if b2
-          then ok (core.result.Result.Err Refused.Stopped, self, hw)
-          else
-            let hw1 ← HwInst.zero_frame hw f
-            let a ← Array.update self.owner f (Owner.Tenant t)
-            let a1 ← Array.update self.nmap f 0#u32
-            let i2 ← i + 1#u32
-            let a2 ← Array.update self.used t i2
-            ok (core.result.Result.Ok (),
-              { self with owner := a, nmap := a1, used := a2 }, hw1)
+    | Op.Alloc t f => Nucleus.alloc HwInst self t f hw
     | Op.Release t f =>
-      let o ← Array.index_usize self.owner f
-      let b1 ←
-        core.cmp.PartialEq.ne.trait_default Owner.Insts.CoreCmpPartialEqOwner o
-          (Owner.Tenant t)
-      if b1
-      then ok (core.result.Result.Err Refused.NotOwner, self, hw)
-      else
-        let i ← Array.index_usize self.nmap f
-        if i != 0#u32
-        then ok (core.result.Result.Err Refused.StillMapped, self, hw)
-        else
-          let self1 ← Nucleus.give_back self t f
-          ok (core.result.Result.Ok (), self1, hw)
+      let (r, self1) ← Nucleus.release self t f
+      ok (r, self1, hw)
     | Op.Map l f p =>
-      let b1 ← Nucleus.may_map self l.t f p
-      if b1
-      then
-        let a ← Array.index_usize self.pt l.t
-        let a1 ← Array.index_usize a l.a
-        let o ← Array.index_usize a1 l.v
-        let b2 := core.option.Option.is_some o
-        if b2
-        then ok (core.result.Result.Err Refused.AlreadyMapped, self, hw)
-        else
-          let _ ← Array.index_usize a l.a
-          let (a2, index_mut_back) ← Array.index_mut_usize self.pt l.t
-          let (a3, index_mut_back1) ← Array.index_mut_usize a2 l.a
-          let a4 ←
-            Array.update a3 l.v (some ({ frame := f, perms := p } : Pte))
-          let i ← Array.index_usize self.nmap f
-          let i1 ← i + 1#u32
-          let a5 ← Array.update self.nmap f i1
-          let a6 := index_mut_back1 a4
-          let a7 := index_mut_back a6
-          ok (core.result.Result.Ok (), { self with nmap := a5, pt := a7 }, hw)
-      else ok (core.result.Result.Err Refused.NotAllowed, self, hw)
-    | Op.Unmap l =>
-      let a ← Array.index_usize self.pt l.t
-      let a1 ← Array.index_usize a l.a
-      let old ← Array.index_usize a1 l.v
-      match old with
-      | none => ok (core.result.Result.Err Refused.NotMapped, self, hw)
-      | some e =>
-        let _ ← Array.index_usize a l.a
-        let (a2, index_mut_back) ← Array.index_mut_usize self.pt l.t
-        let (a3, index_mut_back1) ← Array.index_mut_usize a2 l.a
-        let a4 ← Array.update a3 l.v none
-        let i ← Array.index_usize self.nmap e.frame
-        let i1 ← i - 1#u32
-        let a5 ← Array.update self.nmap e.frame i1
-        let hw1 ← HwInst.tlb_invalidate hw l
-        let a6 := index_mut_back1 a4
-        let a7 := index_mut_back a6
-        ok (core.result.Result.Ok (), { self with nmap := a5, pt := a7 }, hw1)
-    | Op.Preempt t c =>
-      let running ← Array.index_usize self.cur c
-      match running with
-      | none => ok (core.result.Result.Err Refused.NotRunning, self, hw)
-      | some p =>
-        let (t1, k) := p
-        if t1 = t
-        then
-          let i ← HwInst.read_regs hw c
-          let (a, index_mut_back) ← Array.index_mut_usize self.saved t
-          let a1 ← Array.update a k (some i)
-          let a2 ← Array.update self.cur c none
-          let a3 := index_mut_back a1
-          ok (core.result.Result.Ok (), { self with cur := a2, saved := a3 },
-            hw)
-        else ok (core.result.Result.Err Refused.NotRunning, self, hw)
-    | Op.Dispatch c t k =>
-      let a ← Array.index_usize self.saved t
-      let regs ← Array.index_usize a k
-      match regs with
-      | none => ok (core.result.Result.Err Refused.NoSavedState, self, hw)
-      | some r =>
-        let o ← Array.index_usize self.cur c
-        let b1 := core.option.Option.is_some o
-        if b1
-        then ok (core.result.Result.Err Refused.NotIdle, self, hw)
-        else
-          let b2 ← Array.index_usize self.stopped t
-          if b2
-          then ok (core.result.Result.Err Refused.Stopped, self, hw)
-          else
-            let hw1 ← HwInst.load_regs hw c r
-            let a1 ← Array.update self.cur c (some (t, k))
-            let (a2, index_mut_back) ← Array.index_mut_usize self.saved t
-            let a3 ← Array.update a2 k none
-            let a4 := index_mut_back a3
-            ok (core.result.Result.Ok (), { self with cur := a1, saved := a4 },
-              hw1)
+      let (r, self1) ← Nucleus.map self l f p
+      ok (r, self1, hw)
+    | Op.Unmap l => Nucleus.unmap HwInst self l hw
+    | Op.Preempt t c => Nucleus.preempt HwInst self t c hw
+    | Op.Dispatch c t k => Nucleus.dispatch HwInst self c t k hw
     | Op.ReclaimReq t n =>
-      let i ← Array.index_usize self.used t
-      let i1 ← Array.index_usize self.floor t
-      if i < i1
-      then ok (core.result.Result.Err Refused.BelowFloor, self, hw)
-      else
-        let above_floor ← i - i1
-        let i2 ← Array.index_usize self.debt t
-        if above_floor < i2
-        then ok (core.result.Result.Err Refused.BelowFloor, self, hw)
-        else
-          let i3 ← above_floor - i2
-          if i3 < n
-          then ok (core.result.Result.Err Refused.BelowFloor, self, hw)
-          else
-            let i4 ← i2 + n
-            let a ← Array.update self.debt t i4
-            ok (core.result.Result.Ok (), { self with debt := a }, hw)
-    | Op.Stop t =>
-      let i ← Array.index_usize self.debt t
-      if i = 0#u32
-      then ok (core.result.Result.Err Refused.NoDebt, self, hw)
-      else
-        let a ← Array.update self.stopped t true
-        ok (core.result.Result.Ok (), { self with stopped := a }, hw)
-    | Op.Reap t f =>
-      let b1 ← Array.index_usize self.stopped t
-      if b1
-      then
-        let o ← Array.index_usize self.owner f
-        let b2 ←
-          core.cmp.PartialEq.ne.trait_default Owner.Insts.CoreCmpPartialEqOwner
-            o (Owner.Tenant t)
-        if b2
-        then ok (core.result.Result.Err Refused.NotOwner, self, hw)
-        else
-          let (self1, hw1) ←
-            Nucleus.step_loop0 HwInst { start := 0#usize, «end» := NAS } self
-              hw t f
-          let a ← Array.update self1.nmap f 0#u32
-          let self2 ← Nucleus.give_back { self1 with nmap := a } t f
-          ok (core.result.Result.Ok (), self2, hw1)
-      else ok (core.result.Result.Err Refused.NotStopped, self, hw)
-    | Op.ImgLoad i f d =>
-      let o ← Array.index_usize self.owner f
-      let b1 ←
-        core.cmp.PartialEq.ne.trait_default Owner.Insts.CoreCmpPartialEqOwner o
-          Owner.Free
-      if b1
-      then ok (core.result.Result.Err Refused.NotFree, self, hw)
-      else
-        let hw1 ← HwInst.write_frame hw f d
-        let a ← Array.update self.owner f (Owner.Image i)
-        let a1 ← Array.update self.nmap f 0#u32
-        ok (core.result.Result.Ok (), { self with owner := a, nmap := a1 },
-          hw1)
+      let (r, self1) ← Nucleus.reclaim_req self t n
+      ok (r, self1, hw)
+    | Op.Stop t => let (r, self1) ← Nucleus.stop self t
+                   ok (r, self1, hw)
+    | Op.Reap t f => Nucleus.reap HwInst self t f hw
+    | Op.ImgLoad i f d => Nucleus.img_load HwInst self i f d hw
   else ok (core.result.Result.Err Refused.OutOfRange, self, hw)
 
 end nucleus
