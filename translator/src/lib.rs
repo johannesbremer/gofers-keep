@@ -41,11 +41,18 @@
 //!
 //! # What is translated so far
 //!
-//! 64-bit forms of: `movz`, `movn`, `movk`; `add`, `sub` and their
-//! flag-setting forms with an immediate or a shifted register; the logical
-//! operations with a shifted register; loads and stores with an unsigned
-//! offset, zero-extending, any size; `adr`, `adrp`; `b`, `bl`, `b.cond`,
-//! `cbz`, `cbnz`, `br`, `blr`, `ret`; `svc`; `nop`. Anything else ends the
+//! In their 64-bit and 32-bit forms: `movz`, `movn`, `movk`; `add`, `sub`
+//! and their flag-setting forms with an immediate or a shifted register;
+//! the logical operations with a shifted register; `cbz`, `cbnz`. Loads and
+//! stores, zero-extending, any size, with an unsigned offset, a signed
+//! offset, a register offset, and with the address written back before or
+//! after; pairs of registers; `adr`, `adrp`; `b`, `bl`, `b.cond`, `br`,
+//! `blr`, `ret`; `svc`; `nop`.
+//!
+//! The checker's whitelist has one addressing mode for the tenant's own
+//! data, `[x26, #off]`. Everything else is built from it: the translator
+//! computes the guest address with ordinary arithmetic, guards it into
+//! `x26`, and writes a changed base register back itself. Anything else ends the
 //! block with a jump to the nucleus's entry point for unsupported
 //! instructions.
 
@@ -216,6 +223,65 @@ impl Out {
         }
     }
 
+    /// `xd := xn + imm`, for any `imm` of up to 24 bits either way. `d` and
+    /// `n` are host registers; `n` may be the same as `d`.
+    fn add_imm(&mut self, d: u32, n: u32, imm: i64) {
+        // add or sub xd, xn, #imm12 {, lsl #12}
+        let op: u32 = if imm < 0 { 0xD100_0000 } else { 0x9100_0000 };
+        let mag = imm.unsigned_abs() as u32;
+        let (hi, lo) = ((mag >> 12) & 0xFFF, mag & 0xFFF);
+        let mut from = n;
+        if hi != 0 {
+            self.emit(op | 1 << 22 | hi << 10 | from << 5 | d);
+            from = d;
+        }
+        if lo != 0 || from != d {
+            self.emit(op | lo << 10 | from << 5 | d);
+        }
+    }
+
+    /// The guest's value of base register `rn` (31 is the stack pointer), in
+    /// a host register: the register itself or `scratch`.
+    fn base(&mut self, rn: u32, scratch: u32) -> u32 {
+        self.read31(rn, R31::Sp, scratch)
+    }
+
+    /// Point `x26` at the guest address in host register `a`.
+    fn guard(&mut self, a: u32) {
+        // add x26, x28, wa, uxtw
+        self.emit(0x8B20_4000 | a << 16 | RB << 5 | RA);
+    }
+
+    /// Give guest base register `rn` (31 is the stack pointer) the value in
+    /// host register `v`.
+    fn set_base(&mut self, rn: u32, v: u32) {
+        if rn == 31 {
+            // add x25, x28, wv, uxtw
+            self.emit(0x8B20_4000 | v << 16 | RB << 5 | RS);
+        } else if in_memory(rn) {
+            self.store_ctx(v, slot(rn));
+        } else if rn != v {
+            // mov xrn, xv
+            self.emit(0xAA00_03E0 | v << 16 | rn);
+        }
+    }
+
+    /// A load or store of `1 << size` bytes between guest register `rt` (31
+    /// is the zero register) and the memory at `[xb, #off]`, where `b` is
+    /// `x25` or `x26` and `off` a multiple of the size. Loads zero-extend.
+    /// Uses `x16` for a register that lives in memory.
+    fn access(&mut self, is_load: bool, size: u32, rt: u32, b: u32, off: u32) {
+        let word = 0x3900_0000 | size << 30 | (off >> size) << 10 | b << 5;
+        if is_load {
+            let t = self.dest(rt, R31::Zr);
+            self.emit(word | 1 << 22 | t);
+            self.finish(rt, R31::Zr);
+        } else {
+            let t = self.read31(rt, R31::Zr, T0);
+            self.emit(word | t);
+        }
+    }
+
     /// Leave the block: continue at guest address `g`.
     fn exit_to(&mut self, g: u64) {
         self.mov_imm(T0, g);
@@ -321,8 +387,11 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
     if w == 0xD503_201F {
         return true;
     }
+    // Bit 31 chooses between the 64-bit and the 32-bit form of the
+    // arithmetic below. The register fields are the same in both.
+    let is64 = w >> 31 == 1;
     // movn, movz, movk xd, #imm16, lsl #shift
-    if w & 0x9F80_0000 == 0x9280_0000 && fld(w, 29, 2) != 1 {
+    if w & 0x1F80_0000 == 0x1280_0000 && fld(w, 29, 2) != 1 && (is64 || fld(w, 21, 2) < 2) {
         let d = o.dest(rd, R31::Zr);
         if fld(w, 29, 2) == 3 && rd != 31 {
             // movk keeps the other bits of xd
@@ -334,7 +403,7 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         return true;
     }
     // add, adds, sub, subs xd, xn, #imm
-    if w & 0x9F80_0000 == 0x9100_0000 {
+    if w & 0x1F80_0000 == 0x1100_0000 {
         let sets_flags = fld(w, 29, 1) == 1;
         let d31 = if sets_flags { R31::Zr } else { R31::Sp };
         let n = o.read31(rn, R31::Sp, T0);
@@ -345,7 +414,9 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
     }
     // add, adds, sub, subs xd, xn, xm, shift #amount
     // and, bic, orr, orn, eor, eon, ands, bics xd, xn, xm, shift #amount
-    if (w & 0x9F20_0000 == 0x8B00_0000 && fld(w, 22, 2) != 3) || w & 0x9F00_0000 == 0x8A00_0000 {
+    if ((w & 0x1F20_0000 == 0x0B00_0000 && fld(w, 22, 2) != 3) || w & 0x1F00_0000 == 0x0A00_0000)
+        && (is64 || fld(w, 10, 6) < 32)
+    {
         let n = o.read31(rn, R31::Zr, T0);
         let m = o.read31(rm, R31::Zr, T1);
         let d = o.dest(rd, R31::Zr);
@@ -376,6 +447,80 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         }
         return true;
     }
+    // ldr, str (any size, zero-extending) xt, [xn, #simm9] with or without
+    // writing the address back: ldur/stur, [xn, #imm]!, [xn], #imm
+    if w & 0x3F20_0000 == 0x3800_0000 && fld(w, 22, 2) <= 1 && fld(w, 10, 2) != 2 {
+        let is_load = fld(w, 22, 2) == 1;
+        let size = fld(w, 30, 2);
+        let imm = sign_extend(fld(w, 12, 9), 9);
+        let (pre, post) = (fld(w, 10, 2) == 3, fld(w, 10, 2) == 1);
+        let b = o.base(rn, T1);
+        if post {
+            o.guard(b);
+            o.access(is_load, size, rd, RA, 0);
+            // The access may have used x16; x17 still holds the base if
+            // the base was put there.
+            o.add_imm(T1, b, imm);
+            o.set_base(rn, T1);
+        } else {
+            o.add_imm(T1, b, imm);
+            o.guard(T1);
+            if pre {
+                o.set_base(rn, T1);
+            }
+            o.access(is_load, size, rd, RA, 0);
+        }
+        return true;
+    }
+    // ldr, str (any size, zero-extending) xt, [xn, xm {, lsl #s}] and
+    // [xn, wm, uxtw {#s}]
+    if w & 0x3F20_0C00 == 0x3820_0800
+        && fld(w, 22, 2) <= 1
+        && (fld(w, 13, 3) == 3 || fld(w, 13, 3) == 2)
+    {
+        let is_load = fld(w, 22, 2) == 1;
+        let size = fld(w, 30, 2);
+        let shift = if fld(w, 12, 1) == 1 { size } else { 0 };
+        let b = o.base(rn, T1);
+        let m = o.read31(rm, R31::Zr, T0);
+        if fld(w, 13, 3) == 3 {
+            // add x17, xb, xm, lsl #shift
+            o.emit(0x8B00_0000 | m << 16 | shift << 10 | b << 5 | T1);
+        } else {
+            // add x17, xb, wm, uxtw #shift
+            o.emit(0x8B20_4000 | m << 16 | shift << 10 | b << 5 | T1);
+        }
+        o.guard(T1);
+        o.access(is_load, size, rd, RA, 0);
+        return true;
+    }
+    // ldp, stp xt, xt2, [xn, #imm] with or without writing the address back
+    if w & 0x7E00_0000 == 0x2800_0000 && fld(w, 30, 1) == 0 && fld(w, 23, 2) != 0 {
+        let is_load = fld(w, 22, 1) == 1;
+        let size = 2 + fld(w, 31, 1);
+        let imm = sign_extend(fld(w, 15, 7), 7) << size;
+        let (pre, post) = (fld(w, 23, 2) == 3, fld(w, 23, 2) == 1);
+        let rt2 = fld(w, 10, 5);
+        let step = 1 << size;
+        let b = o.base(rn, T1);
+        if post {
+            o.guard(b);
+        } else {
+            o.add_imm(T1, b, imm);
+            o.guard(T1);
+            if pre {
+                o.set_base(rn, T1);
+            }
+        }
+        o.access(is_load, size, rd, RA, 0);
+        o.access(is_load, size, rt2, RA, step);
+        if post {
+            let b = o.base(rn, T1);
+            o.add_imm(T1, b, imm);
+            o.set_base(rn, T1);
+        }
+        return true;
+    }
     // adr, adrp xd, label
     if w & 0x1F00_0000 == 0x1000_0000 {
         let imm = sign_extend(fld(w, 5, 19) << 2 | fld(w, 29, 2), 21);
@@ -401,7 +546,7 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
     }
     // b.cond label; cbz, cbnz xt, label
     let is_bcond = w & 0xFF00_0010 == 0x5400_0000;
-    let is_cbz = w & 0xFE00_0000 == 0xB400_0000;
+    let is_cbz = w & 0x7E00_0000 == 0x3400_0000;
     if is_bcond || is_cbz {
         let target = pc.wrapping_add((sign_extend(fld(w, 5, 19), 19) * 4) as u64);
         let mut branch = w;

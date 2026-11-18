@@ -61,6 +61,28 @@ example : decode 0xd63f0300#32 = some (.blr RT) := by decide
 -- ret
 example : decode 0xd65f03c0#32 = some .ret := by decide
 
+-- The 32-bit forms.
+-- mov w0, w1
+example : decode 0x2a0103e0#32 = some (.alu 0x2a0103e0 0 XZR 1) := by decide
+-- add w0, w1, w2
+example : decode 0x0b020020#32 = some (.alu 0x0b020020 0 1 2) := by decide
+-- cmp w1, #7
+example : decode 0x71001c3f#32 = some (.alu 0x71001c3f XZR 1 1) := by decide
+-- mov w8, #64
+example : decode 0x52800808#32 = some (.alu 0x52800808 8 8 8) := by decide
+-- cbnz w3, .
+example : decode 0x35000003#32 = some (.bcond 0x35000003 0) := by decide
+-- and w4, w5, w6, lsl #3
+example : decode 0x0a060ca4#32 = some (.alu 0x0a060ca4 4 5 6) := by decide
+-- sub w9, w10, #1
+example : decode 0x51000549#32 = some (.alu 0x51000549 9 10 10) := by decide
+-- movk w0, #2, lsl #16
+example : decode 0x72a00040#32 = some (.alu 0x72a00040 0 0 0) := by decide
+-- Refused: a 32-bit `and` with a shift by 40, which no CPU has
+example : decode 0x0a06a0a4#32 = none := by decide
+-- Refused: a 32-bit `movz` into the upper half, which no CPU has
+example : decode 0x52c00020#32 = none := by decide
+
 -- Refused: svc #0
 example : decode 0xd4000001#32 = none := by decide
 -- Refused: add x0, sp, #8

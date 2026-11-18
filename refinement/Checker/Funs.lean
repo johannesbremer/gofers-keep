@@ -81,7 +81,7 @@ def gate.Gate.impl.layout
 @[global_simps, irreducible] def DATA_SIZE : Std.U64 := 4294967296#u64
 
 /-- [checker::mode_ok]:
-    Source: 'src/lib.rs', lines 384:0-392:1 -/
+    Source: 'src/lib.rs', lines 460:0-468:1 -/
 def mode_ok (l : Layout) (m : Mode) : Result Bool := do
   match m with
   | Mode.Imm b off =>
@@ -133,7 +133,7 @@ def mode_ok (l : Layout) (m : Mode) : Result Bool := do
 @[global_simps, irreducible] def CODE_SIZE : Std.U64 := 17179869184#u64
 
 /-- [checker::valid_pc]:
-    Source: 'src/lib.rs', lines 348:0-350:1
+    Source: 'src/lib.rs', lines 424:0-426:1
     Visibility: public -/
 def valid_pc (l : Layout) (a : Std.U64) : Result Bool := do
   if a >= l.code_base
@@ -146,7 +146,7 @@ def valid_pc (l : Layout) (a : Std.U64) : Result Bool := do
   else ok false
 
 /-- [checker::target_ok]:
-    Source: 'src/lib.rs', lines 362:0-379:1 -/
+    Source: 'src/lib.rs', lines 438:0-455:1 -/
 def target_ok (l : Layout) (a : Std.U64) (off : Std.I64) : Result Bool := do
   if off >= 0#i64
   then
@@ -167,7 +167,7 @@ def target_ok (l : Layout) (a : Std.U64) (off : Std.I64) : Result Bool := do
     else valid_pc l 0#u64
 
 /-- [checker::fall]:
-    Source: 'src/lib.rs', lines 353:0-359:1 -/
+    Source: 'src/lib.rs', lines 429:0-435:1 -/
 def fall (l : Layout) (a : Std.U64) : Result Bool := do
   if a > 18446744073709551611#u64
   then ok false
@@ -200,7 +200,7 @@ def fall (l : Layout) (a : Std.U64) : Result Bool := do
 @[global_simps, irreducible] def RT : Std.U32 := 24#u32
 
 /-- [checker::reserved]:
-    Source: 'src/lib.rs', lines 343:0-345:1 -/
+    Source: 'src/lib.rs', lines 419:0-421:1 -/
 def reserved (r : Std.U32) : Result Bool := do
   if r = RT
   then ok true
@@ -224,7 +224,7 @@ def reserved (r : Std.U32) : Result Bool := do
                  else ok (r = SP)
 
 /-- [checker::accepts]:
-    Source: 'src/lib.rs', lines 395:0-432:1
+    Source: 'src/lib.rs', lines 471:0-508:1
     Visibility: public -/
 def accepts (l : Layout) (a : Std.U64) (i : Instr) : Result Bool := do
   match i with
@@ -382,7 +382,7 @@ def reg_sp (w : Std.U32) (lo : Std.U32) : Result (Option Std.U32) := do
   else ok (some r)
 
 /-- [checker::decode]:
-    Source: 'src/lib.rs', lines 202:0-340:1
+    Source: 'src/lib.rs', lines 202:0-416:1
     Visibility: public -/
 def decode (w : Std.U32) : Result (Option Instr) := do
   let i ← lift (w &&& 4292927488#u32)
@@ -514,10 +514,77 @@ def decode (w : Std.U32) : Result (Option Instr) := do
                             else
                               if w = 3596551104#u32
                               then ok (some Instr.Ret)
-                              else ok none
+                              else
+                                let i14 ← lift (w &&& 2667577344#u32)
+                                if i14 = 167772160#u32
+                                then
+                                  let i15 ← fld w 10#u32 6#u32
+                                  if i15 < 32#u32
+                                  then
+                                    let i16 ← reg_zr w 0#u32
+                                    let i17 ← reg_zr w 5#u32
+                                    let i18 ← reg_zr w 16#u32
+                                    ok (some (Instr.Alu w i16 i17 i18))
+                                  else ok none
+                                else
+                                  let i15 ← lift (w &&& 2669674496#u32)
+                                  if i15 = 184549376#u32
+                                  then
+                                    let i16 ← fld w 22#u32 2#u32
+                                    if i16 = 3#u32
+                                    then ok none
+                                    else
+                                      let i17 ← fld w 10#u32 6#u32
+                                      if i17 < 32#u32
+                                      then
+                                        let i18 ← reg_zr w 0#u32
+                                        let i19 ← reg_zr w 5#u32
+                                        let i20 ← reg_zr w 16#u32
+                                        ok (some (Instr.Alu w i18 i19 i20))
+                                      else ok none
+                                  else
+                                    let i16 ← lift (w &&& 2675965952#u32)
+                                    if i16 = 285212672#u32
+                                    then
+                                      let o ← reg_sp w 5#u32
+                                      match o with
+                                      | none => ok none
+                                      | some n =>
+                                        let i17 ← fld w 29#u32 1#u32
+                                        if i17 = 1#u32
+                                        then
+                                          let i18 ← reg_zr w 0#u32
+                                          ok (some (Instr.Alu w i18 n n))
+                                        else
+                                          let o1 ← reg_sp w 0#u32
+                                          match o1 with
+                                          | none => ok none
+                                          | some d =>
+                                            ok (some (Instr.Alu w d n n))
+                                    else
+                                      let i17 ← lift (w &&& 2675965952#u32)
+                                      if i17 = 310378496#u32
+                                      then
+                                        let i18 ← fld w 29#u32 2#u32
+                                        if i18 = 1#u32
+                                        then ok none
+                                        else
+                                          let i19 ← fld w 21#u32 2#u32
+                                          if i19 < 2#u32
+                                          then
+                                            let d ← reg_zr w 0#u32
+                                            ok (some (Instr.Alu w d d d))
+                                          else ok none
+                                      else
+                                        let i18 ← lift (w &&& 4261412864#u32)
+                                        if i18 = 872415232#u32
+                                        then
+                                          let i19 ← br_off w 5#u32 19#u32
+                                          ok (some (Instr.Bcond w i19))
+                                        else ok none
 
 /-- [checker::accepts_word]:
-    Source: 'src/lib.rs', lines 437:0-442:1
+    Source: 'src/lib.rs', lines 513:0-518:1
     Visibility: public -/
 def accepts_word (l : Layout) (a : Std.U64) (w : Std.U32) : Result Bool := do
   let o ← decode w
@@ -526,7 +593,7 @@ def accepts_word (l : Layout) (a : Std.U64) (w : Std.U32) : Result Bool := do
   | some i => accepts l a i
 
 /-- [checker::may_install]:
-    Source: 'src/lib.rs', lines 446:0-448:1
+    Source: 'src/lib.rs', lines 522:0-524:1
     Visibility: public -/
 def may_install (l : Layout) (a : Std.U64) (w : Std.U32) : Result Bool := do
   let b ← valid_pc l a

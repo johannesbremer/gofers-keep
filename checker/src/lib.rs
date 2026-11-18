@@ -334,6 +334,82 @@ pub fn decode(w: u32) -> Option<Instr> {
     // ret (through x30)
     } else if w == 0xD65F03C0 {
         Some(Instr::Ret)
+    // The 32-bit forms of the arithmetic above. They write the low half of
+    // the destination and clear the upper half. An encoding with a field
+    // that no 32-bit form has (a shift by 32 or more, a move into the upper
+    // half) is refused.
+    // and/bic/orr/orn/eor/eon/ands/bics wd, wn, wm, shift #amount
+    } else if w & 0x9F000000 == 0x0A000000 {
+        if fld(w, 10, 6) < 32 {
+            Some(Instr::Alu {
+                op: w,
+                d: reg_zr(w, 0),
+                a: reg_zr(w, 5),
+                b: reg_zr(w, 16),
+            })
+        } else {
+            None
+        }
+    // add/adds/sub/subs wd, wn, wm, shift #amount
+    } else if w & 0x9F200000 == 0x0B000000 {
+        if fld(w, 22, 2) == 3 {
+            None
+        } else if fld(w, 10, 6) < 32 {
+            Some(Instr::Alu {
+                op: w,
+                d: reg_zr(w, 0),
+                a: reg_zr(w, 5),
+                b: reg_zr(w, 16),
+            })
+        } else {
+            None
+        }
+    // add/sub wd, wn, #imm   and   adds/subs wd, wn, #imm
+    } else if w & 0x9F800000 == 0x11000000 {
+        match reg_sp(w, 5) {
+            Some(n) => {
+                if fld(w, 29, 1) == 1 {
+                    Some(Instr::Alu {
+                        op: w,
+                        d: reg_zr(w, 0),
+                        a: n,
+                        b: n,
+                    })
+                } else {
+                    match reg_sp(w, 0) {
+                        Some(d) => Some(Instr::Alu {
+                            op: w,
+                            d,
+                            a: n,
+                            b: n,
+                        }),
+                        None => None,
+                    }
+                }
+            }
+            None => None,
+        }
+    // movn/movz/movk wd, #imm16, lsl #shift
+    } else if w & 0x9F800000 == 0x12800000 {
+        if fld(w, 29, 2) == 1 {
+            None
+        } else if fld(w, 21, 2) < 2 {
+            let d = reg_zr(w, 0);
+            Some(Instr::Alu {
+                op: w,
+                d,
+                a: d,
+                b: d,
+            })
+        } else {
+            None
+        }
+    // cbz/cbnz wt
+    } else if w & 0xFE000000 == 0x34000000 {
+        Some(Instr::Bcond {
+            c: w,
+            off: br_off(w, 5, 19),
+        })
     } else {
         None
     }

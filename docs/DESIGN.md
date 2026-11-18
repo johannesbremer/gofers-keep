@@ -123,7 +123,7 @@ its sandbox.
 
 | Guarantee | State |
 |---|---|
-| Confinement: code the checker accepts loads and stores only inside the tenant's region; an access to the guard zone or to unmapped memory of the region faults | Proven on a toy machine ([sfi/](../sfi)) and on the Arm64 engine's arm64 semantics ([sfi-arm64/](../sfi-arm64)), for a whitelist of 16 encodings. On arm64 the theorem covers what a step changes; reads are covered for loads only |
+| Confinement: code the checker accepts loads and stores only inside the tenant's region; an access to the guard zone or to unmapped memory of the region faults | Proven on a toy machine ([sfi/](../sfi)) and on the Arm64 engine's arm64 semantics ([sfi-arm64/](../sfi-arm64)), for a whitelist of 21 encodings. On arm64 the theorem covers what a step changes; reads are covered for loads only |
 | Control: accepted code runs only instructions of the code cache and leaves only through the nucleus's entry points | Same |
 | Code cache: only accepted instructions get in, at any time, in any interleaving with running tenant code | Same, for the model's `install`. That sandboxed code cannot write the cache is a host assumption |
 | Calls: the core checks every call from the sandbox, never panics, and refuses what is out of range | Proven for the current core ([refinement/](../refinement)). That its host calls touch only the tenant's own resources is not stated yet |
@@ -187,7 +187,7 @@ What that means for the existing proofs. None is deleted yet.
 | Part | Method |
 |---|---|
 | Checker rules | Lean: a toy machine in `sfi/`, and the Arm64 engine's model of the real instruction set in `sfi-arm64/` |
-| Checker code | Rust (`checker/`), translated by Aeneas and proven to decide as the Lean rules. Done for a whitelist of 16 encodings |
+| Checker code | Rust (`checker/`), translated by Aeneas and proven to decide as the Lean rules. Done for a whitelist of 21 encodings |
 | Trampolines | Machine-code proofs in the paper's style |
 | Nucleus core against its model | Proven with Aeneas, and tested on every `cargo test` |
 | Translator, shim, Sentry | Not proven. Tested |
@@ -316,7 +316,7 @@ proven end to end, on macOS on Apple Silicon first, since that is the
 machine at hand.
 
 1. **The checker for real instruction words.** Done. `checker/` takes
-   32-bit words and decides, for a whitelist of 16 encodings. The translator
+   32-bit words and decides, for a whitelist of 21 encodings. The translator
    rewrites everything, so the checker only has to accept what the
    translator emits, not everything a compiler emits. `sfi/Sfi/Word.lean`
    decodes the same words in Lean, and `refinement/CheckerProof/` proves
@@ -350,7 +350,7 @@ machine at hand.
    The theorem's invariant describes a process of this shape (see 3).
 3. **The real instruction set under the proof.** Done for the whitelist.
    `sfi-arm64/` proves, on the trusted arm64 model of the paper's Arm64
-   engine, that the checker's decoder agrees with the engine's for all 16
+   engine, that the checker's decoder agrees with the engine's for all 21
    encodings and that accepted code is confined, over single steps and over
    runs with code replacement and the host overwriting `x18`. Only the
    engine's core library is needed. Lake fetches it at a pinned commit, and

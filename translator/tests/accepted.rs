@@ -17,18 +17,26 @@ impl XorShift {
 }
 
 /// Encodings the translator handles: (bits that are fixed, their values).
-const PATTERNS: [(u32, u32); 14] = [
+const PATTERNS: [(u32, u32); 22] = [
     (0x9F80_0000, 0x9280_0000), // movn, movz, movk
     (0x9F80_0000, 0x9100_0000), // add, sub #imm
     (0x9F20_0000, 0x8B00_0000), // add, sub shifted register
     (0x9F00_0000, 0x8A00_0000), // logical shifted register
     (0x3F00_0000, 0x3900_0000), // ldr, str unsigned offset
+    (0x3F20_0000, 0x3800_0000), // ldr, str with a signed offset, with and without write-back
+    (0x3F20_0C00, 0x3820_0800), // ldr, str with a register offset
+    (0x7E00_0000, 0x2800_0000), // ldp, stp
     (0x9F00_0000, 0x1000_0000), // adr
     (0x9F00_0000, 0x9000_0000), // adrp
     (0xFC00_0000, 0x1400_0000), // b
     (0xFC00_0000, 0x9400_0000), // bl
     (0xFF00_0010, 0x5400_0000), // b.cond
     (0xFE00_0000, 0xB400_0000), // cbz, cbnz
+    (0x9F80_0000, 0x1280_0000), // movn, movz, movk, 32-bit
+    (0x9F80_0000, 0x1100_0000), // add, sub #imm, 32-bit
+    (0x9F20_0000, 0x0B00_0000), // add, sub shifted register, 32-bit
+    (0x9F00_0000, 0x0A00_0000), // logical shifted register, 32-bit
+    (0xFE00_0000, 0x3400_0000), // cbz, cbnz, 32-bit
     (0xFF9F_FC1F, 0xD61F_0000), // br, blr, ret
     (0xFFE0_001F, 0xD400_0001), // svc
     (0x0000_0000, 0x0000_0000), // anything

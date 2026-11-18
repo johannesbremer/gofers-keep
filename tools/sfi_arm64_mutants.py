@@ -14,7 +14,7 @@ The work is done on a copy in a temporary directory. The copy shares the
 fetched engine (sfi-arm64/.lake/packages), so the engine is not fetched or
 built again. Run `lake build` in sfi-arm64/ once before.
 
-Usage, inside `nix develop`: tools/sfi_arm64_mutants.py
+Usage, inside `nix develop`: tools/sfi_arm64_mutants.py [PART-OF-A-NAME ...]
 Exit status is 0 if the original checks and every mutant fails.
 """
 import pathlib
@@ -120,7 +120,11 @@ MUTANTS = [
      "if fld w 22 2 = 3 then none\n    else some (.alu",
      "if fld w 22 2 = 4 then none\n    else some (.alu"),
     ("movn/movz/movk: the unallocated opc is let through",
-     "if fld w 29 2 = 1 then none", "if fld w 29 2 = 4 then none"),
+     "0x92800000#32 then\n    if fld w 29 2 = 1 then none",
+     "0x92800000#32 then\n    if fld w 29 2 = 4 then none"),
+    ("32-bit movn/movz/movk: the unallocated opc is let through",
+     "0x12800000#32 then\n    if fld w 29 2 = 1 then none",
+     "0x12800000#32 then\n    if fld w 29 2 = 4 then none"),
     ("b.cond: bit 4 not checked",
      "else if w &&& 0xFF000010#32 = 0x54000000#32 then",
      "else if w &&& 0xFF000000#32 = 0x54000000#32 then"),
@@ -130,6 +134,14 @@ MUTANTS = [
     ("regSp: sp is read as a general-purpose register",
      "if fld w lo 5 = 31 then none else some (fld w lo 5)",
      "if fld w lo 5 = 32 then none else some (fld w lo 5)"),
+    ("whitelist: 32-bit logical with a shift no CPU has",
+     "    if fld w 10 6 < 32 then some (.alu w.toNat (regZr w 0) (regZr w 5) (regZr w 16)) else none",
+     "    if fld w 10 6 < 64 then some (.alu w.toNat (regZr w 0) (regZr w 5) (regZr w 16)) else none"),
+    ("whitelist: 32-bit move wide into the upper half",
+     "else if fld w 21 2 < 2 then some", "else if fld w 21 2 < 4 then some"),
+    ("whitelist: 32-bit add/sub with a rotation",
+     "  else if w &&& 0x9F200000#32 = 0x0B000000#32 then\n    if fld w 22 2 = 3 then none",
+     "  else if w &&& 0x9F200000#32 = 0x0B000000#32 then\n    if fld w 22 2 = 4 then none"),
     # What the proof assumes about the layout on the real machine.
     ("layout: the code cache may start at address 0",
      "codePos : 0 < L.codeBase", "codePos : 0 ≤ L.codeBase"),
@@ -230,7 +242,10 @@ def main() -> int:
             print(f"original does not check (first error in {where})")
             return 1
         bad = 0
+        only = sys.argv[1:]
         for name, old, new in MUTANTS:
+            if only and not any(o in name for o in only):
+                continue
             hits = [f for f in FILES if srcs[f].count(old) == 1]
             total = sum(srcs[f].count(old) for f in FILES)
             if total != 1:
@@ -247,7 +262,10 @@ def main() -> int:
             else:
                 print(f"killed    {name}  (first error in {where})")
             sys.stdout.flush()
-        print(f"{len(MUTANTS) - bad} of {len(MUTANTS)} mutants killed")
+        if only:
+            print(f"{bad} of the selected mutants survived or were stale")
+        else:
+            print(f"{len(MUTANTS) - bad} of {len(MUTANTS)} mutants killed")
         return 1 if bad else 0
 
 

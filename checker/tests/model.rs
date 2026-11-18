@@ -27,7 +27,7 @@ impl XorShift {
 }
 
 /// (name, mask, value) of each whitelist case, as in `decode`.
-const PATTERNS: [(&str, u32, u32); 16] = [
+const PATTERNS: [(&str, u32, u32); 21] = [
     ("add uxtw", 0xFFE0E000, 0x8B204000),
     ("ldr/str imm", 0x3F000000, 0x39000000),
     ("ldr/str uxtw", 0x3F20FC00, 0x38204800),
@@ -43,6 +43,11 @@ const PATTERNS: [(&str, u32, u32); 16] = [
     ("br", 0xFFFFFC1F, 0xD61F0000),
     ("blr", 0xFFFFFC1F, 0xD63F0000),
     ("ret", 0xFFFFFFFF, 0xD65F03C0),
+    ("logical, 32-bit", 0x9F000000, 0x0A000000),
+    ("add/sub reg, 32-bit", 0x9F200000, 0x0B000000),
+    ("add/sub imm, 32-bit", 0x9F800000, 0x11000000),
+    ("move wide, 32-bit", 0x9F800000, 0x12800000),
+    ("cbz/cbnz, 32-bit", 0xFE000000, 0x34000000),
     ("anything", 0, 0),
 ];
 
@@ -50,12 +55,13 @@ const PATTERNS: [(&str, u32, u32); 16] = [
 const REGS: [u32; 10] = [0, 1, 18, 24, 25, 26, 27, 28, 30, 31];
 
 /// Words from a real assembler (`sfi/Sfi/WordTest.lean` has the assembly).
-const ASSEMBLED: [u32; 34] = [
+const ASSEMBLED: [u32; 44] = [
     0x8b21439a, 0x8b294b78, 0xf9400b40, 0x39000f21, 0xb9500383, 0xf8634b82, 0x38234b82, 0xaa0203e1,
     0xaa1903fa, 0xaa030041, 0xd2800020, 0xf2a00040, 0x92800004, 0x91001020, 0xf1001020, 0xf1001c3f,
     0xeb02003f, 0x8b020020, 0x8a020020, 0x14000010, 0x97fffffc, 0x54000040, 0xb4000063, 0xb5ffffa3,
     0xd61f0300, 0xd63f0300, 0xd65f03c0, 0xd4000001, 0x910023e0, 0x9100001f, 0xf94007e0, 0xa9bf7bfd,
-    0xb9800340, 0xd65f0020,
+    0xb9800340, 0xd65f0020, 0x2a0103e0, 0x0b020020, 0x71001c3f, 0x52800808, 0x35000003, 0x0a060ca4,
+    0x51000549, 0x72a00040, 0x0a06a0a4, 0x52c00020,
 ];
 
 fn word(rng: &mut XorShift, pattern: usize) -> u32 {
@@ -76,7 +82,7 @@ fn word(rng: &mut XorShift, pattern: usize) -> u32 {
         match pattern {
             1 => w &= !(0xFF0 << 10),
             8 | 9 => w &= !0x03FF_FF00,
-            10 | 11 => w &= !(0x7FF00 << 5),
+            10 | 11 | 19 => w &= !(0x7FF00 << 5),
             _ => {}
         }
     }

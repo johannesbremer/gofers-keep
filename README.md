@@ -45,15 +45,15 @@ is older still and not connected to the core.
 | Path | What it is | Status |
 |---|---|---|
 | `sfi/Sfi/Rules.lean`, `Machine.lean` | Toy arm64 machine (15 instruction forms), a checker that judges each instruction on its own, and the proof that checked code stays in its sandbox over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only |
-| `sfi/Sfi/Word.lean`, `WordTest.lean` | The checker on real 32-bit instruction words, for a whitelist of 16 encodings; tested against 34 words from a real assembler | Checked by Lean |
+| `sfi/Sfi/Word.lean`, `WordTest.lean` | The checker on real 32-bit instruction words, for a whitelist of 21 encodings; tested against 44 words from a real assembler | Checked by Lean |
 | `tools/sfi_mutants.py` | Drops or weakens one checker rule at a time (36 mutants) and expects the proof to fail | All 36 fail |
 | `sfi/CheckerOracle.lean` | The word-level rules compiled to a program | Built by `lake build` |
 | `checker/` | Rust checker: `accepts_word(layout, address, word)`. `no_std`, no allocation, no `unsafe` | `cargo test` passes |
 | `checker/tests/model.rs` | Runs 240k instruction words (biased towards the whitelist and the reserved registers) through the checker and through the oracle, under four layouts | Passes, about 1 s |
 | `refinement/Checker/` | The Rust checker translated to Lean by Aeneas. Generated and checked in | Type-checks; no axioms added |
 | `refinement/CheckerProof/` | Proof that the translated checker never panics and decides as `Sfi.acceptsWord` | Checked by Lean, no `sorry`, same three axioms |
-| `tools/checker_mutants.py` | Puts one bug at a time into the checker, the layout constructor, `may_install` and the gate (36 mutants) and expects both the tests and the proof to fail | All 36 fail both |
-| `sfi-arm64/` | The checker on real instruction words (`Sfi.acceptsWord`) against the Arm64 verification engine: its decoder agrees with the engine's on all 16 whitelist entries, and accepted code stays in its sandbox on the engine's arm64 semantics, over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only (the build fails otherwise) |
+| `tools/checker_mutants.py` | Puts one bug at a time into the checker, the layout constructor, `may_install` and the gate (39 mutants) and expects both the tests and the proof to fail | All 39 fail both |
+| `sfi-arm64/` | The checker on real instruction words (`Sfi.acceptsWord`) against the Arm64 verification engine: its decoder agrees with the engine's on all 21 whitelist entries, and accepted code stays in its sandbox on the engine's arm64 semantics, over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only (the build fails otherwise) |
 | `refinement/CheckerProof/Arm64.lean` | The two results joined (`rust_run_safe`): confinement on the engine's arm64 semantics for runs in which the nucleus writes a word into the code cache only after the Rust checker returned `true` for it | Checked by Lean in one session with both proofs, no `sorry`, same three axioms (the build fails otherwise) |
 | `checker/src/gate.rs` | The gate: the only way to write to the code cache (`install`, which asks the checker), to the tenant's region (`read`, `write`, `output`), and to choose where sandboxed code starts and goes on (`start`, `resume`). Untrusted code holds a gate and has nothing else | `cargo test` passes |
 | `refinement/CheckerProof/Gate.lean` | Proof that whatever is called on the gate, in any order and with any arguments, the invariant of the sandbox proof holds afterwards (`calls_keep`, `start_inv`, `resume_inv`). The host layer behind the gate is an assumption (`HostOk`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
@@ -64,7 +64,7 @@ is older still and not connected to the core.
 | `sfi-arm64/SfiArm64/Entry.lean` | The entry code and the start code run on the engine's arm64 semantics: from the entry slot to the call of the handler (`entry_call`), from its return back into the sandbox (`entry_return`), that an entry into the nucleus and back keeps the invariant if the handler does its part (`entry_inv`), and what the start code does to the registers (`start_run`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
 | `refinement/CheckerProof/Entry.lean` | Machine code and Rust in one theorem each: an entry into the nucleus and back keeps the invariant (`gate_entry_inv`), and the start code run with the gate's `start` values reaches a state that satisfies it (`gate_start_inv`) | Checked by Lean in one session with both proofs, same three axioms |
 | `guest/` | Guest programs in arm64 assembly, built as static Linux executables by `guest/build.sh` | Built by the tests of `keep/` |
-| `tools/sfi_arm64_mutants.py` | Drops or weakens one checker rule, one whitelist entry or one layout assumption at a time (51 mutants), and puts another instruction into the entry code or the start code, or assumes less of the handler and the stack (20 mutants), and expects the proof in `sfi-arm64/` to fail | All 71 fail |
+| `tools/sfi_arm64_mutants.py` | Drops or weakens one checker rule, one whitelist entry or one layout assumption at a time (55 mutants), and puts another instruction into the entry code or the start code, or assumes less of the handler and the stack (20 mutants), and expects the proof in `sfi-arm64/` to fail | All 75 fail |
 | `abi/abi.json` | Machine-readable contract, generated from `CALLS` and checked in | Drift-checked by a test |
 | `contract/` | Rust crate: `CALLS`, table-driven `decode`, `Call`, the `HostAbi` trait, `dispatch` | `cargo test` passes |
 | `contract/tests/isolation.rs` | Toy nucleus fuzzed with 200k random raw calls from other tenants; checks `Inv` and the victim's view after each call | Passes |
@@ -155,7 +155,7 @@ For every address and every 32-bit word, the Rust function does not panic
 and returns what the rules say. `LayoutRel` says the Rust layout has the
 same three numbers as the rules' layout and that the code cache does not
 wrap around the end of the address space. `Sfi.acceptsWord` decodes the word
-with a whitelist of 16 arm64 encodings (`sfi/Sfi/Word.lean`) and applies the
+with a whitelist of 21 arm64 encodings (`sfi/Sfi/Word.lean`) and applies the
 rules to the result.
 
 Two more Rust functions are proven with it (`refinement/CheckerProof/Layout.lean`):
@@ -452,8 +452,9 @@ first limit and the 64-bit wrap-around, for the whitelist of `Word.lean`):
   never change code. On a real host that is a memory-protection fact.
 - **One thread.** Other cores appear only as instructions being installed
   between steps.
-- **A whitelist of 16 encodings.** Enough for integer code the translator
-  emits; no floating point, no pairs, no exclusives.
+- **A whitelist of 21 encodings.** Integer arithmetic with a register or a
+  12-bit immediate in 64-bit and 32-bit forms, loads and stores, branches.
+  No floating point, no pairs, no exclusives.
 - **The layout's numbers are checked, the memory behind them is not.**
   `layout` checks the three numbers. That the host has mapped the region,
   the guard zone and the code cache as the layout says is the host layer's
@@ -471,7 +472,7 @@ Of the sandbox proof on real arm64 semantics (`sfi-arm64/`):
   change. Only `load_in_region` speaks about reads: a load that does not
   fault reads bytes of the tenant's region. There is no theorem that the
   state after a step is independent of the nucleus's memory.
-- **The whitelist only.** 16 encodings. No SIMD or floating point, no
+- **The whitelist only.** 21 encodings. No SIMD or floating point, no
   load or store of pairs, no exclusives, no system registers.
 - **One thread**, as on the toy. `x18` is an ordinary register of the
   engine; the host overwriting it is a move of `Run`.

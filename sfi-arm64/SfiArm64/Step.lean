@@ -297,33 +297,34 @@ theorem execStr_cases (s : State) (sz : Arm64.MemWidth) (rt : Arm64.Reg) (addr :
     simp only [hc, Bool.not_false, ↓reduceIte]
 
 /-- An instruction that computes into a register and may set the flags. -/
-theorem flags_regStep (s : State) (d : Sfi.Reg) (v : BitVec 64) (o : Option Arm64.PState) :
-    RegStep s ((match o with
-      | some ps => (s.writeReg .W64 (xreg d) v).setPState ps
-      | none => s.writeReg .W64 (xreg d) v).advancePC) d v (s.pc + 4#64) := by
-  cases o <;> exact ⟨rfl, rfl, rfl, rfl⟩
+theorem flags_regStep (s : State) (rw : Arm64.RegWidth) (d : Sfi.Reg) (v : BitVec 64)
+    (o : Option Arm64.PState) :
+    ∃ v', RegStep s ((match o with
+      | some ps => (s.writeReg rw (xreg d) v).setPState ps
+      | none => s.writeReg rw (xreg d) v).advancePC) d v' (s.pc + 4#64) := by
+  cases o <;> exact ⟨_, rfl, rfl, rfl, rfl⟩
 
 /-- Every arithmetic or logic instruction on the whitelist writes its
 destination register and moves on. -/
 theorem alu_regStep (prog : Program) (s : State) {c : Nat} {d a b : Sfi.Reg} {j : Arm64.Instr}
     (h : Rep (.alu c d a b) j) : ∃ v, RegStep s (prog.evalInst j s) d v (s.pc + 4#64) := by
   cases h with
-  | logical _ op _ _ _ sh amt =>
+  | logical rw _ op _ _ _ sh amt =>
     simp only [Program.evalInst, Arm64.execInstWithSvc, Arm64.execLogicalShift]
     generalize Arm64.evalLogical _ _ _ _ _ = r
     obtain ⟨res, o⟩ := r
-    exact ⟨res, flags_regStep s d res o⟩
-  | addSubShift _ op _ _ _ sh amt =>
+    exact flags_regStep s rw d res o
+  | addSubShift rw _ op _ _ _ sh amt =>
     simp only [Program.evalInst, Arm64.execInstWithSvc, Arm64.execAddSubShift]
     generalize Arm64.evalAddSub _ _ _ _ _ = r
     obtain ⟨res, o⟩ := r
-    exact ⟨res, flags_regStep s d res o⟩
-  | addSubImm _ op _ _ imm sh =>
+    exact flags_regStep s rw d res o
+  | addSubImm rw _ op _ _ imm sh =>
     simp only [Program.evalInst, Arm64.execInstWithSvc, Arm64.execAddSubImm]
     generalize Arm64.evalAddSub _ _ _ _ _ = r
     obtain ⟨res, o⟩ := r
-    exact ⟨res, flags_regStep s d res o⟩
-  | moveWide _ op _ imm hw =>
+    exact flags_regStep s rw d res o
+  | moveWide rw _ op _ imm hw =>
     exact ⟨_, rfl, rfl, rfl, rfl⟩
 
 /-- A store that the machine lets through, at an address from an accepted
@@ -480,21 +481,21 @@ theorem exec_safe {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : I
         · rw [readReg64_xreg s (by decide)]; exact h.lr
       · simp only [Bool.not_eq_true'] at hd
         exact Or.inl hd
-  | logical c op d a b sh amt =>
+  | logical rw c op d a b sh amt =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.logical c op d a b sh amt)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (.logical rw c op d a b sh amt)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
-  | addSubShift c op d a b sh amt =>
+  | addSubShift rw c op d a b sh amt =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.addSubShift c op d a b sh amt)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (.addSubShift rw c op d a b sh amt)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
-  | addSubImm c op d n imm sh =>
+  | addSubImm rw c op d n imm sh =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.addSubImm c op d n imm sh)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (.addSubImm rw c op d n imm sh)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
-  | moveWide c op d imm hw =>
+  | moveWide rw c op d imm hw =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.moveWide c op d imm hw)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (.moveWide rw c op d imm hw)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
   | b off =>
     simp only [accepts, decide_eq_true_eq] at hacc
@@ -512,9 +513,9 @@ theorem exec_safe {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : I
     split
     · exact regStep_safe h (RegStep.none rfl rfl rfl rfl) (pc_target hL hacc.1) (writeOk_xzr L _)
     · exact regStep_safe h (RegStep.none rfl rfl rfl rfl) (pc_next hL hacc.2) (writeOk_xzr L _)
-  | cbz c nz t off =>
+  | cbz rw c nz t off =>
     simp only [accepts, Bool.and_eq_true, decide_eq_true_eq] at hacc
-    have hev : ∃ cond : Bool, prog.evalInst (.cbz .W64 nz (xreg t) (BitVec.ofInt 64 off)) s =
+    have hev : ∃ cond : Bool, prog.evalInst (.cbz rw nz (xreg t) (BitVec.ofInt 64 off)) s =
         if cond then s.setPC (s.pc + BitVec.ofInt 64 off) else s.advancePC := ⟨_, rfl⟩
     obtain ⟨cond, hev⟩ := hev
     rw [hev]

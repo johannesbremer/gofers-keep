@@ -109,6 +109,36 @@ def decode (w : Word) : Option Instr :=
   -- ret (through x30)
   else if w = 0xD65F03C0#32 then
     some .ret
+  -- The 32-bit forms of the arithmetic above. They write the low half of
+  -- the destination and clear the upper half. An encoding with a field
+  -- that no 32-bit form has (a shift by 32 or more, a move into the upper
+  -- half) is refused.
+  -- and/bic/orr/orn/eor/eon/ands/bics wd, wn, wm, shift #amount
+  else if w &&& 0x9F000000#32 = 0x0A000000#32 then
+    if fld w 10 6 < 32 then some (.alu w.toNat (regZr w 0) (regZr w 5) (regZr w 16)) else none
+  -- add/adds/sub/subs wd, wn, wm, shift #amount
+  else if w &&& 0x9F200000#32 = 0x0B000000#32 then
+    if fld w 22 2 = 3 then none
+    else if fld w 10 6 < 32 then some (.alu w.toNat (regZr w 0) (regZr w 5) (regZr w 16))
+    else none
+  -- add/sub wd, wn, #imm   and   adds/subs wd, wn, #imm
+  else if w &&& 0x9F800000#32 = 0x11000000#32 then
+    match regSp w 5 with
+    | some n =>
+      if fld w 29 1 = 1 then some (.alu w.toNat (regZr w 0) n n)
+      else
+        match regSp w 0 with
+        | some d => some (.alu w.toNat d n n)
+        | none => none
+    | none => none
+  -- movn/movz/movk wd, #imm16, lsl #shift
+  else if w &&& 0x9F800000#32 = 0x12800000#32 then
+    if fld w 29 2 = 1 then none
+    else if fld w 21 2 < 2 then some (.alu w.toNat (regZr w 0) (regZr w 0) (regZr w 0))
+    else none
+  -- cbz/cbnz wt
+  else if w &&& 0xFE000000#32 = 0x34000000#32 then
+    some (.bcond w.toNat (brOff w 5 19))
   else none
 
 /-- May the instruction word `w` be placed at address `a` of the code cache? -/

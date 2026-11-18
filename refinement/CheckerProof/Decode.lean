@@ -46,6 +46,7 @@ theorem load_store_spec (w : U32) (m : checker.Mode) :
     have h1 : opc.val ≠ 1 := by scalar_tac
     simp [opc_post, h0, h1]
 
+set_option maxHeartbeats 2000000 in
 /-- `decode` does not panic and decodes as the rules do. -/
 theorem decode_spec (w : U32) :
     checker.decode w ⦃ r => r.map absInstr = Sfi.decode w.bv ⦄ := by
