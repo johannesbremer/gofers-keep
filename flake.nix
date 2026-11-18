@@ -76,10 +76,12 @@
             ];
           };
           # For sfi-arm64/, which builds against the Arm64 verification
-          # engine. Lean only: nothing here goes through Aeneas.
+          # engine. Lean only: nothing here goes through Aeneas. Python is
+          # for tools/sfi_arm64_mutants.py.
           engine = pkgs.mkShell {
             packages = [
               (leanFor engineLeanVersion pkgs)
+              pkgs.python3
               pkgs.git
             ];
           };
