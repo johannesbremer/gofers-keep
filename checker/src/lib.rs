@@ -51,6 +51,39 @@ pub struct Layout {
     pub code_base: u64,
 }
 
+/// User-space addresses lie below this on the hosts the nucleus runs on.
+/// At higher addresses a CPU may ignore the top byte of an address, which
+/// the proofs' model of memory does not know.
+pub const ADDR_LIMIT: u64 = 140737488355328;
+
+/// Gives the layout with these three numbers, if it is one the proofs
+/// apply to:
+/// * the guard zone holds a whole access (8 bytes);
+/// * region, guard zone and code cache lie below [`ADDR_LIMIT`], so no
+///   address computation wraps around;
+/// * the code cache starts at a multiple of 4, and not at address 0;
+/// * the code cache does not overlap the region or its guard zone.
+///
+/// The nucleus must get its layout from here. That the memory at these
+/// addresses is mapped as the layout says is the host layer's duty.
+pub fn layout(base: u64, guard: u64, code_base: u64) -> Option<Layout> {
+    if guard < 8 || guard > ADDR_LIMIT - DATA_SIZE {
+        None
+    } else if base > ADDR_LIMIT - DATA_SIZE - guard {
+        None
+    } else if code_base == 0 || code_base % 4 != 0 || code_base > ADDR_LIMIT - CODE_SIZE {
+        None
+    } else if base + DATA_SIZE + guard > code_base && code_base + CODE_SIZE > base {
+        None
+    } else {
+        Some(Layout {
+            base,
+            guard,
+            code_base,
+        })
+    }
+}
+
 /// The two addressing modes for loads and stores.
 #[derive(Clone, Copy)]
 pub enum Mode {
@@ -393,9 +426,17 @@ pub fn accepts(l: &Layout, a: u64, i: Instr) -> bool {
 }
 
 /// May the instruction word `w` be placed at address `a` of the code cache?
+/// `a` is not checked to be an address of the code cache; see
+/// [`may_install`].
 pub fn accepts_word(l: &Layout, a: u64, w: u32) -> bool {
     match decode(w) {
         Some(i) => accepts(l, a, i),
         None => false,
     }
+}
+
+/// May the nucleus write the instruction word `w` at address `a`? This is
+/// the one question the nucleus asks before every write to the code cache.
+pub fn may_install(l: &Layout, a: u64, w: u32) -> bool {
+    valid_pc(l, a) && accepts_word(l, a, w)
 }

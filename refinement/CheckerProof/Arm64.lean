@@ -5,11 +5,13 @@
   `SfiArm64.run_safe` says that code the Lean rules accept stays in its
   sandbox on the Arm64 verification engine's semantics. Here the two are
   stated as one theorem, about runs in which the nucleus writes a word into
-  the code cache only after the Rust checker returned `true` for it.
+  the code cache only after the Rust checker returned `true` for it
+  (`rust_run_safe`). `rust_layout_run_safe` adds the Rust layout
+  constructor: a layout that came from it needs no further assumption.
 
   Both proofs are checked in this one Lean session, by the same Lean.
 -/
-import CheckerProof.Accepts
+import CheckerProof.Layout
 import SfiArm64
 
 open Aeneas Aeneas.Std Result
@@ -25,12 +27,11 @@ inductive RustMove (prog : Program) (l : checker.Layout) : State → State → P
   /-- The tenant runs one instruction. -/
   | step {s s' : State} (h : Step prog s s') : RustMove prog l s s'
   /-- The nucleus writes the word `w` at address `a`, after the Rust
-  functions `valid_pc` and `accepts_word` both returned `true`. The word may
-  come from the untrusted translator, and it may arrive between any two
-  steps of the tenant. -/
+  function `may_install` returned `true`. The word may come from the
+  untrusted translator, and it may arrive between any two steps of the
+  tenant. -/
   | install {s : State} (a : U64) (w : U32)
-      (hpc : checker.valid_pc l a = ok true)
-      (hacc : checker.accepts_word l a w = ok true) :
+      (hok : checker.may_install l a w = ok true) :
       RustMove prog l s { s with mem := s.mem.write32 a.bv w.bv }
   /-- The host overwrites `x18`, as it may at any time. -/
   | host {s : State} (v : BitVec 64) : RustMove prog l s { s with regs := s.regs.write 18#5 v }
@@ -48,14 +49,12 @@ theorem rustMove_run {l : checker.Layout} {L : Sfi.Layout} (hl : LayoutRel l L) 
   cases hm with
   | step hs => exact .move (.step hs) (.refl _)
   | host v => exact .move (.host v) (.refl _)
-  | install a w hpc hacc =>
-    have h1 := valid_pc_spec hl a
-    have h2 := accepts_word_spec hl a w
-    rw [hpc] at h1
-    rw [hacc] at h2
-    simp only [WP.spec_ok] at h1 h2
-    have hv : Sfi.validPc L a.bv.toNat := by simpa using h1.symm
-    have ha : Sfi.acceptsWord L a.bv.toNat w.bv = true := by simpa using h2.symm
+  | install a w hok =>
+    have h1 := may_install_spec hl a w
+    rw [hok] at h1
+    simp only [WP.spec_ok] at h1
+    obtain ⟨hv, ha⟩ : Sfi.validPc L a.bv.toNat ∧ Sfi.acceptsWord L a.bv.toNat w.bv = true := by
+      simpa using h1.symm
     have hr := SfiArm64.installWord_run hL prog h a.bv w.bv
     simpa only [SfiArm64.installWord, hv, ha, and_self, ↓reduceIte] using hr
 
@@ -75,8 +74,28 @@ theorem rust_run_safe {l : checker.Layout} {L : Sfi.Layout} (hl : LayoutRel l L)
     obtain ⟨hi', hf'⟩ := ih hi
     exact ⟨hi', hf.trans hf'⟩
 
+/-- The same for a layout that the Rust constructor `layout` gave. Nothing
+is assumed about the layout any more: there is a layout of the rules for
+it, placed as `Placed` says, and every run from a state that satisfies the
+invariant for it is safe. What remains assumed is the start: that memory
+and registers are as `Inv` says. -/
+theorem rust_layout_run_safe {base guard code_base : U64} {l : checker.Layout}
+    (hlay : checker.layout base guard code_base = ok (some l)) :
+    ∃ L : Sfi.Layout, LayoutRel l L ∧ Placed L ∧
+      ∀ (prog : Program), NoHooks L prog → ∀ s s' : State, Inv L s → RustRun prog l s s' →
+        Inv L s' ∧ Frame L s s' := by
+  have h := layout_spec base guard code_base
+  rw [hlay] at h
+  simp only [WP.spec_ok] at h
+  obtain ⟨-, -, -, L, hl, hp⟩ := h l rfl
+  exact ⟨L, hl, hp, fun _ hn _ _ hi hr => rust_run_safe hl hp.fits hn hi hr⟩
+
 /-- info: 'CheckerProof.rust_run_safe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms rust_run_safe
+
+/-- info: 'CheckerProof.rust_layout_run_safe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms rust_layout_run_safe
 
 end CheckerProof

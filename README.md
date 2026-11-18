@@ -40,7 +40,7 @@ is older still and not connected to the core.
 | `checker/tests/model.rs` | Runs 240k instruction words (biased towards the whitelist and the reserved registers) through the checker and through the oracle, under four layouts | Passes, about 1 s |
 | `refinement/Checker/` | The Rust checker translated to Lean by Aeneas. Generated and checked in | Type-checks; no axioms added |
 | `refinement/CheckerProof/` | Proof that the translated checker never panics and decides as `Sfi.acceptsWord` | Checked by Lean, no `sorry`, same three axioms |
-| `tools/checker_mutants.py` | Puts one bug at a time into the checker (18 mutants) and expects both the test and the proof to fail | All 18 fail both |
+| `tools/checker_mutants.py` | Puts one bug at a time into the checker, the layout constructor and `may_install` (25 mutants) and expects both the tests and the proof to fail | All 25 fail both |
 | `sfi-arm64/` | The checker on real instruction words (`Sfi.acceptsWord`) against the Arm64 verification engine: its decoder agrees with the engine's on all 16 whitelist entries, and accepted code stays in its sandbox on the engine's arm64 semantics, over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only (the build fails otherwise) |
 | `refinement/CheckerProof/Arm64.lean` | The two results joined (`rust_run_safe`): confinement on the engine's arm64 semantics for runs in which the nucleus writes a word into the code cache only after the Rust checker returned `true` for it | Checked by Lean in one session with both proofs, no `sorry`, same three axioms (the build fails otherwise) |
 | `tools/sfi_arm64_mutants.py` | Drops or weakens one checker rule, one whitelist entry or one layout assumption at a time (49 mutants) and expects the proof in `sfi-arm64/` to fail | All 49 fail |
@@ -68,7 +68,7 @@ nix develop                             # Lean, Rust, Charon, Aeneas at pinned v
 
 cd sfi && lake build                    # check the sandbox proof
 cd checker && cargo test                # Rust checker against the Lean rules
-tools/checker_mutants.py                # mutation tests for the checker, about 20 min
+tools/checker_mutants.py                # mutation tests for the checker, about 30 min
 tools/sfi_mutants.py                    # mutation tests for the checker rules, about 1 min
 
 cd sfi-arm64 && lake build              # check the sandbox proof on the engine's arm64 semantics; fetches the engine the first time (about 1 min)
@@ -132,6 +132,18 @@ same three numbers as the rules' layout and that the code cache does not
 wrap around the end of the address space. `Sfi.acceptsWord` decodes the word
 with a whitelist of 16 arm64 encodings (`sfi/Sfi/Word.lean`) and applies the
 rules to the result.
+
+Two more Rust functions are proven with it (`refinement/CheckerProof/Layout.lean`):
+
+- `layout(base, guard, code_base)` gives a layout only if the proofs apply
+  to it (`layout_spec`): a guard zone of at least 8 bytes; region, guard
+  zone and code cache below 2^47, so nothing wraps around and no host
+  ignores the top byte of an address; a code cache at a multiple of 4 and
+  not at address 0; and a code cache that does not overlap the region or
+  its guard zone.
+- `may_install(l, a, w)` is the one question the nucleus asks before it
+  writes to the code cache. It says yes exactly when `a` is an address of
+  the code cache and the rules accept `w` there (`may_install_spec`).
 
 ## The sandbox result on real arm64 semantics
 
@@ -303,9 +315,10 @@ first limit and the 64-bit wrap-around, for the whitelist of `Word.lean`):
   between steps.
 - **A whitelist of 16 encodings.** Enough for integer code the translator
   emits; no floating point, no pairs, no exclusives.
-- **The layout is the caller's duty.** The checker's theorem assumes a guard
-  zone of at least 8 bytes, an aligned code-cache base, and a code cache
-  that does not wrap around. Nothing constructs or checks a layout yet.
+- **The layout's numbers are checked, the memory behind them is not.**
+  `layout` checks the three numbers. That the host has mapped the region,
+  the guard zone and the code cache as the layout says is the host layer's
+  duty.
 - **No translator, trampolines or host layer.** The checker is the only
   piece of the sandbox that exists as code.
 
@@ -327,11 +340,11 @@ Of the sandbox proof on real arm64 semantics (`sfi-arm64/`):
   engine; the host overwriting it is a move of `Run`.
 - **No entry into the nucleus** in the main theorems (see above), and no
   model of what the nucleus does when entered.
-- **The layout conditions are assumptions.** `Fits` asks that region,
-  guard zone and code cache do not wrap around, and that the code cache
-  does not start at address 0. The rules do not say this (`Sfi.target`
-  gives 0 for a branch to before address 0, where the machine wraps), so
-  whatever constructs a layout has to check it.
+- **The layout conditions** (`Fits`: region, guard zone and code cache do
+  not wrap around, and the code cache does not start at address 0) are
+  not part of the rules: `Sfi.target` gives 0 for a branch to before
+  address 0, where the machine wraps. The Rust constructor `layout`
+  checks them, and `rust_layout_run_safe` uses that.
 
 How the pieces chain together: the Rust checker decides as
 `Sfi.acceptsWord` (`accepts_word_spec`), and code accepted by
@@ -347,8 +360,9 @@ theorem rust_run_safe {l : checker.Layout} {L : Sfi.Layout} (hl : LayoutRel l L)
 
 A `RustRun` is any sequence of three moves: the tenant runs one
 instruction; the nucleus writes a word at an address, after the Rust
-functions `valid_pc` and `accepts_word` both returned `true` for them; the
-host overwrites `x18`. The engine is pinned by commit in
+function `may_install` returned `true` for them; the host overwrites `x18`.
+`rust_layout_run_safe` is the same theorem for a layout that the Rust
+function `layout` gave, with no assumption about the layout left. The engine is pinned by commit in
 `sfi-arm64/lakefile.lean` and fetched by Lake. It names Lean 4.34 as its
 toolchain; its instruction-set model builds unchanged with the Lean of this
 repository, so everything is checked by one Lean.

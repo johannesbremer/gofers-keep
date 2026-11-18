@@ -2,7 +2,8 @@
 """Mutation tests for the Rust checker (checker/src/lib.rs).
 
 Each mutant puts one bug into the checker. Two things must then fail:
-  * the differential test against the Lean rules (checker/tests/model.rs);
+  * the tests: the differential test against the Lean rules
+    (checker/tests/model.rs) and the tests of the layout constructor;
   * the proof that the checker decides as the Lean rules
     (refinement/CheckerProof), after translating the checker again.
 A mutant that survives either is a bug that link would not notice.
@@ -56,6 +57,18 @@ MUTANTS = [
      "Instr::B { off } => target_ok(l, a, off),", "Instr::B { off: _ } => true,"),
     ("accepts: br through any register",
      "Instr::Br { r } => r == RT || r == LR,", "Instr::Br { r: _ } => true,"),
+    ("layout: guard zone smaller than an access", "if guard < 8 ||", "if guard < 7 ||"),
+    ("layout: region may reach past the address limit",
+     "} else if base > ADDR_LIMIT - DATA_SIZE - guard {", "} else if base > ADDR_LIMIT - guard {"),
+    ("layout: code cache at address 0", "code_base == 0 || ", ""),
+    ("layout: code cache not at a multiple of 4", " || code_base % 4 != 0", ""),
+    ("layout: code cache may reach past the address limit",
+     " || code_base > ADDR_LIMIT - CODE_SIZE", ""),
+    ("layout: code cache may overlap the region",
+     "} else if base + DATA_SIZE + guard > code_base && code_base + CODE_SIZE > base {",
+     "} else if false {"),
+    ("may_install: address not checked",
+     "    valid_pc(l, a) && accepts_word(l, a, w)\n", "    accepts_word(l, a, w)\n"),
 ]
 
 
@@ -64,7 +77,7 @@ def run(cmd, cwd) -> subprocess.CompletedProcess:
 
 
 def test() -> tuple[bool, str]:
-    """The differential test. Return (passed, first line of the failure)."""
+    """The crate's tests. Return (passed, first line of the failure)."""
     r = run(["cargo", "test", "--quiet"], ROOT / "checker")
     if r.returncode == 0:
         return True, ""

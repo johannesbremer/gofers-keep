@@ -85,6 +85,31 @@ its sandbox.
   - The guest's own `x18` and stack pointer are ordinary values to the
     translator: the stack pointer lives in a reserved data-address register,
     `x18` in the guest's saved registers in its region.
+  - Reading `x18` is still accepted. It is no escape, but on Windows it
+    gives the tenant the address of the thread's control block, and it
+    makes the host's writes visible to the tenant. To be refused together
+    with the theorem about reads (next steps, 3), so that the rule is
+    proven and not decoration.
+- **The nucleus never follows a frame pointer or a return address of
+  sandboxed code.** `x29` and `x30` are the tenant's to set. A fault
+  handler identifies sandboxed code by the program counter alone.
+- **Everything lies below 2^47.** On Linux, and probably on Apple Silicon,
+  the CPU ignores the top byte of a data address, which the proofs' model
+  of memory does not know. The guards only form a base plus 32 bits, so it
+  is enough that the layout constructor refuses a region, guard zone or
+  code cache above that limit.
+- **Host conventions are checked register by register.** The checker is a
+  whitelist of encodings, so state that only other encodings reach (system
+  registers such as the thread pointer, floating-point control,
+  pointer-authentication keys, Apple's switch for writing the code cache)
+  is out of reach by default. What a whitelisted instruction can reach is
+  memory, which the theorems cover, and the general registers. Of those,
+  hosts give a meaning to `x18` and `sp` (above), `x29` and `x30`
+  (previous rule), and `x16` and `x17` (scratch for linker stubs, which
+  only matters inside host code). SIMD registers are not on the whitelist
+  yet; when they are, the trampolines have to save the callee-saved ones.
+  V8 answers the same question with a list of registers its compilers may
+  allocate, which leaves out `x18`; it does not check the code they emit.
 - **Code-cache reuse.** A block of the code cache may be reused only once no
   thread can still be executing in it.
 - **Generated code is data until it is jumped to.** Code from a JIT compiler
@@ -294,8 +319,9 @@ machine at hand.
    rewrites everything, so the checker only has to accept what the
    translator emits, not everything a compiler emits. `sfi/Sfi/Word.lean`
    decodes the same words in Lean, and `refinement/CheckerProof/` proves
-   the Rust checker decides as the Lean rules. Open: a constructor for the
-   layout that checks what the theorem assumes about it.
+   the Rust checker decides as the Lean rules. The layout comes from a
+   proven constructor (`layout`), and `may_install` is the one function
+   the nucleus calls before a write to the code cache.
 2. **A first run.** A static arm64 Linux "hello world" on macOS, through
    translator, checker, code cache and trampolines, with `write` and `exit`
    served by the nucleus. From here on every further step can be tried on a
@@ -309,11 +335,11 @@ machine at hand.
    it builds with the Lean of this repository in under a minute.
    `rust_run_safe` joins this with step 1 in one Lean session: confinement
    for runs in which a word enters the code cache only after the Rust
-   checker accepted it. Open:
-   - A layout constructor that checks what the theorems assume (`Fits`: no
-     wrap-around, and the code cache not at address 0).
+   checker accepted it, under a layout from the Rust constructor
+   (`rust_layout_run_safe`). Open:
    - Reads: a theorem that the state after a step does not depend on the
-     nucleus's memory.
+     nucleus's memory, nor on `x18`, with a rule that refuses reads of
+     `x18`.
    - Entry into the nucleus, which the main theorems leave out.
 4. **Grow the whitelist and the nucleus's services** until a static C
    program runs, then threads and signals, then the shim and the Sentry.

@@ -29,7 +29,7 @@ structure Layout where
   code_base : Std.U64
 
 /-- [checker::Mode]
-    Source: 'src/lib.rs', lines 56:0-61:1
+    Source: 'src/lib.rs', lines 89:0-94:1
     Visibility: public -/
 @[discriminant isize]
 inductive Mode where
@@ -37,7 +37,7 @@ inductive Mode where
 | Uxtw : Std.U32 → Std.U32 → Mode
 
 /-- [checker::Instr]
-    Source: 'src/lib.rs', lines 65:0-110:1
+    Source: 'src/lib.rs', lines 98:0-143:1
     Visibility: public -/
 @[discriminant isize]
 inductive Instr where

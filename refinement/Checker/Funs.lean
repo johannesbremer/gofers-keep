@@ -96,48 +96,92 @@ def Layout.Insts.CoreMarkerCopy : core.marker.Copy Layout := {
   cloneInst := Layout.Insts.CoreCloneClone
 }
 
+/-- [checker::ADDR_LIMIT]
+    Source: 'src/lib.rs', lines 57:0-57:44
+    Visibility: public -/
+@[global_simps, irreducible] def ADDR_LIMIT : Std.U64 := 140737488355328#u64
+
+/-- [checker::layout]:
+    Source: 'src/lib.rs', lines 69:0-85:1
+    Visibility: public -/
+def layout
+  (base : Std.U64) (guard : Std.U64) (code_base : Std.U64) :
+  Result (Option Layout)
+  := do
+  if guard < 8#u64
+  then ok none
+  else
+    let i ← ADDR_LIMIT - DATA_SIZE
+    if guard > i
+    then ok none
+    else
+      let i1 ← i - guard
+      if base > i1
+      then ok none
+      else
+        if code_base = 0#u64
+        then ok none
+        else
+          let i2 ← code_base % 4#u64
+          if i2 != 0#u64
+          then ok none
+          else
+            let i3 ← ADDR_LIMIT - CODE_SIZE
+            if code_base > i3
+            then ok none
+            else
+              let i4 ← base + DATA_SIZE
+              let i5 ← i4 + guard
+              if i5 > code_base
+              then
+                let i6 ← code_base + CODE_SIZE
+                if i6 > base
+                then ok none
+                else ok (some { base, guard, code_base })
+              else ok (some { base, guard, code_base })
+
 /-- [checker::{impl core::clone::Clone for checker::Mode}::clone]:
-    Source: 'src/lib.rs', lines 55:9-55:14
+    Source: 'src/lib.rs', lines 88:9-88:14
     Visibility: public -/
 def Mode.Insts.CoreCloneClone.clone (self : Mode) : Result Mode := do
   ok self
 
 /-- Trait implementation: [checker::{impl core::clone::Clone for checker::Mode}]
-    Source: 'src/lib.rs', lines 55:9-55:14 -/
+    Source: 'src/lib.rs', lines 88:9-88:14 -/
 @[reducible]
 def Mode.Insts.CoreCloneClone : core.clone.Clone Mode := {
   clone := Mode.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [checker::{impl core::marker::Copy for checker::Mode}]
-    Source: 'src/lib.rs', lines 55:16-55:20 -/
+    Source: 'src/lib.rs', lines 88:16-88:20 -/
 @[reducible]
 def Mode.Insts.CoreMarkerCopy : core.marker.Copy Mode := {
   cloneInst := Mode.Insts.CoreCloneClone
 }
 
 /-- [checker::{impl core::clone::Clone for checker::Instr}::clone]:
-    Source: 'src/lib.rs', lines 64:9-64:14
+    Source: 'src/lib.rs', lines 97:9-97:14
     Visibility: public -/
 def Instr.Insts.CoreCloneClone.clone (self : Instr) : Result Instr := do
   ok self
 
 /-- Trait implementation: [checker::{impl core::clone::Clone for checker::Instr}]
-    Source: 'src/lib.rs', lines 64:9-64:14 -/
+    Source: 'src/lib.rs', lines 97:9-97:14 -/
 @[reducible]
 def Instr.Insts.CoreCloneClone : core.clone.Clone Instr := {
   clone := Instr.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [checker::{impl core::marker::Copy for checker::Instr}]
-    Source: 'src/lib.rs', lines 64:16-64:20 -/
+    Source: 'src/lib.rs', lines 97:16-97:20 -/
 @[reducible]
 def Instr.Insts.CoreMarkerCopy : core.marker.Copy Instr := {
   cloneInst := Instr.Insts.CoreCloneClone
 }
 
 /-- [checker::fld]:
-    Source: 'src/lib.rs', lines 113:0-115:1 -/
+    Source: 'src/lib.rs', lines 146:0-148:1 -/
 def fld (w : Std.U32) (lo : Std.U32) (len : Std.U32) : Result Std.U32 := do
   let i ← w >>> lo
   let i1 ← 1#u32 <<< len
@@ -145,7 +189,7 @@ def fld (w : Std.U32) (lo : Std.U32) (len : Std.U32) : Result Std.U32 := do
   ok (i &&& i2)
 
 /-- [checker::reg_sp]:
-    Source: 'src/lib.rs', lines 118:0-121:1 -/
+    Source: 'src/lib.rs', lines 151:0-154:1 -/
 def reg_sp (w : Std.U32) (lo : Std.U32) : Result (Option Std.U32) := do
   let r ← fld w lo 5#u32
   if r = 31#u32
@@ -153,7 +197,7 @@ def reg_sp (w : Std.U32) (lo : Std.U32) : Result (Option Std.U32) := do
   else ok (some r)
 
 /-- [checker::reg_zr]:
-    Source: 'src/lib.rs', lines 124:0-127:1 -/
+    Source: 'src/lib.rs', lines 157:0-160:1 -/
 def reg_zr (w : Std.U32) (lo : Std.U32) : Result Std.U32 := do
   let r ← fld w lo 5#u32
   if r = 31#u32
@@ -161,7 +205,7 @@ def reg_zr (w : Std.U32) (lo : Std.U32) : Result Std.U32 := do
   else ok r
 
 /-- [checker::br_off]:
-    Source: 'src/lib.rs', lines 131:0-140:1 -/
+    Source: 'src/lib.rs', lines 164:0-173:1 -/
 def br_off (w : Std.U32) (lo : Std.U32) (len : Std.U32) : Result Std.I64 := do
   let x ← fld w lo len
   let i ← len - 1#u32
@@ -177,14 +221,14 @@ def br_off (w : Std.U32) (lo : Std.U32) (len : Std.U32) : Result Std.I64 := do
        i1 * 4#i64
 
 /-- [checker::scaled]:
-    Source: 'src/lib.rs', lines 144:0-146:1 -/
+    Source: 'src/lib.rs', lines 177:0-179:1 -/
 def scaled (x : Std.U32) (size : Std.U32) : Result Std.U64 := do
   let i ← lift (UScalar.cast .U64 x)
   let i1 ← 1#u64 <<< size
   i * i1
 
 /-- [checker::load_store]:
-    Source: 'src/lib.rs', lines 150:0-160:1 -/
+    Source: 'src/lib.rs', lines 183:0-193:1 -/
 def load_store (w : Std.U32) (m : Mode) : Result (Option Instr) := do
   let opc ← fld w 22#u32 2#u32
   let t ← reg_zr w 0#u32
@@ -195,7 +239,7 @@ def load_store (w : Std.U32) (m : Mode) : Result (Option Instr) := do
        else ok none
 
 /-- [checker::decode]:
-    Source: 'src/lib.rs', lines 163:0-301:1
+    Source: 'src/lib.rs', lines 196:0-334:1
     Visibility: public -/
 def decode (w : Std.U32) : Result (Option Instr) := do
   let i ← lift (w &&& 4292927488#u32)
@@ -330,7 +374,7 @@ def decode (w : Std.U32) : Result (Option Instr) := do
                               else ok none
 
 /-- [checker::reserved]:
-    Source: 'src/lib.rs', lines 304:0-306:1 -/
+    Source: 'src/lib.rs', lines 337:0-339:1 -/
 def reserved (r : Std.U32) : Result Bool := do
   if r = RT
   then ok true
@@ -354,7 +398,7 @@ def reserved (r : Std.U32) : Result Bool := do
                  else ok (r = SP)
 
 /-- [checker::valid_pc]:
-    Source: 'src/lib.rs', lines 309:0-311:1 -/
+    Source: 'src/lib.rs', lines 342:0-344:1 -/
 def valid_pc (l : Layout) (a : Std.U64) : Result Bool := do
   if a >= l.code_base
   then
@@ -366,7 +410,7 @@ def valid_pc (l : Layout) (a : Std.U64) : Result Bool := do
   else ok false
 
 /-- [checker::fall]:
-    Source: 'src/lib.rs', lines 314:0-320:1 -/
+    Source: 'src/lib.rs', lines 347:0-353:1 -/
 def fall (l : Layout) (a : Std.U64) : Result Bool := do
   if a > 18446744073709551611#u64
   then ok false
@@ -374,7 +418,7 @@ def fall (l : Layout) (a : Std.U64) : Result Bool := do
        valid_pc l i
 
 /-- [checker::target_ok]:
-    Source: 'src/lib.rs', lines 323:0-340:1 -/
+    Source: 'src/lib.rs', lines 356:0-373:1 -/
 def target_ok (l : Layout) (a : Std.U64) (off : Std.I64) : Result Bool := do
   if off >= 0#i64
   then
@@ -395,7 +439,7 @@ def target_ok (l : Layout) (a : Std.U64) (off : Std.I64) : Result Bool := do
     else valid_pc l 0#u64
 
 /-- [checker::mode_ok]:
-    Source: 'src/lib.rs', lines 345:0-353:1 -/
+    Source: 'src/lib.rs', lines 378:0-386:1 -/
 def mode_ok (l : Layout) (m : Mode) : Result Bool := do
   match m with
   | Mode.Imm b off =>
@@ -442,7 +486,7 @@ def mode_ok (l : Layout) (m : Mode) : Result Bool := do
   | Mode.Uxtw b _ => ok (b = RB)
 
 /-- [checker::accepts]:
-    Source: 'src/lib.rs', lines 356:0-393:1
+    Source: 'src/lib.rs', lines 389:0-426:1
     Visibility: public -/
 def accepts (l : Layout) (a : Std.U64) (i : Instr) : Result Bool := do
   match i with
@@ -537,12 +581,21 @@ def accepts (l : Layout) (a : Std.U64) (i : Instr) : Result Bool := do
   | Instr.Ret => ok true
 
 /-- [checker::accepts_word]:
-    Source: 'src/lib.rs', lines 396:0-401:1
+    Source: 'src/lib.rs', lines 431:0-436:1
     Visibility: public -/
 def accepts_word (l : Layout) (a : Std.U64) (w : Std.U32) : Result Bool := do
   let o ← decode w
   match o with
   | none => ok false
   | some i => accepts l a i
+
+/-- [checker::may_install]:
+    Source: 'src/lib.rs', lines 440:0-442:1
+    Visibility: public -/
+def may_install (l : Layout) (a : Std.U64) (w : Std.U32) : Result Bool := do
+  let b ← valid_pc l a
+  if b
+  then accepts_word l a w
+  else ok false
 
 end checker
