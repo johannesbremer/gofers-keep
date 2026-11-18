@@ -360,6 +360,34 @@ theorem store_safe {L : Layout} (hL : Fits L) {s : State} (h : Inv L s) {sz : Ar
     rw [(h.mem.guard a hgz).2.1] at hwi
     simp at hwi
 
+/-- A load through an accepted addressing mode that the machine lets through
+reads bytes of the tenant's region only. (The step theorems below speak
+about what a step changes. This lemma is all that is proven about what a
+step reads.) -/
+theorem load_in_region {L : Layout} (hL : Fits L) {s : State} (h : Inv L s) {m : Mode}
+    (hm : modeOk L m = true) (sz : Arm64.MemWidth)
+    (hr : s.mem.canRead (Arm64.evalAddrMode s (xmode m)).1 sz.bytes = true) :
+    ∀ i, i < sz.bytes →
+      validAddr L ((Arm64.evalAddrMode s (xmode m)).1 + BitVec.ofNat 64 i).toNat := by
+  obtain ⟨-, -, hlo, hhi⟩ := mode_ok hL h hm
+  intro i hi
+  generalize (Arm64.evalAddrMode s (xmode m)).1 = ea at hr hlo hhi ⊢
+  have hb : sz.bytes ≤ 8 := by cases sz <;> decide
+  have hd := hL.data
+  simp only [Memory.canRead, Bool.and_eq_true] at hr
+  have hri := (allPerm_iff s.mem _ ea sz.bytes).mp hr.1 i hi
+  have hat : (ea + BitVec.ofNat 64 i).toNat = ea.toNat + i := by
+    rw [BitVec.toNat_add, BitVec.toNat_ofNat]
+    simp only [dataSize] at hhi hd
+    omega
+  by_cases hv : validAddr L (ea + BitVec.ofNat 64 i).toNat
+  · exact hv
+  · have hgz : inGuardZone L (ea + BitVec.ofNat 64 i).toNat := by
+      simp only [validAddr, inGuardZone, dataSize] at hv hhi ⊢
+      omega
+    rw [(h.mem.guard _ hgz).1] at hri
+    cases hri
+
 /-- A state that differs from `s` in its status only. -/
 theorem status_safe {L : Layout} {s : State} (h : Inv L s) (st : Arm64.ExecStatus) :
     Inv L (s.setStatus st) ∧ Confined L s (s.setStatus st) :=

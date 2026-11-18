@@ -1,1 +1,50 @@
+/-
+  Software fault isolation for tenant code, on real arm64 semantics.
+
+  `sfi/` proves on a toy machine that code accepted by the checker stays in
+  its sandbox. This package proves it for the checker on real instruction
+  words (`Sfi.acceptsWord`, from `sfi/Sfi/Word.lean`) on the arm64 semantics
+  of the Arm64 verification engine: its decoder `Arm64.decode`, its
+  instruction semantics, its memory with per-byte permissions, and its step
+  relation `Arm64.Step`, which fetches instructions from memory.
+
+  Main results:
+  * `decode_agree` (`Decode.lean`): if the checker's decoder reads a word as
+    a rule instruction, the engine's decoder reads the same word as an
+    instruction that the rule instruction stands for (`Rep`). One lemma per
+    whitelist entry gives the exact engine instruction.
+  * `step_exec_safe` (`Step.lean`): from a state that satisfies the
+    invariant `Inv`, one step of the engine keeps `Inv`, and leaves memory
+    and permissions outside the tenant's region, `x18` and `sp` as they
+    were (`Confined`). A fault on the guard zone ends the run.
+  * `steps_safe` (`Run.lean`): the same over `Arm64.Steps`.
+  * `run_safe` (`Run.lean`): the same over runs in which the nucleus also
+    replaces code in the code cache at any time, as long as the checker
+    accepts every word afterwards, and the host overwrites `x18` at any
+    time. `installWord_run` (`Install.lean`): writing one accepted word is
+    such a replacement.
+  * `step_exists`, `exState_inv` (`Run.lean`, `Example.lean`): accepted code
+    runs, and there is a state that satisfies `Inv`.
+
+  The layout and the invariant are in `Layout.lean`. `Fits` lists what the
+  rules leave open because they count in natural numbers and the machine
+  counts modulo `2 ^ 64`.
+
+  Entering the nucleus: accepted code has no `svc`. `steps_safe` and
+  `run_safe` assume that no address of the code cache is a hooked entry
+  point (`NoHooks`), so the tenant never enters the nucleus. `steps_inv`
+  allows hooked entry points, each assumed to keep `Inv`.
+
+  What is not covered is listed in the README.
+
+  Check with `lake build` inside `nix develop .#engine`; see `lakefile.lean`
+  for where the engine comes from.
+-/
+import SfiArm64.Bits
+import SfiArm64.Decode
+import SfiArm64.Layout
+import SfiArm64.Step
 import SfiArm64.Run
+import SfiArm64.Install
+import SfiArm64.Example
+import SfiArm64.Axioms

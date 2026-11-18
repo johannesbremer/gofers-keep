@@ -1,0 +1,44 @@
+/-
+  The axioms the main theorems depend on. `#guard_msgs` makes the build fail
+  if one of them comes to depend on anything else (`sorryAx`, a new axiom,
+  or `Lean.ofReduceBool` from `native_decide` or `bv_decide`).
+-/
+import SfiArm64.Run
+import SfiArm64.Install
+import SfiArm64.Example
+
+/-- info: 'SfiArm64.decode_agree' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.decode_agree
+
+/-- info: 'SfiArm64.step_exec_safe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.step_exec_safe
+
+/-- info: 'SfiArm64.load_in_region' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.load_in_region
+
+/-- info: 'SfiArm64.step_exists' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.step_exists
+
+/-- info: 'SfiArm64.steps_safe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.steps_safe
+
+/-- info: 'SfiArm64.steps_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.steps_inv
+
+/-- info: 'SfiArm64.run_safe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.run_safe
+
+/-- info: 'SfiArm64.installWord_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.installWord_run
+
+/-- info: 'SfiArm64.exState_steps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.exState_steps
