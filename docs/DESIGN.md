@@ -162,7 +162,7 @@ What that means for the existing proofs. None is deleted yet.
 | Part | Method |
 |---|---|
 | Checker rules | Lean. Today a toy machine in `sfi/`; next against a model of the real arm64 instruction set |
-| Checker code | Rust, translated by Aeneas and proven to decide as the Lean rules |
+| Checker code | Rust (`checker/`), translated by Aeneas and proven to decide as the Lean rules. Done for a whitelist of 16 encodings |
 | Trampolines | Machine-code proofs in the paper's style |
 | Nucleus core against its model | Proven with Aeneas, and tested on every `cargo test` |
 | Translator, shim, Sentry | Not proven. Tested |
@@ -287,13 +287,13 @@ Ordered for the shortest way to a working prototype whose security claim is
 proven end to end, on macOS on Apple Silicon first, since that is the
 machine at hand.
 
-1. **The checker for real instruction words.** A Rust crate that takes
-   32-bit words and decides, for a small whitelist of instruction forms.
-   The translator rewrites everything, so the checker only has to accept
-   what the translator emits, not everything a compiler emits. The Lean
-   rules gain a decoder for the same words, and Aeneas proves the Rust
-   checker decides as the Lean rules, with a differential test and mutants
-   as for the core.
+1. **The checker for real instruction words.** Done. `checker/` takes
+   32-bit words and decides, for a whitelist of 16 encodings. The translator
+   rewrites everything, so the checker only has to accept what the
+   translator emits, not everything a compiler emits. `sfi/Sfi/Word.lean`
+   decodes the same words in Lean, and `refinement/CheckerProof/` proves
+   the Rust checker decides as the Lean rules. Open: a constructor for the
+   layout that checks what the theorem assumes about it.
 2. **A first run.** A static arm64 Linux "hello world" on macOS, through
    translator, checker, code cache and trampolines, with `write` and `exit`
    served by the nucleus. From here on every further step can be tried on a

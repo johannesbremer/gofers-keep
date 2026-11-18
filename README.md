@@ -11,6 +11,9 @@ Nothing runs a container yet. What exists is the proof side:
 - **The sandbox rules** (`sfi/`): a first proof, on a toy arm64 machine,
   that code accepted by the checker cannot load, store or jump outside its
   sandbox.
+- **The checker** (`checker/`): the Rust code that decides which 32-bit
+  instruction words may enter the code cache, proven to decide exactly as
+  the rules.
 - **The nucleus core** (`nucleus/`, `lean/`, `refinement/`): the operations
   the nucleus offers, as a Lean model, a Rust implementation, and a proof
   that the Rust code behaves as the model.
@@ -26,6 +29,12 @@ is older still and not connected to the core.
 | `sfi/Sfi/Rules.lean`, `Machine.lean` | Toy arm64 machine (15 instruction forms), a checker that judges each instruction on its own, and the proof that checked code stays in its sandbox over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only |
 | `sfi/Sfi/Word.lean`, `WordTest.lean` | The checker on real 32-bit instruction words, for a whitelist of 16 encodings; tested against 34 words from a real assembler | Checked by Lean |
 | `tools/sfi_mutants.py` | Drops or weakens one checker rule at a time (36 mutants) and expects the proof to fail | All 36 fail |
+| `sfi/CheckerOracle.lean` | The word-level rules compiled to a program | Built by `lake build` |
+| `checker/` | Rust checker: `accepts_word(layout, address, word)`. `no_std`, no allocation, no `unsafe` | `cargo test` passes |
+| `checker/tests/model.rs` | Runs 240k instruction words (biased towards the whitelist and the reserved registers) through the checker and through the oracle, under four layouts | Passes, about 1 s |
+| `refinement/Checker/` | The Rust checker translated to Lean by Aeneas. Generated and checked in | Type-checks; no axioms added |
+| `refinement/CheckerProof/` | Proof that the translated checker never panics and decides as `Sfi.acceptsWord` | Checked by Lean, no `sorry`, same three axioms |
+| `tools/checker_mutants.py` | Puts one bug at a time into the checker (18 mutants) and expects both the test and the proof to fail | All 18 fail both |
 | `abi/abi.json` | Machine-readable contract, generated from `CALLS` and checked in | Drift-checked by a test |
 | `contract/` | Rust crate: `CALLS`, table-driven `decode`, `Call`, the `HostAbi` trait, `dispatch` | `cargo test` passes |
 | `contract/tests/isolation.rs` | Toy nucleus fuzzed with 200k random raw calls from other tenants; checks `Inv` and the victim's view after each call | Passes |
@@ -49,6 +58,8 @@ with flakes enabled, then:
 nix develop                             # Lean, Rust, Charon, Aeneas at pinned versions
 
 cd sfi && lake build                    # check the sandbox proof
+cd checker && cargo test                # Rust checker against the Lean rules
+tools/checker_mutants.py                # mutation tests for the checker, about 20 min
 tools/sfi_mutants.py                    # mutation tests for the checker rules, about 1 min
 
 cd nucleus && cargo test                # core against the Lean model; rechecks the proofs
@@ -94,6 +105,21 @@ satisfies `Inv` and `sp` is where it was.
 
 The machine itself does not protect anything: a load or store outside
 region and guard zone is carried out. Only the checker stands in the way.
+
+The Rust checker is tied to these rules by
+
+```lean
+theorem accepts_word_spec {l : checker.Layout} {L : Sfi.Layout} (hl : LayoutRel l L)
+    (a : U64) (w : U32) :
+    checker.accepts_word l a w ⦃ b => b = Sfi.acceptsWord L a.val w.bv ⦄
+```
+
+For every address and every 32-bit word, the Rust function does not panic
+and returns what the rules say. `LayoutRel` says the Rust layout has the
+same three numbers as the rules' layout and that the code cache does not
+wrap around the end of the address space. `Sfi.acceptsWord` decodes the word
+with a whitelist of 16 arm64 encodings (`sfi/Sfi/Word.lean`) and applies the
+rules to the result.
 
 ## The core's model: main result
 
@@ -188,8 +214,13 @@ Of the sandbox proof:
   never change code. On a real host that is a memory-protection fact.
 - **One thread.** Other cores appear only as instructions being installed
   between steps.
-- **No checker code.** The rules exist in Lean only; there is no Rust
-  checker, translator, trampoline or host layer yet.
+- **A whitelist of 16 encodings.** Enough for integer code the translator
+  emits; no floating point, no pairs, no exclusives.
+- **The layout is the caller's duty.** The checker's theorem assumes a guard
+  zone of at least 8 bytes, an aligned code-cache base, and a code cache
+  that does not wrap around. Nothing constructs or checks a layout yet.
+- **No translator, trampolines or host layer.** The checker is the only
+  piece of the sandbox that exists as code.
 
 Of the core, after the move to user space:
 

@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Mutation tests for the Rust checker (checker/src/lib.rs).
+
+Each mutant puts one bug into the checker. Two things must then fail:
+  * the differential test against the Lean rules (checker/tests/model.rs);
+  * the proof that the checker decides as the Lean rules
+    (refinement/CheckerProof), after translating the checker again.
+A mutant that survives either is a bug that link would not notice.
+
+The mutants are applied in place, because refinement/ needs its fetched
+libraries. The original files are restored afterwards, also on failure.
+
+Usage, inside `nix develop`: tools/checker_mutants.py [PART-OF-A-NAME ...]
+Exit status is 0 if the original passes both and every mutant fails both.
+"""
+import pathlib
+import re
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+LIB = ROOT / "checker" / "src" / "lib.rs"
+GENERATED = [ROOT / "refinement" / "Checker" / f for f in ("Funs.lean", "Types.lean")]
+
+# (name, text to replace, replacement). Each text must occur exactly once.
+MUTANTS = [
+    ("decode: register 31 accepted where it means sp",
+     "if r == 31 { None } else { Some(r) }", "if r == 99 { None } else { Some(r) }"),
+    ("decode: branch offsets not sign-extended",
+     "        ((x as i64) - 2 * (half as i64)) * 4\n", "        (x as i64) * 4\n"),
+    ("decode: load/store offset not scaled by the access size",
+     "(x as u64) * (1u64 << size)", "(x as u64) * (1u64 << (size - size))"),
+    ("decode: sign-extending loads accepted as loads",
+     "} else if opc == 1 {\n        Some(Instr::Ldr { t, m })\n    } else {\n        None\n    }",
+     "} else {\n        Some(Instr::Ldr { t, m })\n    }"),
+    ("decode: unallocated move-wide opcode accepted",
+     "if fld(w, 29, 2) == 1 {", "if fld(w, 29, 2) == 9 {"),
+    ("decode: ret through any register",
+     "} else if w == 0xD65F03C0 {", "} else if w & 0xFFFFFC1F == 0xD65F0000 {"),
+    ("decode: add with any extend accepted as the guard",
+     "if w & 0xFFE0E000 == 0x8B204000 {", "if w & 0xFFE00000 == 0x8B200000 {"),
+    ("reserved: x18 may be written", " || r == X18", ""),
+    ("valid_pc: unaligned addresses", " && a % 4 == 0", ""),
+    ("target_ok: a branch before address zero is refused outright",
+     "            valid_pc(l, 0)\n", "            false\n"),
+    ("mode_ok: offset not bounded by the guard zone",
+     "off <= l.guard && l.guard - off >= 8", "off <= l.guard"),
+    ("mode_ok: any base register with a small offset", "(b == RA || b == RS) && off", "off"),
+    ("accepts: data guard with any shift", "b == RB && sh == 0", "b == RB"),
+    ("accepts: code guard from any base", "b == RC && sh == 2", "sh == 2"),
+    ("accepts: mov of anything into a data-address register", "n == RA || n == RS", "true"),
+    ("accepts: alu may write a reserved register",
+     "            d,\n            a: _,\n            b: _,\n        } => !reserved(d) && fall(l, a),",
+     "            d: _,\n            a: _,\n            b: _,\n        } => fall(l, a),"),
+    ("accepts: b target not checked",
+     "Instr::B { off } => target_ok(l, a, off),", "Instr::B { off: _ } => true,"),
+    ("accepts: br through any register",
+     "Instr::Br { r } => r == RT || r == LR,", "Instr::Br { r: _ } => true,"),
+]
+
+
+def run(cmd, cwd) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+
+
+def test() -> tuple[bool, str]:
+    """The differential test. Return (passed, first line of the failure)."""
+    r = run(["cargo", "test", "--quiet"], ROOT / "checker")
+    if r.returncode == 0:
+        return True, ""
+    out = r.stdout + r.stderr
+    m = re.search(r"panicked at [^\n]*\n([^\n]*)", out) or re.search(r"^error[^\n]*", out, re.M)
+    return False, (m.group(1) if m and m.lastindex else m.group(0) if m else "?").strip()[:100]
+
+
+def proof() -> tuple[bool, str]:
+    """Translate and build the proof. Return (built, where it failed)."""
+    r = run([str(ROOT / "tools" / "translate_core.sh")], ROOT)
+    if r.returncode != 0:
+        lines = (r.stdout + r.stderr).strip().splitlines()
+        return False, "translation: " + (lines[-1][:80] if lines else "?")
+    r = run(["lake", "build", "CheckerProof"], ROOT / "refinement")
+    if r.returncode == 0:
+        return True, ""
+    m = re.search(r"error: (CheckerProof/\w+\.lean|Checker/\w+\.lean):(\d+)", r.stdout + r.stderr)
+    return False, f"{m.group(1)}:{m.group(2)}" if m else "?"
+
+
+def main() -> int:
+    saved = {p: p.read_text() for p in [LIB, *GENERATED]}
+    src = saved[LIB]
+    bad = 0
+    only: list[str] = []
+    try:
+        for what, (ok, where) in (("test", test()), ("proof", proof())):
+            if not ok:
+                print(f"original fails its {what} ({where})")
+                return 1
+        only = sys.argv[1:]
+        for name, old, new in MUTANTS:
+            if only and not any(o in name for o in only):
+                continue
+            if src.count(old) != 1:
+                print(f"STALE     {name}: text occurs {src.count(old)} times")
+                bad += 1
+                continue
+            LIB.write_text(src.replace(old, new))
+            t_ok, t_where = test()
+            p_ok, p_where = proof()
+            if t_ok or p_ok:
+                bad += 1
+            print(f"{'SURVIVED' if t_ok or p_ok else 'killed  '}  {name}")
+            print(f"            test:  {'PASSED' if t_ok else t_where}")
+            print(f"            proof: {'BUILT' if p_ok else p_where}")
+            sys.stdout.flush()
+    finally:
+        for p, text in saved.items():
+            p.write_text(text)
+    if only:
+        print(f"{bad} of the selected mutants survived or were stale")
+    else:
+        print(f"{len(MUTANTS) - bad} of {len(MUTANTS)} mutants killed by both")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
