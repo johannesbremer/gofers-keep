@@ -177,11 +177,26 @@ edit-and-test loop, not in a later proof pass.
   `nucleus/src/lib.rs`: fixed sizes, a mapping count in place of a reverse
   list, and hardware state behind a trait.
 
-Planned next: prove the core against the model. The candidate is Aeneas,
-which translates safe Rust into Lean. The model's `step` is then the
-specification of the core directly, with no second copy of the specs, and
-the security theorems carry over to the code. The Verus code would be
-retired. The pure core was written with this in mind.
+Next: prove the core against the model with Aeneas, which translates safe
+Rust into Lean (decided 2026-11-18). The model's `step` is then the
+specification of the core directly, with no second copy of the specs. The
+security theorems must carry over to the code; that is a requirement, not a
+goal. The Verus code is retired once this proof exists.
+
+What that proof will not cover: the hardware behind the core's `Hw` trait
+(it is assumed to do what its Lean description says, until the shell has
+machine-code proofs), the lock that makes calls atomic, and the compiler.
+Aeneas and its front end Charon are themselves unverified translators and
+become trusted.
+
+### Development environment
+
+The proof toolchain has parts that must match each other: Aeneas, Charon and
+the Rust nightly Charon is built against, and the Lean and Mathlib versions
+Aeneas's Lean library is built against. They are pinned in one Nix flake, so
+every machine and CI get the same versions. Lean dependencies stay pinned by
+`lean-toolchain` and `lake-manifest.json`, Rust dependencies by `Cargo.lock`.
+Not set up yet.
 
 ## Trusted assumptions
 
@@ -209,9 +224,8 @@ which is a mitigation, not a proof.
   device lies in a frame of the right owner. One network interface and one
   volume per tenant would remove the packet switch and block partitioner
   from the trusted code.
-- **Proof toolchain for the core.** Aeneas is the candidate (see "Keeping
-  model and code together"). Not tried yet: it needs its toolchain installed
-  and may not accept all of the core as written.
+- **Aeneas on the core.** Not tried yet. It may not accept all of the core
+  as written.
 - **Bare metal.** On own hardware the nucleus would run at EL2 with an
   IOMMU available. Nothing above should prevent that.
 
