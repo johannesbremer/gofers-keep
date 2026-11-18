@@ -1,0 +1,9 @@
+name = "hostabi"
+defaultTargets = ["HostAbi", "oracle"]
+
+[[lean_lib]]
+name = "HostAbi"
+
+[[lean_exe]]
+name = "oracle"
+root = "Oracle"

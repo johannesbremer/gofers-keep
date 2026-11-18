@@ -150,10 +150,38 @@ list because the shim builds them from these calls.
 
 | Part | Method |
 |---|---|
-| Model and security theorems | Lean. The model is executable, so it also serves as the reference for fuzzing |
-| Nucleus core | Source-level proofs that each call matches the model's transition, checked on every build (Verus today) |
+| Model and security theorems | Lean (`lean/HostAbi.lean`) |
+| Nucleus core against the model | Today: tested. Planned: proven (see below) |
 | Nucleus shell | Machine-code proofs in the paper's style. Needs a privileged AArch64 model (EL1, system registers, page-table walk, TLB rules), validated against Arm's ASL and Sail |
 | Shim, platform, gVisor | Not proven. Tested with gVisor's own test suites |
+
+### Keeping model and code together
+
+A mistake in the model or in the code has to show up in the ordinary
+edit-and-test loop, not in a later proof pass.
+
+- **One command.** `cargo test` in `nucleus/` builds the Lean model, which
+  rechecks its proofs if it changed, and then compares the core with it.
+- **The model is the oracle.** `lean/Oracle.lean` compiles the model's own
+  `step`, the definition the theorems are about, into a program. The test
+  runs 100k random operations through the core and through that program and
+  compares the whole state after each one. A hardware simulator in the test
+  plays the TLBs, frame contents and register files.
+- **Both directions.** A change to the model that the code does not follow
+  fails the same test as a bug in the code.
+- **The check is checked.** `tools/core_mutants.py` puts one bug at a time
+  into the core and expects the comparison to fail; `tools/lean_mutants.py`
+  removes one check at a time from the model and expects the proofs to fail.
+- **Limits.** This is testing over a small universe, not a proof. The core
+  differs from the model on purpose in three places, listed at the top of
+  `nucleus/src/lib.rs`: fixed sizes, a mapping count in place of a reverse
+  list, and hardware state behind a trait.
+
+Planned next: prove the core against the model. The candidate is Aeneas,
+which translates safe Rust into Lean. The model's `step` is then the
+specification of the core directly, with no second copy of the specs, and
+the security theorems carry over to the code. The Verus code would be
+retired. The pure core was written with this in mind.
 
 ## Trusted assumptions
 
@@ -181,10 +209,9 @@ which is a mitigation, not a proof.
   device lies in a frame of the right owner. One network interface and one
   volume per tenant would remove the packet switch and block partitioner
   from the trusted code.
-- **Proof toolchain for the core.** Verus, Flux (refinement types), or
-  Aeneas to keep everything in Lean. The pure core keeps all three possible.
-- **Linking model and code.** Today the Verus specs match the Lean model by
-  inspection only.
+- **Proof toolchain for the core.** Aeneas is the candidate (see "Keeping
+  model and code together"). Not tried yet: it needs its toolchain installed
+  and may not accept all of the core as written.
 - **Bare metal.** On own hardware the nucleus would run at EL2 with an
   IOMMU available. Nothing above should prevent that.
 
@@ -212,8 +239,9 @@ which is a mitigation, not a proof.
    state, the context switch, `alloc` and reclaim with floors, image
    frames, and the two-run confidentiality theorem. Done; what the model
    still leaves out is listed in the README.
-2. Bring the contract, the fuzzer and the Verus code level with the model,
-   with the core written as a pure state machine.
+2. Done: a pure Rust core for the model's operations, compared with the
+   model on every `cargo test`. Open: prove it against the model, and route
+   the call contract (`contract/`) into it.
 3. Trace real workloads on Linux to see which of the 37 syscalls the shim
    needs first (the static estimate is an upper bound).
 4. Run it: a minimal nucleus on QEMU's Arm `virt` board, two tenants

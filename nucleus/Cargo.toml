@@ -1,0 +1,8 @@
+[package]
+name = "nucleus"
+version = "0.1.0"
+edition = "2024"
+description = "The nucleus's pure core: state and one operation in, new state and hardware effects out"
+publish = false
+
+[dependencies]

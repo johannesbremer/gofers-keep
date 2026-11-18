@@ -7,9 +7,12 @@ machine-checked proof that tenants are isolated. The design is in
 
 The Lean model follows the design: several cores, virtual CPUs, memory
 overcommit with reclaim, shared image frames, and a noninterference theorem.
-The Rust contract, the fuzzer and the Verus code are behind it: they cover six
+The Rust core in `nucleus/` implements the same operations, and `cargo test`
+there compares it with the model after every operation.
+
+The older parts are behind: the call contract and the Verus code cover six
 calls (`map`, `unmap`, `resume`, `tx_pkt`, `rx_pkt`, `blk_read`) for one
-address space per tenant, with isolation proofs for `map` and `unmap`.
+address space per tenant, and are not connected to the core yet.
 
 | Path | What it is | Status |
 |---|---|---|
@@ -18,6 +21,10 @@ address space per tenant, with isolation proofs for `map` and `unmap`.
 | `contract/tests/isolation.rs` | Toy nucleus fuzzed with 200k random raw calls from other tenants; checks `Inv` and the victim's view after each call | Passes |
 | `lean/HostAbi.lean` | Abstract model of the nucleus: `alloc`, `release`, `map`, `unmap`; per-core TLBs that the hardware fills and evicts at any time; the context switch; reclaim requests, stopping a tenant and taking its frames back; read-only image frames | Checked by Lean 4.36, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only |
 | `tools/lean_mutants.py` | Removes one check or step from the model at a time (16 mutants) and expects the proofs to fail | All 16 fail |
+| `lean/Oracle.lean` | The model compiled to a program: reads operations, runs the model's `step`, prints the whole state after each | Built by `lake build` |
+| `nucleus/` | Rust core: state and one operation in, new state and hardware effects out. `no_std`, no allocation, no `unsafe` | `cargo test` passes |
+| `nucleus/tests/model.rs` | Runs 100k random operations through the core and through the oracle and compares the whole state after each one. Builds the oracle first, which rechecks the proofs if the model changed | Passes, about 5 s |
+| `tools/core_mutants.py` | Puts one bug at a time into the core (15 mutants) and expects the comparison to fail | All 15 fail |
 | `verus/nucleus.rs` | Nucleus state and `map`/`unmap` (one address space per tenant, no TLB or reverse map yet) with Verus specs for `Inv` and the per-call isolation lemma | Verified by Verus 0.2026.11.02; removing the ownership check in `map` makes it fail |
 
 ## Commands
@@ -25,8 +32,10 @@ address space per tenant, with isolation proofs for `map` and `unmap`.
 ```sh
 cd contract && cargo test               # contract, decoder, isolation fuzz
 cd contract && UPDATE_ABI=1 cargo test  # accept a reviewed contract change
-cd lean && lean HostAbi.lean            # check the proofs
+cd nucleus && cargo test                # core against the Lean model; rechecks the proofs
+cd lean && lake build                   # check the proofs, build the oracle
 tools/lean_mutants.py                   # mutation tests for the model, about 1 min
+tools/core_mutants.py                   # mutation tests for the core, about 1.5 min
 ~/.local/verus/verus verus/nucleus.rs   # check the Verus proofs
 ```
 
@@ -73,7 +82,9 @@ In all 16 cases a stated theorem is false for the mutant.
 
 ## Not modelled yet
 
-- Everything above in the contract, the fuzzer and the Verus code.
+- Everything above in the call contract and the Verus code.
+- A proof that the core matches the model. Today they are compared by
+  testing, over a small universe (3 tenants, 8 frames, 2 cores).
 - Counting. The model trusts the nucleus's count of a tenant's frames, and
   does not prove that a tenant below its floor can always allocate (that
   needs the sum of floors to fit in memory).
@@ -95,5 +106,3 @@ In all 16 cases a stated theorem is false for the mutant.
 - Capability tables (handle to frame lookup) as part of the state.
 - `resume`, the packet rings and `blk_read`: the shared-memory rings need the
   tenant modelled as writing concurrently while the nucleus reads.
-- Connecting the Lean model to the Verus code, or to the compiled binary.
-  Today the Verus specs match the Lean model by inspection only.
