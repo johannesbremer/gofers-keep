@@ -183,6 +183,15 @@ specification of the core directly, with no second copy of the specs. The
 security theorems must carry over to the code; that is a requirement, not a
 goal. The Verus code is retired once this proof exists.
 
+State: Aeneas translates the whole core (`refinement/Nucleus/`), after
+three small changes to the Rust: array elements are copied into a local
+before a `match`, one check was rewritten without a closure, and a loop body
+became a function, because Aeneas produced ill-typed Lean for the original.
+`refinement/Refinement/Basic.lean` defines the relation between core state
+and model state and proves the first function. The plan is one theorem per
+operation: from related states, the core's `step` does not panic and ends in
+a state related to the model's `step`.
+
 What that proof will not cover: the hardware behind the core's `Hw` trait
 (it is assumed to do what its Lean description says, until the shell has
 machine-code proofs), the lock that makes calls atomic, and the compiler.
@@ -191,12 +200,24 @@ become trusted.
 
 ### Development environment
 
-The proof toolchain has parts that must match each other: Aeneas, Charon and
-the Rust nightly Charon is built against, and the Lean and Mathlib versions
-Aeneas's Lean library is built against. They are pinned in one Nix flake, so
-every machine and CI get the same versions. Lean dependencies stay pinned by
-`lean-toolchain` and `lake-manifest.json`, Rust dependencies by `Cargo.lock`.
-Not set up yet.
+The proof toolchain has parts that must match each other, so they are pinned
+together in `flake.nix` and `flake.lock`. `nix develop` gives:
+
+| Tool | Pinned by |
+|---|---|
+| Aeneas and Charon | The Aeneas commit in `flake.nix` |
+| Rust (the nightly Charon is built against), used for all builds and tests | Charon's toolchain file, through Aeneas's lock |
+| Lean (the version Aeneas's Lean library is built against) | Version and hash of the official release binary in `flake.nix` |
+| Aeneas's Lean library and Mathlib | Commits in `refinement/lake-manifest.json`, fetched by Lake |
+| Rust crates | `Cargo.lock` |
+
+Lean's own flake only serves people who build Lean itself, so the official
+release binary is fetched and hash-checked directly. Mathlib is fetched by
+Lake with its prebuilt cache; building it inside Nix would take hours.
+
+The environment is large: about 21 GB in the Nix store, most of it Charon's
+Rust toolchain with compilers for seven platforms, plus 7 GB for Mathlib.
+Only `aarch64-darwin` is set up so far.
 
 ## Trusted assumptions
 
@@ -224,8 +245,9 @@ which is a mitigation, not a proof.
   device lies in a frame of the right owner. One network interface and one
   volume per tenant would remove the packet switch and block partitioner
   from the trusted code.
-- **Aeneas on the core.** Not tried yet. It may not accept all of the core
-  as written.
+- **How far Aeneas carries.** It translates the whole core, and the first
+  function is proven against the model. The loops in `reap` and the
+  arithmetic on counters are not proven yet, and those are the harder parts.
 - **Bare metal.** On own hardware the nucleus would run at EL2 with an
   IOMMU available. Nothing above should prevent that.
 

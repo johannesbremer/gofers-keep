@@ -318,10 +318,9 @@ impl Nucleus {
                 // are the only ones to search.
                 for a in 0..NAS {
                     for v in 0..NPAGES {
-                        let e = self.pt[t][a][v];
-                        if matches!(e, Some(e) if e.frame == f) {
-                            self.pt[t][a][v] = None;
-                            hw.tlb_invalidate(Loc { t, a, v });
+                        let l = Loc { t, a, v };
+                        if self.unmap_if_frame(l, f) {
+                            hw.tlb_invalidate(l);
                         }
                     }
                 }
@@ -338,6 +337,18 @@ impl Nucleus {
             }
         }
         Ok(())
+    }
+
+    /// Remove the mapping at `l` if it points at frame `f`.
+    fn unmap_if_frame(&mut self, l: Loc, f: usize) -> bool {
+        let e = self.pt[l.t][l.a][l.v];
+        match e {
+            Some(e) if e.frame == f => {
+                self.pt[l.t][l.a][l.v] = None;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Return a frame of tenant `t` to the free pool. It counts towards any

@@ -1,0 +1,24 @@
+name = "refinement"
+defaultTargets = ["Nucleus", "Refinement"]
+
+# Aeneas's Lean library: the meaning of the Rust the core is written in.
+# Same commit as the Aeneas in flake.nix.
+[[require]]
+name = "aeneas"
+git = "https://github.com/AeneasVerif/aeneas"
+rev = "1dc8ad31b1b062a77c50e29144a6c7bba955fa09"
+subDir = "backends/lean"
+
+# The model.
+[[require]]
+name = "hostabi"
+path = "../lean"
+
+# The Rust core, translated by Aeneas. Generated; do not edit.
+[[lean_lib]]
+name = "Nucleus"
+
+# Proofs that the translated core behaves as the model.
+[[lean_lib]]
+name = "Refinement"
+globs = ["Refinement.+"]
