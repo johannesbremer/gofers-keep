@@ -98,7 +98,7 @@ its sandbox.
 
 | Guarantee | State |
 |---|---|
-| Confinement: code the checker accepts loads and stores only inside the tenant's region; an access to the guard zone faults | Proven on a toy machine ([sfi/](../sfi)). The real instruction set is next |
+| Confinement: code the checker accepts loads and stores only inside the tenant's region; an access to the guard zone faults | Proven on a toy machine ([sfi/](../sfi)) and on the Arm64 engine's arm64 semantics ([sfi-arm64/](../sfi-arm64)), for a whitelist of 16 encodings. On arm64 the theorem covers what a step changes; reads are covered for loads only |
 | Control: accepted code runs only instructions of the code cache and leaves only through the nucleus's entry points | Same |
 | Code cache: only accepted instructions get in, at any time, in any interleaving with running tenant code | Same, for the model's `install`. That sandboxed code cannot write the cache is a host assumption |
 | Calls: the core checks every call from the sandbox, never panics, and refuses what is out of range | Proven for the current core ([refinement/](../refinement)). That its host calls touch only the tenant's own resources is not stated yet |
@@ -161,7 +161,7 @@ What that means for the existing proofs. None is deleted yet.
 
 | Part | Method |
 |---|---|
-| Checker rules | Lean. Today a toy machine in `sfi/`; next against a model of the real arm64 instruction set |
+| Checker rules | Lean: a toy machine in `sfi/`, and the Arm64 engine's model of the real instruction set in `sfi-arm64/` |
 | Checker code | Rust (`checker/`), translated by Aeneas and proven to decide as the Lean rules. Done for a whitelist of 16 encodings |
 | Trampolines | Machine-code proofs in the paper's style |
 | Nucleus core against its model | Proven with Aeneas, and tested on every `cargo test` |
@@ -298,36 +298,18 @@ machine at hand.
    translator, checker, code cache and trampolines, with `write` and `exit`
    served by the nucleus. From here on every further step can be tried on a
    running system.
-3. **The real instruction set under the proof.** Restate the sandbox proof
-   against the paper's Arm64 engine
-   (`~/.local/src/code-verification/arm64-semantics`) for the whitelist, so
-   that the machine in the theorem is arm64 and not the toy. I read the
-   engine without building it. It fits well:
-   - It decodes 32-bit words into instructions and evaluates them one at a
-     time, with one definition per instruction family.
-   - Memory has per-byte permissions, and a load or store without
-     permission ends in a fault status. That matches the guard zone.
-   - `svc` is a parameter of the semantics, so it can mean "enter the
-     nucleus".
-   - It already has about 1,600 lemmas on memory and registers.
-
-   What it lacks:
-   - Other cores. Code replacement during a run has to be added on top, as
-     memory changes between steps.
-   - `DC CVAU` and `IC IVAU`. The real checker rejects them, so that is
-     fine.
-   - A model of the instruction cache.
-
-   Estimate: the toy's dozen instruction forms need about fifteen lemmas
-   over its evaluation function, plus the invariant on its state and
-   bit-vector arithmetic in place of natural numbers. That is days of work,
-   not weeks. Covering every instruction a compiler emits (pairs, pre- and
-   post-index, literal loads, exclusives, floating point and SIMD) is weeks,
-   most of it one frame lemma per instruction family; the whitelist keeps
-   that off the critical path. The engine is pinned to Lean 4.34, and its
-   full build takes 35 to 40 minutes and 25 GiB of memory; this machine has
-   16 GB. Only its core library is needed, and how long that takes to build
-   here is unknown.
+3. **The real instruction set under the proof.** Done for the whitelist.
+   `sfi-arm64/` proves, on the trusted arm64 model of the paper's Arm64
+   engine, that the checker's decoder agrees with the engine's for all 16
+   encodings and that accepted code is confined, over single steps and over
+   runs with code replacement and the host overwriting `x18`. It builds in
+   under a minute with Lean 4.34 (`nix develop .#engine`); only the engine's
+   core library is needed. Open:
+   - A layout constructor that checks what the theorems assume (`Fits`: no
+     wrap-around, and the code cache not at address 0).
+   - Reads: a theorem that the state after a step does not depend on the
+     nucleus's memory.
+   - Entry into the nucleus, which the main theorems leave out.
 4. **Grow the whitelist and the nucleus's services** until a static C
    program runs, then threads and signals, then the shim and the Sentry.
 5. **Trampolines** at machine-code level.

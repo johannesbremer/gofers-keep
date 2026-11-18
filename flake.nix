@@ -15,27 +15,37 @@
 
   outputs = { self, nixpkgs, aeneas }:
     let
-      # The official Lean release, checked against these hashes. The version
-      # must be the one in aeneas/backends/lean/lean-toolchain and in
-      # lean/lean-toolchain. Lean's own flake only serves people who build
-      # Lean itself, so the release binaries are used as they are.
+      # The official Lean releases, checked against these hashes. Lean's own
+      # flake only serves people who build Lean itself, so the release
+      # binaries are used as they are.
+      #
+      # The default version must be the one in
+      # aeneas/backends/lean/lean-toolchain and in lean/lean-toolchain.
       leanVersion = "4.36.0-rc2";
+      # The version the Arm64 verification engine is written for
+      # (sfi-arm64/lean-toolchain). Its shell is `nix develop .#engine`.
+      engineLeanVersion = "4.34.0";
+      # Get a hash with `nix store prefetch-file <url>`.
+      # To add Linux: add the file and hash, and patch the binaries'
+      # interpreter paths (autoPatchelfHook).
       leanRelease = {
-        # To add Linux: add the file and hash, and patch the binaries'
-        # interpreter paths (autoPatchelfHook).
-        aarch64-darwin = {
-          file = "lean-${leanVersion}-darwin_aarch64.tar.zst";
+        "4.36.0-rc2".aarch64-darwin = {
+          file = "lean-4.36.0-rc2-darwin_aarch64.tar.zst";
           hash = "sha256-gAwJrbgaxmf9no5CEdVL3FzF4ZOxB1mfaucvae6bka0=";
         };
+        "4.34.0".aarch64-darwin = {
+          file = "lean-4.34.0-darwin_aarch64.tar.zst";
+          hash = "sha256-afJj+m4hu8JGa7+xr/zZJHnuJxTIg6B95UjgmaWSKTI=";
+        };
       };
-      systems = builtins.attrNames leanRelease;
+      systems = builtins.attrNames leanRelease.${leanVersion};
       forAllSystems = f: nixpkgs.lib.genAttrs systems f;
-      leanFor = pkgs: pkgs.stdenv.mkDerivation {
+      leanFor = version: pkgs: pkgs.stdenv.mkDerivation {
         pname = "lean4-bin";
-        version = leanVersion;
+        inherit version;
         src = pkgs.fetchurl {
-          url = "https://github.com/leanprover/lean4/releases/download/v${leanVersion}/${leanRelease.${pkgs.stdenv.hostPlatform.system}.file}";
-          inherit (leanRelease.${pkgs.stdenv.hostPlatform.system}) hash;
+          url = "https://github.com/leanprover/lean4/releases/download/v${version}/${leanRelease.${version}.${pkgs.stdenv.hostPlatform.system}.file}";
+          inherit (leanRelease.${version}.${pkgs.stdenv.hostPlatform.system}) hash;
         };
         nativeBuildInputs = [ pkgs.zstd ];
         # The binaries are signed and self-contained. Rewriting them breaks
@@ -58,9 +68,19 @@
         {
           default = pkgs.mkShell {
             packages = [
-              (leanFor pkgs)
+              (leanFor leanVersion pkgs)
               aeneas.packages.${system}.aeneas
               rust
+              pkgs.python3
+              pkgs.git
+            ];
+          };
+          # For sfi-arm64/, which builds against the Arm64 verification
+          # engine. Lean only: nothing here goes through Aeneas. Python is
+          # for tools/sfi_arm64_mutants.py.
+          engine = pkgs.mkShell {
+            packages = [
+              (leanFor engineLeanVersion pkgs)
               pkgs.python3
               pkgs.git
             ];

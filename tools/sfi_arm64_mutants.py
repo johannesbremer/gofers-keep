@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Mutation tests for the proof in sfi-arm64/.
+
+Each mutant drops or weakens one rule of the checker (sfi/Sfi/Rules.lean),
+one entry of the decoder's whitelist (sfi/Sfi/Word.lean), or one assumption
+about the layout (sfi-arm64/SfiArm64/Layout.lean). The proofs in sfi-arm64/
+must then fail. A mutant that still checks means the theorems do not depend
+on that rule.
+
+The work is done on a copy in a temporary directory. The engine is read
+from its clone, as sfi-arm64/lakefile.lean says, and is not rebuilt.
+
+Usage, inside `nix develop .#engine`: tools/sfi_arm64_mutants.py
+Exit status is 0 if the original checks and every mutant fails.
+"""
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+RULES = "sfi/Sfi/Rules.lean"
+WORD = "sfi/Sfi/Word.lean"
+LAYOUT = "sfi-arm64/SfiArm64/Layout.lean"
+FILES = [RULES, WORD, LAYOUT]
+
+RESERVED = "r == RT || r == RS || r == RA || r == RC || r == RB || r == LR || r == X18 || r == SP"
+ADD_RULE = """    (if d == RA || d == RS then b == RB && sh == 0
+     else if d == RT || d == LR then b == RC && sh == 2
+     else !reserved d)"""
+MOV_RULE = """    (if d == RA || d == RS then n == RA || n == RS
+     else if d == RT || d == LR then n == RT || n == LR
+     else !reserved d)"""
+
+# (name, text to replace, replacement). Each text must occur exactly once in
+# the three files together.
+MUTANTS = [
+    # The checker's rules. The same mutants as tools/sfi_mutants.py, without
+    # those for `svc` and the toy machine's `install`, which have no
+    # counterpart here.
+    ("ldr: load into a reserved register",
+     "| .ldr t m => !reserved t && modeOk L m && fall", "| .ldr _ m => modeOk L m && fall"),
+    ("ldr: any addressing mode",
+     "| .ldr t m => !reserved t && modeOk L m && fall", "| .ldr t _ => !reserved t && fall"),
+    ("str: any addressing mode", "| .str _ m => modeOk L m && fall", "| .str _ _ => fall"),
+    ("[xb, #off]: any base register",
+     "((b == RA || b == RS) && decide (off + 8 ≤ L.guard)) ||",
+     "decide (off + 8 ≤ L.guard) ||"),
+    ("[xb, #off]: offset not bounded by the guard zone",
+     "((b == RA || b == RS) && decide (off + 8 ≤ L.guard)) ||", "(b == RA || b == RS) ||"),
+    ("[xb, #off]: offset bound ignores the width of the access",
+     "decide (off + 8 ≤ L.guard)", "decide (off ≤ L.guard)"),
+    ("[x28, #off]: offset from the region base not bounded",
+     "(b == RB && decide (off + 8 ≤ dataSize))", "(b == RB)"),
+    ("[xb, wn, uxtw]: any base register", "| .uxtw b _ => b == RB", "| .uxtw _ _ => true"),
+    ("data guard: any base register",
+     "then b == RB && sh == 0", "then sh == 0"),
+    ("data guard: any shift", "then b == RB && sh == 0", "then b == RB"),
+    ("code guard: any base register", "then b == RC && sh == 2", "then sh == 2"),
+    ("code guard: any shift", "then b == RC && sh == 2", "then b == RC"),
+    ("add: may write the base registers",
+     ADD_RULE, ADD_RULE.replace("else !reserved d)", "else true)")),
+    ("mov: any source into a data-address register",
+     "then n == RA || n == RS", "then true"),
+    ("mov: any source into a code-address register",
+     "then n == RT || n == LR", "then true"),
+    ("mov: may write the base registers",
+     MOV_RULE, MOV_RULE.replace("else !reserved d)", "else true)")),
+    ("alu: may write a reserved register",
+     "| .alu _ d _ _ => !reserved d && fall", "| .alu _ _ _ _ => fall"),
+    ("b: target not checked",
+     "| .b off => decide (validPc L (target a off))", "| .b _ => true"),
+    ("b.cond: target not checked",
+     "| .bcond _ off => decide (validPc L (target a off)) && fall", "| .bcond _ _ => fall"),
+    ("bl: target not checked",
+     "| .bl off => decide (validPc L (target a off)) && fall", "| .bl _ => fall"),
+    ("bl: return address not checked",
+     "| .bl off => decide (validPc L (target a off)) && fall",
+     "| .bl off => decide (validPc L (target a off))"),
+    ("br: any register", "| .br r => r == RT || r == LR", "| .br _ => true"),
+    ("blr: any register", "| .blr r => (r == RT || r == LR) && fall", "| .blr _ => fall"),
+    ("blr: return address not checked",
+     "| .blr r => (r == RT || r == LR) && fall", "| .blr r => (r == RT || r == LR)"),
+    ("no instruction's fall-through is checked",
+     "let fall := decide (validPc L (a + 4))", "let fall := true"),
+    ("reserved: x24 (code target) is free", RESERVED, RESERVED.replace("r == RT || ", "")),
+    ("reserved: x25 (guest stack pointer) is free", RESERVED, RESERVED.replace("r == RS || ", "")),
+    ("reserved: x26 (data address) is free", RESERVED, RESERVED.replace("r == RA || ", "")),
+    ("reserved: x27 (code base) is free", RESERVED, RESERVED.replace("r == RC || ", "")),
+    ("reserved: x28 (region base) is free", RESERVED, RESERVED.replace("r == RB || ", "")),
+    ("reserved: x30 (link register) is free", RESERVED, RESERVED.replace("r == LR || ", "")),
+    ("host register: x18 may be written", RESERVED, RESERVED.replace("r == X18 || ", "")),
+    ("host register: sp may be written", RESERVED, RESERVED.replace(" || r == SP", "")),
+    ("layout: guard zone may be smaller than an access",
+     "guardMin : 8 ≤ guard", "guardMin : 1 ≤ guard"),
+    # The whitelist. Each mutant lets through words that mean something else
+    # on the real machine.
+    ("add uxtw: any extension (sxtw and others)",
+     "if w &&& 0xFFE0E000#32 = 0x8B204000#32 then", "if w &&& 0xFFE00000#32 = 0x8B200000#32 then"),
+    ("add uxtw: shift amounts above 4",
+     "if fld w 10 3 ≤ 4 then some (.addUxtw", "if fld w 10 3 ≤ 7 then some (.addUxtw"),
+    ("ldr/str [xn, #off]: SIMD registers too",
+     "else if w &&& 0x3F000000#32 = 0x39000000#32 then",
+     "else if w &&& 0x3B000000#32 = 0x39000000#32 then"),
+    ("ldr/str [xn, wm, uxtw]: any extension and a shifted index",
+     "else if w &&& 0x3F20FC00#32 = 0x38204800#32 then",
+     "else if w &&& 0x3F200C00#32 = 0x38200800#32 then"),
+    ("mov: a shifted source is read as a plain mov",
+     "else if w &&& 0xFFE0FFE0#32 = 0xAA0003E0#32 then",
+     "else if w &&& 0xFFE003E0#32 = 0xAA0003E0#32 then"),
+    ("add/sub shifted: the reserved shift is let through",
+     "if fld w 22 2 = 3 then none\n    else some (.alu",
+     "if fld w 22 2 = 4 then none\n    else some (.alu"),
+    ("movn/movz/movk: the unallocated opc is let through",
+     "if fld w 29 2 = 1 then none", "if fld w 29 2 = 4 then none"),
+    ("b.cond: bit 4 not checked",
+     "else if w &&& 0xFF000010#32 = 0x54000000#32 then",
+     "else if w &&& 0xFF000000#32 = 0x54000000#32 then"),
+    ("br: other bits of the word not checked",
+     "else if w &&& 0xFFFFFC1F#32 = 0xD61F0000#32 then",
+     "else if w &&& 0xFFFFFC00#32 = 0xD61F0000#32 then"),
+    ("regSp: sp is read as a general-purpose register",
+     "if fld w lo 5 = 31 then none else some (fld w lo 5)",
+     "if fld w lo 5 = 32 then none else some (fld w lo 5)"),
+    # What the proof assumes about the layout on the real machine.
+    ("layout: the code cache may start at address 0",
+     "codePos : 0 < L.codeBase", "codePos : 0 ≤ L.codeBase"),
+    ("layout: the guard zone may run past the end of the address space",
+     "data : L.base + dataSize + L.guard ≤ 2 ^ 64", "data : L.base + dataSize ≤ 2 ^ 64"),
+    ("layout: the code cache may run past the end of the address space",
+     "code : L.codeBase + codeSize ≤ 2 ^ 64", "code : L.codeBase ≤ 2 ^ 64"),
+    ("memory: the guard zone may be writable",
+     "(m.perm a).r = false ∧ (m.perm a).w = false ∧ (m.perm a).x = false",
+     "(m.perm a).r = false ∧ (m.perm a).r = false ∧ (m.perm a).x = false"),
+    ("memory: the code cache may be writable and not executable",
+     "inCode L a.toNat → m.perm a = some Perm.rx", "inCode L a.toNat → m.perm a = some Perm.rw"),
+]
+
+
+def build(top: pathlib.Path) -> tuple[bool, str]:
+    """Build sfi-arm64. Return (ok, where the first error is)."""
+    pkg = top / "sfi-arm64"
+    r = subprocess.run(["lake", "build"], cwd=pkg, capture_output=True, text=True)
+    if r.returncode == 0:
+        return True, ""
+    m = re.search(r"error: (\S+\.lean):(\d+):\d+", r.stdout + r.stderr)
+    if not m:
+        return False, "?"
+    path = (pkg / m.group(1)).resolve()
+    src = path.read_text()
+    head = "\n".join(src.split("\n")[:int(m.group(2))])
+    names = re.findall(r"^(?:private )?(?:theorem|def|instance|structure) (\S+)", head, re.M)
+    where = names[-1] if names else "?"
+    return False, f"{where} in {path.name}"
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory() as d:
+        top = pathlib.Path(d)
+        for pkg in ["sfi", "sfi-arm64"]:
+            shutil.copytree(ROOT / pkg, top / pkg,
+                            ignore=shutil.ignore_patterns(".lake", "lake-manifest.json"))
+        srcs = {f: (top / f).read_text() for f in FILES}
+        ok, where = build(top)
+        if not ok:
+            print(f"original does not check (first error in {where})")
+            return 1
+        bad = 0
+        for name, old, new in MUTANTS:
+            hits = [f for f in FILES if srcs[f].count(old) == 1]
+            total = sum(srcs[f].count(old) for f in FILES)
+            if total != 1:
+                print(f"STALE     {name}: text occurs {total} times")
+                bad += 1
+                continue
+            f = hits[0]
+            (top / f).write_text(srcs[f].replace(old, new))
+            ok, where = build(top)
+            (top / f).write_text(srcs[f])
+            if ok:
+                print(f"SURVIVED  {name}")
+                bad += 1
+            else:
+                print(f"killed    {name}  (first error in {where})")
+            sys.stdout.flush()
+        print(f"{len(MUTANTS) - bad} of {len(MUTANTS)} mutants killed")
+        return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
