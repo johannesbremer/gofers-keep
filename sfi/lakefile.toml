@@ -1,0 +1,5 @@
+name = "sfi"
+defaultTargets = ["Sfi"]
+
+[[lean_lib]]
+name = "Sfi"
