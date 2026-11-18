@@ -1,0 +1,8 @@
+[package]
+name = "checker"
+version = "0.1.0"
+edition = "2024"
+description = "Decides which arm64 instruction words may enter the nucleus's code cache"
+publish = false
+
+[dependencies]

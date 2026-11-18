@@ -3,3 +3,7 @@ defaultTargets = ["Sfi"]
 
 [[lean_lib]]
 name = "Sfi"
+
+[[lean_exe]]
+name = "checker_oracle"
+root = "CheckerOracle"

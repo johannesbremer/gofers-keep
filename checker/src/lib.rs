@@ -1,0 +1,390 @@
+//! The checker: decides which arm64 instruction words may enter the code
+//! cache.
+//!
+//! Sandboxed code can execute the code cache and nothing else, so what this
+//! crate accepts is all a tenant can ever run. The rules are those of
+//! `sfi/Sfi/Rules.lean` and the decoder is that of `sfi/Sfi/Word.lean`; the
+//! Lean proof that accepted code stays in its sandbox is about those
+//! definitions. `tests/model.rs` compares this crate with them on random
+//! words, and `refinement/` proves that [`accepts_word`] decides exactly as
+//! the Lean `acceptsWord`.
+//!
+//! The structure follows the Lean files on purpose: [`decode`] turns a word
+//! into an [`Instr`] or refuses it, [`accepts`] judges the instruction at its
+//! address. Each instruction is judged on its own.
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+/// Size of a tenant region: what a 32-bit offset can reach.
+pub const DATA_SIZE: u64 = 4294967296;
+/// Size of the code cache: what a 32-bit instruction index can reach.
+pub const CODE_SIZE: u64 = 17179869184;
+
+/// Code target: always the address of an instruction in the code cache.
+pub const RT: u32 = 24;
+/// The guest's stack pointer: always an address in the tenant's region.
+pub const RS: u32 = 25;
+/// Data address: always an address in the tenant's region.
+pub const RA: u32 = 26;
+/// Base of the code cache.
+pub const RC: u32 = 27;
+/// Base of the tenant's region.
+pub const RB: u32 = 28;
+/// Link register: always the address of an instruction in the code cache.
+pub const LR: u32 = 30;
+/// The platform's register on macOS and Windows.
+pub const X18: u32 = 18;
+/// The hardware stack pointer. It stays on a stack of the nucleus.
+pub const SP: u32 = 31;
+/// The zero register, for encodings where register field 31 means it.
+pub const XZR: u32 = 32;
+
+/// Where a tenant's region and the code cache lie.
+#[derive(Clone, Copy)]
+pub struct Layout {
+    /// Start of the tenant's region.
+    pub base: u64,
+    /// Size of the unmapped guard zone that follows the region.
+    pub guard: u64,
+    /// Start of the code cache.
+    pub code_base: u64,
+}
+
+/// The two addressing modes for loads and stores.
+#[derive(Clone, Copy)]
+pub enum Mode {
+    /// `[xb, #off]`
+    Imm { b: u32, off: u64 },
+    /// `[xb, wn, uxtw]`
+    Uxtw { b: u32, n: u32 },
+}
+
+/// The instructions the whitelist can stand for.
+#[derive(Clone, Copy)]
+pub enum Instr {
+    Ldr {
+        t: u32,
+        m: Mode,
+    },
+    Str {
+        t: u32,
+        m: Mode,
+    },
+    /// `add xd, xb, wn, uxtw #sh`
+    AddUxtw {
+        d: u32,
+        b: u32,
+        n: u32,
+        sh: u32,
+    },
+    Mov {
+        d: u32,
+        n: u32,
+    },
+    /// Any other arithmetic or logic instruction; `op` is the word itself.
+    Alu {
+        op: u32,
+        d: u32,
+        a: u32,
+        b: u32,
+    },
+    /// Offsets are in bytes.
+    B {
+        off: i64,
+    },
+    Bcond {
+        c: u32,
+        off: i64,
+    },
+    Bl {
+        off: i64,
+    },
+    Br {
+        r: u32,
+    },
+    Blr {
+        r: u32,
+    },
+    Ret,
+}
+
+/// Bits `lo` to `lo + len - 1` of a word. Needs `lo < 32` and `len < 32`.
+fn fld(w: u32, lo: u32, len: u32) -> u32 {
+    (w >> lo) & ((1u32 << len) - 1)
+}
+
+/// A register field in which 31 means `sp`.
+fn reg_sp(w: u32, lo: u32) -> Option<u32> {
+    let r = fld(w, lo, 5);
+    if r == 31 { None } else { Some(r) }
+}
+
+/// A register field in which 31 means the zero register.
+fn reg_zr(w: u32, lo: u32) -> u32 {
+    let r = fld(w, lo, 5);
+    if r == 31 { XZR } else { r }
+}
+
+/// A branch offset in bytes: a signed field of `len` bits counting
+/// instructions. Needs `1 <= len < 32`.
+fn br_off(w: u32, lo: u32, len: u32) -> i64 {
+    let x = fld(w, lo, len) as i64;
+    let half = 1i64 << (len - 1);
+    if x >= half { (x - 2 * half) * 4 } else { x * 4 }
+}
+
+/// A load or store: `opc` 0 stores, 1 loads zero-extending, others are
+/// refused.
+fn load_store(w: u32, m: Mode) -> Option<Instr> {
+    let opc = fld(w, 22, 2);
+    let t = reg_zr(w, 0);
+    if opc == 0 {
+        Some(Instr::Str { t, m })
+    } else if opc == 1 {
+        Some(Instr::Ldr { t, m })
+    } else {
+        None
+    }
+}
+
+/// The whitelist. The comment on each case gives the assembly it matches.
+pub fn decode(w: u32) -> Option<Instr> {
+    // add xd, xn, wm, uxtw #sh
+    if w & 0xFFE0E000 == 0x8B204000 {
+        match (reg_sp(w, 0), reg_sp(w, 5)) {
+            (Some(d), Some(b)) => {
+                let sh = fld(w, 10, 3);
+                if sh <= 4 {
+                    Some(Instr::AddUxtw {
+                        d,
+                        b,
+                        n: reg_zr(w, 16),
+                        sh,
+                    })
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    // ldr/str (any size, zero-extending) xt, [xn, #off]
+    } else if w & 0x3F000000 == 0x39000000 {
+        match reg_sp(w, 5) {
+            Some(b) => {
+                let off = (fld(w, 10, 12) as u64) * (1u64 << fld(w, 30, 2));
+                load_store(w, Mode::Imm { b, off })
+            }
+            None => None,
+        }
+    // ldr/str (any size, zero-extending) xt, [xn, wm, uxtw]
+    } else if w & 0x3F20FC00 == 0x38204800 {
+        match reg_sp(w, 5) {
+            Some(b) => load_store(
+                w,
+                Mode::Uxtw {
+                    b,
+                    n: reg_zr(w, 16),
+                },
+            ),
+            None => None,
+        }
+    // mov xd, xm
+    } else if w & 0xFFE0FFE0 == 0xAA0003E0 {
+        Some(Instr::Mov {
+            d: reg_zr(w, 0),
+            n: reg_zr(w, 16),
+        })
+    // and/bic/orr/orn/eor/eon/ands/bics xd, xn, xm, shift #amount
+    } else if w & 0x9F000000 == 0x8A000000 {
+        Some(Instr::Alu {
+            op: w,
+            d: reg_zr(w, 0),
+            a: reg_zr(w, 5),
+            b: reg_zr(w, 16),
+        })
+    // add/adds/sub/subs xd, xn, xm, shift #amount
+    } else if w & 0x9F200000 == 0x8B000000 {
+        if fld(w, 22, 2) == 3 {
+            None
+        } else {
+            Some(Instr::Alu {
+                op: w,
+                d: reg_zr(w, 0),
+                a: reg_zr(w, 5),
+                b: reg_zr(w, 16),
+            })
+        }
+    // add/sub xd, xn, #imm   and   adds/subs xd, xn, #imm
+    } else if w & 0x9F800000 == 0x91000000 {
+        match reg_sp(w, 5) {
+            Some(n) => {
+                if fld(w, 29, 1) == 1 {
+                    Some(Instr::Alu {
+                        op: w,
+                        d: reg_zr(w, 0),
+                        a: n,
+                        b: n,
+                    })
+                } else {
+                    match reg_sp(w, 0) {
+                        Some(d) => Some(Instr::Alu {
+                            op: w,
+                            d,
+                            a: n,
+                            b: n,
+                        }),
+                        None => None,
+                    }
+                }
+            }
+            None => None,
+        }
+    // movn/movz/movk xd, #imm16, lsl #shift
+    } else if w & 0x9F800000 == 0x92800000 {
+        if fld(w, 29, 2) == 1 {
+            None
+        } else {
+            let d = reg_zr(w, 0);
+            Some(Instr::Alu {
+                op: w,
+                d,
+                a: d,
+                b: d,
+            })
+        }
+    // b
+    } else if w & 0xFC000000 == 0x14000000 {
+        Some(Instr::B {
+            off: br_off(w, 0, 26),
+        })
+    // bl
+    } else if w & 0xFC000000 == 0x94000000 {
+        Some(Instr::Bl {
+            off: br_off(w, 0, 26),
+        })
+    // b.cond
+    } else if w & 0xFF000010 == 0x54000000 {
+        Some(Instr::Bcond {
+            c: fld(w, 0, 4),
+            off: br_off(w, 5, 19),
+        })
+    // cbz/cbnz xt
+    } else if w & 0xFE000000 == 0xB4000000 {
+        Some(Instr::Bcond {
+            c: w,
+            off: br_off(w, 5, 19),
+        })
+    // br xn
+    } else if w & 0xFFFFFC1F == 0xD61F0000 {
+        Some(Instr::Br { r: reg_zr(w, 5) })
+    // blr xn
+    } else if w & 0xFFFFFC1F == 0xD63F0000 {
+        Some(Instr::Blr { r: reg_zr(w, 5) })
+    // ret (through x30)
+    } else if w == 0xD65F03C0 {
+        Some(Instr::Ret)
+    } else {
+        None
+    }
+}
+
+/// The registers tenant code cannot write freely.
+fn reserved(r: u32) -> bool {
+    r == RT || r == RS || r == RA || r == RC || r == RB || r == LR || r == X18 || r == SP
+}
+
+/// `a` is the address of an instruction in the code cache.
+fn valid_pc(l: &Layout, a: u64) -> bool {
+    a >= l.code_base && a - l.code_base < CODE_SIZE && a % 4 == 0
+}
+
+/// The instruction after the one at `a` is in the code cache.
+fn fall(l: &Layout, a: u64) -> bool {
+    if a > 0xFFFF_FFFF_FFFF_FFFB {
+        false
+    } else {
+        valid_pc(l, a + 4)
+    }
+}
+
+/// The target of a branch at `a` is in the code cache.
+fn target_ok(l: &Layout, a: u64, off: i64) -> bool {
+    if off >= 0 {
+        let m = off as u64;
+        if a > 0xFFFF_FFFF_FFFF_FFFF - m {
+            false
+        } else {
+            valid_pc(l, a + m)
+        }
+    } else {
+        // -off, without overflow for the smallest i64.
+        let m = (-(off + 1)) as u64 + 1;
+        if a >= m {
+            valid_pc(l, a - m)
+        } else {
+            valid_pc(l, 0)
+        }
+    }
+}
+
+/// A load or store may only go through a data-address register with a small
+/// offset, through the region base with an offset that stays in the region,
+/// or through the region base with a 32-bit index.
+fn mode_ok(l: &Layout, m: Mode) -> bool {
+    match m {
+        Mode::Imm { b, off } => {
+            ((b == RA || b == RS) && off <= l.guard && l.guard - off >= 8)
+                || (b == RB && off <= DATA_SIZE - 8)
+        }
+        Mode::Uxtw { b, n: _ } => b == RB,
+    }
+}
+
+/// May instruction `i` be placed at address `a` of the code cache?
+pub fn accepts(l: &Layout, a: u64, i: Instr) -> bool {
+    match i {
+        Instr::Ldr { t, m } => !reserved(t) && mode_ok(l, m) && fall(l, a),
+        Instr::Str { t: _, m } => mode_ok(l, m) && fall(l, a),
+        Instr::AddUxtw { d, b, n: _, sh } => {
+            fall(l, a)
+                && (if d == RA || d == RS {
+                    b == RB && sh == 0
+                } else if d == RT || d == LR {
+                    b == RC && sh == 2
+                } else {
+                    !reserved(d)
+                })
+        }
+        Instr::Mov { d, n } => {
+            fall(l, a)
+                && (if d == RA || d == RS {
+                    n == RA || n == RS
+                } else if d == RT || d == LR {
+                    n == RT || n == LR
+                } else {
+                    !reserved(d)
+                })
+        }
+        Instr::Alu {
+            op: _,
+            d,
+            a: _,
+            b: _,
+        } => !reserved(d) && fall(l, a),
+        Instr::B { off } => target_ok(l, a, off),
+        Instr::Bcond { c: _, off } => target_ok(l, a, off) && fall(l, a),
+        Instr::Bl { off } => target_ok(l, a, off) && fall(l, a),
+        Instr::Br { r } => r == RT || r == LR,
+        Instr::Blr { r } => (r == RT || r == LR) && fall(l, a),
+        Instr::Ret => true,
+    }
+}
+
+/// May the instruction word `w` be placed at address `a` of the code cache?
+pub fn accepts_word(l: &Layout, a: u64, w: u32) -> bool {
+    match decode(w) {
+        Some(i) => accepts(l, a, i),
+        None => false,
+    }
+}
