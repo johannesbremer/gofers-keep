@@ -127,7 +127,7 @@ its sandbox.
 | Control: accepted code runs only instructions of the code cache and leaves only through the nucleus's entry points | Same |
 | Code cache: only accepted instructions get in, at any time, in any interleaving with running tenant code | Same, for the model's `install`. That sandboxed code cannot write the cache is a host assumption |
 | Calls: the core checks every call from the sandbox, never panics, and refuses what is out of range | Proven for the current core ([refinement/](../refinement)). That its host calls touch only the tenant's own resources is not stated yet |
-| Trampolines: entry sets up the reserved registers; exit restores the nucleus's state without trusting any register of the sandbox | Planned, at machine-code level |
+| Trampolines: entry sets up the reserved registers; exit restores the nucleus's state without trusting any register of the sandbox | Written in assembly (`keep/src/tramp.rs`) and tested; a proof at machine-code level is planned |
 | Tenant against tenant | Host process separation (assumed), plus the rows above |
 | Spectre and other side channels | Not covered |
 | Translator, shim, Sentry | Not covered. Their bugs hurt only their own tenant |
@@ -226,6 +226,7 @@ version of each tool for the whole repository. `nix develop` gives:
 | Aeneas's Lean library and Mathlib | Commits in `refinement/lake-manifest.json`, fetched by Lake |
 | The Arm64 verification engine | Commit in `sfi-arm64/lakefile.lean`, fetched by Lake |
 | Rust crates | `Cargo.lock` |
+| clang and lld, for building the guest programs | The nixpkgs in `flake.lock` |
 
 The environment is large: about 21 GB in the Nix store, plus 7 GB for
 Mathlib. Only `aarch64-darwin` is set up so far.
@@ -322,10 +323,23 @@ machine at hand.
    the Rust checker decides as the Lean rules. The layout comes from a
    proven constructor (`layout`), and `may_install` is the one function
    the nucleus calls before a write to the code cache.
-2. **A first run.** A static arm64 Linux "hello world" on macOS, through
-   translator, checker, code cache and trampolines, with `write` and `exit`
-   served by the nucleus. From here on every further step can be tried on a
-   running system.
+2. **A first run.** Done. `keep/` runs a static arm64 Linux "hello world"
+   on macOS, through the translator (`translator/`), the checker, the code
+   cache and entry code in assembly, with `write` and `exit` served by the
+   nucleus. From here on every further step can be tried on a running
+   system. How it enters and leaves the sandbox:
+   - Entry slots at the start of the code cache, each one `b` to entry
+     code on the page before the cache. No accepted branch leads to that
+     page, so the entry code only runs from its start.
+   - While sandboxed code runs, `sp` points at a frame on the nucleus's
+     stack. The entry code saves the sandbox's registers there, and the
+     fault handler finds the sandbox through it.
+   - The guest's registers without a host register, and the guest address
+     to continue at, are in a context block inside the region (guest
+     address `0x4000`). The sandbox can write it; the nucleus treats what
+     it reads there as untrusted.
+   Open: the theorem's invariant does not describe this process yet (see
+   3).
 3. **The real instruction set under the proof.** Done for the whitelist.
    `sfi-arm64/` proves, on the trusted arm64 model of the paper's Arm64
    engine, that the checker's decoder agrees with the engine's for all 16
@@ -337,6 +351,13 @@ machine at hand.
    for runs in which a word enters the code cache only after the Rust
    checker accepted it, under a layout from the Rust constructor
    (`rust_layout_run_safe`). Open:
+   - The invariant against the running system. It wants the whole region
+     mapped and every word of the code cache accepted. The running system
+     maps what the guest uses and leaves the rest of the code cache zero.
+     Both fault, which is safe, but the invariant has to allow it: memory
+     of the region may have no permission, and a word of the code cache
+     may be one the CPU cannot execute.
+   - The entry slots, as the theorem's entry points of the nucleus.
    - Reads: a theorem that the state after a step does not depend on the
      nucleus's memory, nor on `x18`, with a rule that refuses reads of
      `x18`.
@@ -349,6 +370,7 @@ machine at hand.
 7. **The other hosts:** Linux on arm64 next, then Windows on Arm, which
    needs a machine to test on.
 
-After step 2 the prototype runs and every instruction it executes has passed
-a proven checker; what is still trusted then is the toy machine in place of
-arm64 (until step 3), the trampolines (until step 5), and the host layer.
+Where this stands: the prototype runs, and every instruction it executes
+apart from the entry slots has passed a proven checker. What is still
+trusted is the Arm64 engine's model of the CPU, the open points of step 3,
+the entry code and the handler (until step 5), and the host layer.

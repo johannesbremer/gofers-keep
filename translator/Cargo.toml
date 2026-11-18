@@ -1,0 +1,11 @@
+[package]
+name = "translator"
+version = "0.1.0"
+edition = "2024"
+description = "Rewrites guest arm64 code into code the checker accepts. Untrusted"
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+checker = { path = "../checker" }

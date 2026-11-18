@@ -1,0 +1,88 @@
+//! Whatever the translator emits, the checker accepts. Not a security
+//! property (the nucleus asks the checker anyway), but a translator that
+//! emits refused code cannot run anything.
+
+use checker::{layout, may_install};
+use translator::{Entries, translate};
+
+struct XorShift(u64);
+
+impl XorShift {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}
+
+/// Encodings the translator handles: (bits that are fixed, their values).
+const PATTERNS: [(u32, u32); 14] = [
+    (0x9F80_0000, 0x9280_0000), // movn, movz, movk
+    (0x9F80_0000, 0x9100_0000), // add, sub #imm
+    (0x9F20_0000, 0x8B00_0000), // add, sub shifted register
+    (0x9F00_0000, 0x8A00_0000), // logical shifted register
+    (0x3F00_0000, 0x3900_0000), // ldr, str unsigned offset
+    (0x9F00_0000, 0x1000_0000), // adr
+    (0x9F00_0000, 0x9000_0000), // adrp
+    (0xFC00_0000, 0x1400_0000), // b
+    (0xFC00_0000, 0x9400_0000), // bl
+    (0xFF00_0010, 0x5400_0000), // b.cond
+    (0xFE00_0000, 0xB400_0000), // cbz, cbnz
+    (0xFF9F_FC1F, 0xD61F_0000), // br, blr, ret
+    (0xFFE0_001F, 0xD400_0001), // svc
+    (0x0000_0000, 0x0000_0000), // anything
+];
+
+/// Register numbers that matter: plain, in memory, and 31.
+const REGS: [u32; 12] = [0, 1, 16, 17, 18, 24, 25, 26, 27, 28, 30, 31];
+
+fn word(rng: &mut XorShift, pattern: usize) -> u32 {
+    let (mask, value) = PATTERNS[pattern];
+    let mut w = (rng.next() as u32 & !mask) | value;
+    // Bias the three register fields towards the interesting registers.
+    for lo in [0, 5, 16] {
+        if rng.next() % 2 == 0 && (mask >> lo) & 0x1F == 0 {
+            let r = REGS[(rng.next() % REGS.len() as u64) as usize];
+            w = (w & !(0x1F << lo)) | (r << lo);
+        }
+    }
+    w
+}
+
+#[test]
+fn every_emitted_word_is_accepted() {
+    let code = 1u64 << 40;
+    let l = layout(1 << 36, 65536, code).unwrap();
+    let entries = Entries {
+        syscall: code,
+        resolve: code + 4,
+        unsupported: code + 8,
+    };
+    let mut rng = XorShift(0x2545_f491_4f6c_dd1d);
+    let mut emitted = 0;
+    for n in 0..200_000 {
+        let pattern = n % PATTERNS.len();
+        let block: Vec<u32> = (0..1 + rng.next() % 4)
+            .map(|_| word(&mut rng, pattern))
+            .collect();
+        let pc = 0x40_0000 + (rng.next() % 0x1000) * 4;
+        let at = code + 64 + (rng.next() % 0x10_0000) * 4;
+        let words = translate(
+            &mut |g| block.get((g.wrapping_sub(pc) / 4) as usize).copied(),
+            pc,
+            at,
+            &entries,
+        );
+        assert!(!words.is_empty());
+        for (i, w) in words.iter().enumerate() {
+            let a = at + 4 * i as u64;
+            assert!(
+                may_install(&l, a, *w),
+                "guest block {block:08x?} at {pc:#x}: emitted word {i} = {w:#010x} is refused"
+            );
+        }
+        emitted += words.len();
+    }
+    assert!(emitted > 1_000_000, "only {emitted} words emitted");
+}

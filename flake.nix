@@ -68,6 +68,11 @@
               pkgs.python3
               pkgs.git
             ];
+            # For building guest programs (arm64 Linux) in guest/. Given by
+            # path and not put on PATH, where they would shadow the host's
+            # compiler.
+            GUEST_CC = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
+            GUEST_LD = "${pkgs.llvmPackages.lld}/bin/ld.lld";
           };
         });
     };

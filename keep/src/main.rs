@@ -1,0 +1,54 @@
+use keep::{Keep, Stop};
+use std::process::exit;
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() != 2 {
+        eprintln!("usage: keep PROGRAM\n\nRuns a static arm64 Linux program in the sandbox.");
+        exit(2);
+    }
+    let file = std::fs::read(&args[1]).unwrap_or_else(|e| {
+        eprintln!("keep: {}: {e}", args[1]);
+        exit(2);
+    });
+    let mut keep = Keep::load(&file, &args[1]).unwrap_or_else(|e| {
+        eprintln!("keep: {}: {e}", args[1]);
+        exit(2);
+    });
+    // Exit statuses for a program that did not exit by itself follow what a
+    // shell reports for a signal: 128 + the signal's number on Linux.
+    match keep.run() {
+        Stop::Exit(code) => exit(code),
+        Stop::Fault {
+            signal,
+            addr,
+            in_region,
+        } => {
+            let what = match signal {
+                libc::SIGILL => "ran an undefined instruction in the code cache",
+                _ if in_region => "touched memory it does not have",
+                _ => "faulted outside its region",
+            };
+            eprintln!("keep: the program {what} (address {addr:#x}); stopped");
+            exit(128 + 11);
+        }
+        Stop::Unsupported { pc, word: Some(w) } => {
+            eprintln!("keep: instruction {w:#010x} at {pc:#x} is not translated yet; stopped");
+            exit(128 + 4);
+        }
+        Stop::Unsupported { pc, word: None } => {
+            eprintln!("keep: the program jumped to {pc:#x}, where it has no memory; stopped");
+            exit(128 + 11);
+        }
+        Stop::BadJump { pc } => {
+            eprintln!("keep: the program jumped to {pc:#x}, which is not a code address; stopped");
+            exit(128 + 11);
+        }
+        Stop::Refused { pc, word } => {
+            eprintln!(
+                "keep: translator bug: the checker refused {word:#010x}, emitted for the block at {pc:#x}; stopped"
+            );
+            exit(70);
+        }
+    }
+}

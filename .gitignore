@@ -30,3 +30,6 @@ rustc-ice-*.txt
 .nix
 
 __pycache__
+
+# Guest programs built by guest/build.sh
+guest/out
