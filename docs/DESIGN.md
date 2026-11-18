@@ -98,7 +98,7 @@ its sandbox.
 
 | Guarantee | State |
 |---|---|
-| Confinement: code the checker accepts loads and stores only inside the tenant's region; an access to the guard zone faults | Proven on a toy machine ([sfi/Sfi.lean](../sfi/Sfi.lean)). The real instruction set is next |
+| Confinement: code the checker accepts loads and stores only inside the tenant's region; an access to the guard zone faults | Proven on a toy machine ([sfi/](../sfi)). The real instruction set is next |
 | Control: accepted code runs only instructions of the code cache and leaves only through the nucleus's entry points | Same |
 | Code cache: only accepted instructions get in, at any time, in any interleaving with running tenant code | Same, for the model's `install`. That sandboxed code cannot write the cache is a host assumption |
 | Calls: the core checks every call from the sandbox, never panics, and refuses what is out of range | Proven for the current core ([refinement/](../refinement)). That its host calls touch only the tenant's own resources is not stated yet |

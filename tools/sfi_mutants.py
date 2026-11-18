@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""Mutation tests for the SFI checker in sfi/Sfi.lean.
+"""Mutation tests for the SFI checker in sfi/.
 
 Each mutant drops or weakens one rule of the checker, or one part of the
 definitions it relies on. The proofs must then fail. A mutant that still
 checks means the theorems do not depend on that rule.
 
-Usage, inside `nix develop`: tools/sfi_mutants.py [path/to/Sfi.lean]
+Usage, inside `nix develop`: tools/sfi_mutants.py
 Exit status is 0 if the original checks and every mutant fails.
 """
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+FILES = ["Sfi/Rules.lean", "Sfi/Machine.lean"]
 
 RESERVED = "r == RT || r == RS || r == RA || r == RC || r == RB || r == LR || r == X18 || r == SP"
 ADD_RULE = """    (if d == RA || d == RS then b == RB && sh == 0
@@ -85,49 +89,52 @@ MUTANTS = [
 ]
 
 
-def check(src: str) -> tuple[bool, str]:
-    """Run lean on `src`. Return (ok, where the first error is)."""
-    with tempfile.TemporaryDirectory() as d:
-        f = pathlib.Path(d) / "Sfi.lean"
-        f.write_text(src)
-        r = subprocess.run(["lean", str(f)], capture_output=True, text=True)
+def build(pkg: pathlib.Path) -> tuple[bool, str]:
+    """Build the package. Return (ok, where the first error is)."""
+    r = subprocess.run(["lake", "build"], cwd=pkg, capture_output=True, text=True)
     if r.returncode == 0:
         return True, ""
-    m = re.search(r":(\d+):\d+: error", r.stdout + r.stderr)
+    m = re.search(r"error: (Sfi/\w+\.lean):(\d+):\d+", r.stdout + r.stderr)
     if not m:
         return False, "?"
-    line = int(m.group(1))
-    head = "\n".join(src.split("\n")[:line])
+    src = (pkg / m.group(1)).read_text()
+    head = "\n".join(src.split("\n")[:int(m.group(2))])
     names = re.findall(r"^(?:private )?(?:theorem|def|instance) (\S+)", head, re.M)
-    examples = head.count("\nexample ")
     where = names[-1] if names else "?"
-    if examples and head.rfind("\nexample ") > head.rfind(where):
+    if "\nexample " in head and head.rfind("\nexample ") > head.rfind(where):
         where = "an example"
-    return False, where
+    return False, f"{where} in {m.group(1)}"
 
 
 def main() -> int:
-    default = pathlib.Path(__file__).resolve().parent.parent / "sfi" / "Sfi.lean"
-    path = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else default
-    src = path.read_text()
-    ok, where = check(src)
-    if not ok:
-        print(f"original does not check (first error in {where})")
-        return 1
-    bad = 0
-    for name, old, new in MUTANTS:
-        if src.count(old) != 1:
-            print(f"STALE     {name}: text occurs {src.count(old)} times")
-            bad += 1
-            continue
-        ok, where = check(src.replace(old, new))
-        if ok:
-            print(f"SURVIVED  {name}")
-            bad += 1
-        else:
-            print(f"killed    {name}  (first error in {where})")
-    print(f"{len(MUTANTS) - bad} of {len(MUTANTS)} mutants killed")
-    return 1 if bad else 0
+    with tempfile.TemporaryDirectory() as d:
+        pkg = pathlib.Path(d) / "sfi"
+        shutil.copytree(ROOT / "sfi", pkg, ignore=shutil.ignore_patterns(".lake"))
+        srcs = {f: (pkg / f).read_text() for f in FILES}
+        ok, where = build(pkg)
+        if not ok:
+            print(f"original does not check (first error in {where})")
+            return 1
+        bad = 0
+        for name, old, new in MUTANTS:
+            hits = [f for f in FILES if srcs[f].count(old) == 1]
+            total = sum(srcs[f].count(old) for f in FILES)
+            if total != 1:
+                print(f"STALE     {name}: text occurs {total} times")
+                bad += 1
+                continue
+            f = hits[0]
+            (pkg / f).write_text(srcs[f].replace(old, new))
+            ok, where = build(pkg)
+            (pkg / f).write_text(srcs[f])
+            if ok:
+                print(f"SURVIVED  {name}")
+                bad += 1
+            else:
+                print(f"killed    {name}  (first error in {where})")
+            sys.stdout.flush()
+        print(f"{len(MUTANTS) - bad} of {len(MUTANTS)} mutants killed")
+        return 1 if bad else 0
 
 
 if __name__ == "__main__":

@@ -23,7 +23,8 @@ is older still and not connected to the core.
 
 | Path | What it is | Status |
 |---|---|---|
-| `sfi/Sfi.lean` | Toy arm64 machine (15 instruction forms), a checker that judges each instruction on its own, and the proof that checked code stays in its sandbox over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only |
+| `sfi/Sfi/Rules.lean`, `Machine.lean` | Toy arm64 machine (15 instruction forms), a checker that judges each instruction on its own, and the proof that checked code stays in its sandbox over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only |
+| `sfi/Sfi/Word.lean`, `WordTest.lean` | The checker on real 32-bit instruction words, for a whitelist of 16 encodings; tested against 34 words from a real assembler | Checked by Lean |
 | `tools/sfi_mutants.py` | Drops or weakens one checker rule at a time (36 mutants) and expects the proof to fail | All 36 fail |
 | `abi/abi.json` | Machine-readable contract, generated from `CALLS` and checked in | Drift-checked by a test |
 | `contract/` | Rust crate: `CALLS`, table-driven `decode`, `Call`, the `HostAbi` trait, `dispatch` | `cargo test` passes |
@@ -47,8 +48,8 @@ with flakes enabled, then:
 ```sh
 nix develop                             # Lean, Rust, Charon, Aeneas at pinned versions
 
-cd sfi && lean Sfi.lean                 # check the sandbox proof
-tools/sfi_mutants.py                    # mutation tests for the checker rules, about 15 s
+cd sfi && lake build                    # check the sandbox proof
+tools/sfi_mutants.py                    # mutation tests for the checker rules, about 1 min
 
 cd nucleus && cargo test                # core against the Lean model; rechecks the proofs
 cd lean && lake build                   # check the model's proofs, build the oracle
