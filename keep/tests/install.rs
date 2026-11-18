@@ -1,19 +1,23 @@
-//! The code cache takes only what the checker accepts, whatever asks.
-//! This is the line a wrong or hostile translator cannot cross.
+//! The gate writes to the code cache only what the checker accepts,
+//! whatever asks. This is the line a wrong or hostile translator cannot
+//! cross.
 
+use checker::gate::Gate;
 use checker::layout;
-use keep::host::{Cache, GUARD, Region};
+use keep::host::{GUARD, HostLayer};
+use keep::tramp;
 
 #[test]
-fn the_cache_refuses_what_the_checker_refuses() {
-    let region = Region::reserve().unwrap();
-    let cache = Cache::reserve().unwrap();
-    let l = layout(region.base, GUARD, cache.code_base).unwrap();
-    let a = cache.code_base + 4096;
+fn the_gate_refuses_what_the_checker_refuses() {
+    let host = HostLayer::reserve(tramp::blob()).unwrap();
+    let (base, code_base) = (host.region.base, host.cache.code_base);
+    let l = layout(base, GUARD, code_base).unwrap();
+    let mut gate = Gate::new(l, host);
+    let a = code_base + 4096;
     let read = |addr: u64| unsafe { core::ptr::read(addr as *const u32) };
 
     // mov x0, x1
-    assert!(cache.install(&l, a, 0xAA0103E0).is_ok());
+    assert!(gate.install(a, 0xAA0103E0));
     assert_eq!(read(a), 0xAA0103E0);
 
     let refused = [
@@ -36,12 +40,12 @@ fn the_cache_refuses_what_the_checker_refuses() {
     ];
     for (i, (w, what)) in refused.iter().enumerate() {
         let addr = a + 4 + 4 * i as u64;
-        assert!(cache.install(&l, addr, *w).is_err(), "accepted {what}");
+        assert!(!gate.install(addr, *w), "accepted {what}");
         assert_eq!(read(addr), 0, "wrote {what}");
     }
 
     // An accepted word, but not at an address of the code cache.
-    assert!(cache.install(&l, cache.code_base - 4, 0xAA0103E0).is_err());
-    assert!(cache.install(&l, a + 2, 0xAA0103E0).is_err());
-    assert!(cache.install(&l, region.base, 0xAA0103E0).is_err());
+    assert!(!gate.install(code_base - 4, 0xAA0103E0));
+    assert!(!gate.install(a + 2, 0xAA0103E0));
+    assert!(!gate.install(base, 0xAA0103E0));
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Mutation tests for the Rust checker (checker/src/lib.rs).
+"""Mutation tests for the Rust checker and the gate (checker/src/).
 
-Each mutant puts one bug into the checker. Two things must then fail:
+Each mutant puts one bug into the checker, the layout constructor or the
+gate. Two things must then fail:
   * the tests: the differential test against the Lean rules
     (checker/tests/model.rs) and the tests of the layout constructor;
   * the proof that the checker decides as the Lean rules
@@ -21,6 +22,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LIB = ROOT / "checker" / "src" / "lib.rs"
+GATE = ROOT / "checker" / "src" / "gate.rs"
 GENERATED = [ROOT / "refinement" / "Checker" / f for f in ("Funs.lean", "Types.lean")]
 
 # (name, text to replace, replacement). Each text must occur exactly once.
@@ -69,6 +71,32 @@ MUTANTS = [
      "} else if false {"),
     ("may_install: address not checked",
      "    valid_pc(l, a) && accepts_word(l, a, w)\n", "    accepts_word(l, a, w)\n"),
+    # The gate (checker/src/gate.rs).
+    ("gate install: without asking the checker",
+     "if may_install(&self.layout, addr, word) {", "if true {"),
+    ("gate read: any guest address",
+     "        if g <= DATA_SIZE - 8 {\n            self.host.read(",
+     "        if g <= DATA_SIZE {\n            self.host.read("),
+    ("gate output: any stream", "(fd == 1 || fd == 2) && g <= DATA_SIZE", "g <= DATA_SIZE"),
+    ("gate output: range may end past the region",
+     "&& len <= DATA_SIZE - g {", "&& len <= DATA_SIZE {"),
+    ("gate start: stack pointer not bounded",
+     "if sp < DATA_SIZE && valid_pc(&self.layout, target) {",
+     "if sp <= DATA_SIZE && valid_pc(&self.layout, target) {"),
+    ("gate start: target not checked",
+     "if sp < DATA_SIZE && valid_pc(&self.layout, target) {", "if sp < DATA_SIZE {"),
+    ("gate start: region base is the code base",
+     "                rb: self.layout.base,", "                rb: self.layout.code_base,"),
+    ("gate start: code base is the region base",
+     "                rc: self.layout.code_base,", "                rc: self.layout.base,"),
+    ("gate start: data address outside the region",
+     "                ra: self.layout.base,", "                ra: self.layout.code_base,"),
+    ("gate resume: target not checked",
+     "        if valid_pc(&self.layout, target) {\n            Some(target)",
+     "        if true {\n            Some(target)"),
+    ("gate write: any guest address",
+     "        if g <= DATA_SIZE - 8 {\n            self.host.write(",
+     "        if g <= DATA_SIZE {\n            self.host.write("),
 ]
 
 
@@ -100,8 +128,7 @@ def proof() -> tuple[bool, str]:
 
 
 def main() -> int:
-    saved = {p: p.read_text() for p in [LIB, *GENERATED]}
-    src = saved[LIB]
+    saved = {p: p.read_text() for p in [LIB, GATE, *GENERATED]}
     bad = 0
     only: list[str] = []
     try:
@@ -113,11 +140,13 @@ def main() -> int:
         for name, old, new in MUTANTS:
             if only and not any(o in name for o in only):
                 continue
+            file = GATE if name.startswith("gate ") else LIB
+            src = saved[file]
             if src.count(old) != 1:
                 print(f"STALE     {name}: text occurs {src.count(old)} times")
                 bad += 1
                 continue
-            LIB.write_text(src.replace(old, new))
+            file.write_text(src.replace(old, new))
             t_ok, t_where = test()
             p_ok, p_where = proof()
             if t_ok or p_ok:
@@ -126,6 +155,7 @@ def main() -> int:
             print(f"            test:  {'PASSED' if t_ok else t_where}")
             print(f"            proof: {'BUILT' if p_ok else p_where}")
             sys.stdout.flush()
+            file.write_text(src)
     finally:
         for p, text in saved.items():
             p.write_text(text)

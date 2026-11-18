@@ -1,0 +1,325 @@
+/-
+  The gate (`checker/src/gate.rs`): what the nucleus does for sandboxed
+  code, proven against the invariant of the sandbox proof on arm64.
+
+  Untrusted code (the translator, the emulation of system calls) holds a
+  gate and can only call its methods. The theorems here say that whatever
+  it calls, with whatever arguments:
+  * the code cache still holds only what may be there (`calls_keep`), since
+    `install` is the only method that writes to it and asks the checker;
+  * no permission changes, and no byte outside the code cache and the
+    tenant's region changes (`calls_keep`);
+  * the registers `start` gives are those the sandbox relies on, and the
+    address `resume` gives is an address of the code cache (`start_spec`,
+    `resume_spec`).
+  `start_inv` and `resume_inv` put this together: a machine state with the
+  gate's memory, and with registers from the gate where the sandbox relies
+  on them, satisfies the invariant.
+
+  Assumed: the host layer (`HostOk`), and that the entry code puts the
+  gate's values into the machine and keeps the other registers the sandbox
+  relies on (`Started`, `Resumed`).
+-/
+import CheckerProof.Layout
+import SfiArm64.Install
+
+open Aeneas Aeneas.Std Result
+
+set_option maxRecDepth 2048
+
+namespace CheckerProof
+
+open Arm64 (State Memory Program)
+open SfiArm64 (Fits Inv MemOk CodeOk greg inCode)
+open checker.gate (Gate Host Start)
+
+/-! ## The host layer -/
+
+/-- What the proofs assume of the host layer. `mem` says which memory a
+state of the host layer stands for. Writing code writes that word and
+nothing else; writing data changes bytes of the region only; reading and
+output change no memory; no permission changes; none of them fails.
+
+Each is assumed only for the arguments the gate is meant to pass: an
+address of the code cache, eight bytes of the region, a range of the region
+and one of the two output streams. If the gate passed anything else, the
+proofs below would fail. -/
+structure HostOk {H : Type} (inst : Host H) (mem : H → Memory) (L : Sfi.Layout) : Prop where
+  write_code : ∀ h (a : U64) (w : U32), Sfi.validPc L a.val →
+    ∃ h', inst.write_code h a w = ok h' ∧ mem h' = (mem h).write32 a.bv w.bv
+  read : ∀ h (a : U64), L.base ≤ a.val → a.val + 8 ≤ L.base + Sfi.dataSize →
+    ∃ r, inst.read h a = ok r
+  write : ∀ h (a v : U64), L.base ≤ a.val → a.val + 8 ≤ L.base + Sfi.dataSize →
+    ∃ b h', inst.write h a v = ok (b, h') ∧ (∀ x, (mem h').perm x = (mem h).perm x) ∧
+      (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)
+  output : ∀ h (fd : U32) (a len : U64), fd.val = 1 ∨ fd.val = 2 → L.base ≤ a.val →
+    a.val + len.val ≤ L.base + Sfi.dataSize →
+    ∃ r h', inst.output h fd a len = ok (r, h') ∧ mem h' = mem h
+
+/-! ## Registers -/
+
+/-- The registers for the first entry hold what the invariant asks. -/
+structure StartOk (L : Sfi.Layout) (r : Start) : Prop where
+  rt : Sfi.validPc L r.rt.val
+  rs : Sfi.validAddr L r.rs.val
+  ra : Sfi.validAddr L r.ra.val
+  rc : r.rc.val = L.codeBase
+  rb : r.rb.val = L.base
+
+/-- `start` does not panic, and the registers it gives are right. -/
+theorem start_spec {H : Type} (inst : Host H) {g : Gate H} {L : Sfi.Layout}
+    (hl : LayoutRel g.layout L) (hp : Placed L) (sp target : U64) :
+    Gate.start inst g sp target ⦃ o => ∀ r, o = some r → StartOk L r ⦄ := by
+  unfold Gate.start
+  have hds : checker.DATA_SIZE.val = 4294967296 := by simp [checker.DATA_SIZE]
+  have hlim := hp.dataLimit
+  simp only [Sfi.dataSize, hl.base, hl.guard] at hlim
+  step*
+  all_goals intro r hr
+  all_goals simp at hr
+  subst hr
+  have hv : Sfi.validPc L target.val := by simp_all
+  refine ⟨hv, ?_, ?_, hl.codeBase.symm, hl.base.symm⟩
+  · simp only [Sfi.validAddr, hl.base, Sfi.dataSize]; scalar_tac
+  · simp only [Sfi.validAddr, hl.base, Sfi.dataSize]; omega
+
+/-- `resume` does not panic. What it gives is the address it was asked for,
+and an address of the code cache. -/
+theorem resume_spec {H : Type} (inst : Host H) {g : Gate H} {L : Sfi.Layout}
+    (hl : LayoutRel g.layout L) (target : U64) :
+    Gate.resume inst g target ⦃ o => ∀ a, o = some a → a = target ∧ Sfi.validPc L a.val ⦄ := by
+  unfold Gate.resume
+  step*
+
+/-! ## Memory -/
+
+/-- `install` does not panic. Either the checker accepted the word at an
+address of the code cache and exactly that word was written, or nothing
+happened. -/
+theorem install_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) {g : Gate H} (hl : LayoutRel g.layout L) (a : U64) (w : U32) :
+    Gate.install inst g a w ⦃ b g' => g'.layout = g.layout ∧
+      ((b = true ∧ Sfi.validPc L a.val ∧ Sfi.acceptsWord L a.val w.bv = true ∧
+          mem g'.host = (mem g.host).write32 a.bv w.bv) ∨
+        (b = false ∧ g' = g)) ⦄ := by
+  unfold Gate.install
+  step with may_install_spec hl a w as ⟨b, hb⟩
+  split
+  · have hv : Sfi.validPc L a.val := by simp_all
+    obtain ⟨h', he, hm⟩ := hok.write_code g.host a w hv
+    simp only [he]
+    simp_all
+  · simp_all
+
+/-- `read` does not panic. It has no effect. -/
+theorem read_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) {g : Gate H} (hl : LayoutRel g.layout L) (hp : Placed L) (x : U64) :
+    Gate.read inst g x ⦃ _ => True ⦄ := by
+  unfold Gate.read
+  have hds : checker.DATA_SIZE.val = 4294967296 := by simp [checker.DATA_SIZE]
+  have hlim := hp.dataLimit
+  simp only [Sfi.dataSize, hl.base, hl.guard] at hlim
+  step*
+  obtain ⟨r, hr⟩ := hok.read g.host i1 (by rw [hl.base]; scalar_tac)
+    (by rw [hl.base]; simp only [Sfi.dataSize]; scalar_tac)
+  rw [hr]
+  simp
+
+/-- `write` does not panic. It changes no permission and no byte outside
+the tenant's region. -/
+theorem write_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) {g : Gate H} (hl : LayoutRel g.layout L) (hp : Placed L)
+    (x v : U64) :
+    Gate.write inst g x v ⦃ _ g' => g'.layout = g.layout ∧
+      (∀ a, (mem g'.host).perm a = (mem g.host).perm a) ∧
+      (∀ a : BitVec 64, ¬ Sfi.validAddr L a.toNat →
+        (mem g'.host).cells a = (mem g.host).cells a) ⦄ := by
+  unfold Gate.write
+  have hds : checker.DATA_SIZE.val = 4294967296 := by simp [checker.DATA_SIZE]
+  have hlim := hp.dataLimit
+  simp only [Sfi.dataSize, hl.base, hl.guard] at hlim
+  step*
+  obtain ⟨b, h', he, hperm, hcells⟩ := hok.write g.host i1 v (by rw [hl.base]; scalar_tac)
+    (by rw [hl.base]; simp only [Sfi.dataSize]; scalar_tac)
+  simp only [he]
+  simp
+  exact ⟨hperm, hcells⟩
+
+/-- `output` does not panic and changes no memory. -/
+theorem output_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) {g : Gate H} (hl : LayoutRel g.layout L) (hp : Placed L)
+    (fd : U32) (x len : U64) :
+    Gate.output inst g fd x len ⦃ _ g' => g'.layout = g.layout ∧ mem g'.host = mem g.host ⦄ := by
+  unfold Gate.output
+  have hds : checker.DATA_SIZE.val = 4294967296 := by simp [checker.DATA_SIZE]
+  have hlim := hp.dataLimit
+  simp only [Sfi.dataSize, hl.base, hl.guard] at hlim
+  split
+  · step*
+    obtain ⟨r, h', he, hm⟩ := hok.output g.host fd i1 len (by simp_all)
+      (by rw [hl.base]; scalar_tac) (by rw [hl.base]; simp only [Sfi.dataSize]; scalar_tac)
+    simp [he, hm]
+  · split
+    · step*
+      obtain ⟨r, h', he, hm⟩ := hok.output g.host fd i1 len (by simp_all)
+        (by rw [hl.base]; scalar_tac) (by rw [hl.base]; simp only [Sfi.dataSize]; scalar_tac)
+      simp [he, hm]
+    · simp
+
+/-! ## Any use of the gate -/
+
+/-- Any number of calls of the gate's methods that can change it, with any
+arguments. This is all that code without `unsafe` and outside the gate's
+module can do to a gate. -/
+inductive Calls {H : Type} (inst : Host H) : Gate H → Gate H → Prop where
+  | refl (g : Gate H) : Calls inst g g
+  | install {g g' g'' : Gate H} (a : U64) (w : U32) (b : Bool)
+      (h : Gate.install inst g a w = ok (b, g')) (hr : Calls inst g' g'') : Calls inst g g''
+  | write {g g' g'' : Gate H} (x v : U64) (b : Bool)
+      (h : Gate.write inst g x v = ok (b, g')) (hr : Calls inst g' g'') : Calls inst g g''
+  | output {g g' g'' : Gate H} (fd : U32) (x len : U64) (r : Option U64)
+      (h : Gate.output inst g fd x len = ok (r, g')) (hr : Calls inst g' g'') : Calls inst g g''
+
+/-- The code cache does not overlap the tenant's region. -/
+theorem code_not_region {L : Sfi.Layout} (hp : Placed L) {a : Nat} (ha : inCode L a) :
+    ¬ Sfi.validAddr L a := by
+  have h := hp.apart
+  simp only [inCode, Sfi.validAddr, Sfi.dataSize, Sfi.codeSize] at *
+  omega
+
+/-- A change of memory that leaves permissions and everything outside the
+tenant's region alone leaves the code cache as it was. -/
+theorem codeOk_of_region_write {L : Sfi.Layout} (hp : Placed L) {prog : Program} {m m' : Memory}
+    (hc : CodeOk prog L m)
+    (hcells : ∀ a : BitVec 64, ¬ Sfi.validAddr L a.toNat → m'.cells a = m.cells a) :
+    CodeOk prog L m' := by
+  intro a ha hx
+  have : m'.read32 a = m.read32 a :=
+    SfiArm64.read32_congr fun i hi =>
+      hcells _ (code_not_region hp (SfiArm64.inCode_add hp.fits ha hi))
+  rw [this]
+  exact hc a ha hx
+
+/-- Whatever is called on the gate: the layout stays, the code cache still
+holds only what may be there, no permission has changed, and no byte
+outside the code cache and the tenant's region has changed. -/
+theorem calls_keep {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) (hp : Placed L) {prog : Program} {g g' : Gate H}
+    (hl : LayoutRel g.layout L) (hc : CodeOk prog L (mem g.host)) (h : Calls inst g g') :
+    g'.layout = g.layout ∧ CodeOk prog L (mem g'.host) ∧
+      (∀ b, (mem g'.host).perm b = (mem g.host).perm b) ∧
+      (∀ b : BitVec 64, ¬ inCode L b.toNat → ¬ Sfi.validAddr L b.toNat →
+        (mem g'.host).cells b = (mem g.host).cells b) := by
+  induction h with
+  | refl g => exact ⟨rfl, hc, fun _ => rfl, fun _ _ _ => rfl⟩
+  | install a w b h _ ih =>
+    have hs := install_spec hok hl a w
+    rw [h] at hs
+    simp only [WP.spec_ok, WP.uncurry'_pair] at hs
+    obtain ⟨hlay, hcase⟩ := hs
+    rcases hcase with ⟨-, hv, hw, hm⟩ | ⟨-, heq⟩
+    · have hv' : Sfi.validPc L a.bv.toNat := by simpa using hv
+      have hw' : Sfi.acceptsWord L a.bv.toNat w.bv = true := by simpa using hw
+      obtain ⟨hc1, hp1, hcell1⟩ := SfiArm64.write32_code hp.fits hc hv' hw'
+      obtain ⟨i1, i2, i3, i4⟩ := ih (hlay ▸ hl) (hm ▸ hc1)
+      refine ⟨i1.trans hlay, i2, fun b => ?_, fun b hb hr => ?_⟩
+      · rw [i3 b, hm, hp1 b]
+      · rw [i4 b hb hr, hm, hcell1 b hb]
+    · subst heq
+      exact ih hl hc
+  | write x v b h _ ih =>
+    have hs := write_spec hok hl hp x v
+    rw [h] at hs
+    simp only [WP.spec_ok, WP.uncurry'_pair] at hs
+    obtain ⟨hlay, hperm, hcells⟩ := hs
+    obtain ⟨i1, i2, i3, i4⟩ := ih (hlay ▸ hl) (codeOk_of_region_write hp hc hcells)
+    exact ⟨i1.trans hlay, i2, fun b => by rw [i3 b, hperm b],
+      fun b hb hr => by rw [i4 b hb hr, hcells b hr]⟩
+  | output fd x len r h _ ih =>
+    have hs := output_spec hok hl hp fd x len
+    rw [h] at hs
+    simp only [WP.spec_ok, WP.uncurry'_pair] at hs
+    obtain ⟨hlay, hm⟩ := hs
+    obtain ⟨i1, i2, i3, i4⟩ := ih (hlay ▸ hl) (hm ▸ hc)
+    exact ⟨i1.trans hlay, i2, fun b => by rw [i3 b, hm], fun b hb hr => by rw [i4 b hb hr, hm]⟩
+
+/-! ## The invariant after the gate -/
+
+/-- The machine starts with the registers the gate gave, in the registers
+the sandbox relies on, and at the address in the code-target register. -/
+structure Started (s : State) (r : Start) : Prop where
+  rt : greg s Sfi.RT = r.rt.bv
+  rs : greg s Sfi.RS = r.rs.bv
+  ra : greg s Sfi.RA = r.ra.bv
+  rc : greg s Sfi.RC = r.rc.bv
+  rb : greg s Sfi.RB = r.rb.bv
+  lr : greg s Sfi.LR = r.rt.bv
+  pc : s.pc = r.rt.bv
+
+/-- The first entry into the sandbox. If the memory is laid out as the
+invariant asks, and the machine starts with the registers `start` gave, the
+invariant holds. -/
+theorem start_inv {H : Type} {inst : Host H} {mem : H → Memory} {g : Gate H} {L : Sfi.Layout}
+    (hl : LayoutRel g.layout L) (hp : Placed L) {prog : Program}
+    (hm : MemOk L (mem g.host)) (hc : CodeOk prog L (mem g.host))
+    {sp target : U64} {r : Start} (hstart : Gate.start inst g sp target = ok (some r))
+    {s : State} (hmem : s.mem = mem g.host) (hs : Started s r) : Inv prog L s := by
+  have h := start_spec inst hl hp sp target
+  rw [hstart] at h
+  simp only [WP.spec_ok] at h
+  have hr := h r rfl
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, hmem ▸ hm, hmem ▸ hc⟩
+  · rw [hs.rb]; simpa using hr.rb
+  · rw [hs.rc]; simpa using hr.rc
+  · rw [hs.ra]; simpa using hr.ra
+  · rw [hs.rs]; simpa using hr.rs
+  · rw [hs.rt]; simpa using hr.rt
+  · rw [hs.lr]; simpa using hr.rt
+  · rw [hs.pc]; simpa using hr.rt
+
+/-- The machine goes on after an entry into the nucleus: the four registers
+that the nucleus keeps are as they were in `s`, and the two code addresses
+and the pc are the address `a` the gate gave. -/
+structure Resumed (s s' : State) (a : U64) : Prop where
+  rs : greg s' Sfi.RS = greg s Sfi.RS
+  ra : greg s' Sfi.RA = greg s Sfi.RA
+  rc : greg s' Sfi.RC = greg s Sfi.RC
+  rb : greg s' Sfi.RB = greg s Sfi.RB
+  rt : greg s' Sfi.RT = a.bv
+  lr : greg s' Sfi.LR = a.bv
+  pc : s'.pc = a.bv
+
+/-- An entry into the nucleus and back. Sandboxed code enters the nucleus
+in a state `s` that satisfies the invariant. Untrusted code then calls the
+gate as it likes, and asks to go back into the sandbox with `resume`. If
+`resume` agrees, and the machine goes on with the gate's memory at the
+address `resume` gave, with the registers the nucleus keeps as they were,
+the invariant holds again.
+
+With `Resumed` proven of the entry code, this is `HooksKeep`, the
+assumption of `rust_run_inv`. -/
+theorem resume_inv {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) {g g' : Gate H} (hl : LayoutRel g.layout L) (hp : Placed L)
+    {prog : Program} {s : State} (hi : Inv prog L s) (hmem : s.mem = mem g.host)
+    (hcalls : Calls inst g g') {target a : U64}
+    (hres : Gate.resume inst g' target = ok (some a))
+    {s' : State} (hmem' : s'.mem = mem g'.host) (hs : Resumed s s' a) : Inv prog L s' := by
+  obtain ⟨hlay, hc, hperm, -⟩ := calls_keep hok hp hl (hmem ▸ hi.code) hcalls
+  have h := resume_spec inst (hlay ▸ hl) target
+  rw [hres] at h
+  simp only [WP.spec_ok] at h
+  have hv : Sfi.validPc L a.bv.toNat := by simpa using (h a rfl).2
+  refine ⟨hs.rb ▸ hi.rb, hs.rc ▸ hi.rc, hs.ra ▸ hi.ra, hs.rs ▸ hi.rs, hs.rt ▸ hv, hs.lr ▸ hv,
+    hs.pc ▸ hv, ?_, hmem' ▸ hc⟩
+  rw [hmem']
+  exact (hmem ▸ hi.mem).of_perm hperm
+
+/-- info: 'CheckerProof.resume_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms resume_inv
+
+/-- info: 'CheckerProof.start_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms start_inv
+
+end CheckerProof

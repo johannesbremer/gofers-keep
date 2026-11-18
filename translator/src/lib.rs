@@ -24,9 +24,20 @@
 //! Guest code is translated a block at a time: a straight run of
 //! instructions up to the first branch or system call. A block ends by
 //! storing the guest address to continue at into the context block
-//! ([`CTX_PC`]) and jumping to one of the nucleus's entry points, which
-//! finds or makes the block for that address. Blocks are not linked to each
-//! other yet, so every branch goes through the nucleus.
+//! ([`CTX_PC`]) and jumping to a save stub, which leaves for the nucleus.
+//! The nucleus finds or makes the block for that address. Blocks are not
+//! linked to each other yet, so every branch goes through the nucleus.
+//!
+//! # Entering the nucleus and coming back
+//!
+//! The nucleus's entry code keeps no register of the guest. It keeps what
+//! the calling convention of the host keeps, and the flags. So translated
+//! code saves the rest itself: a save stub ([`save_stub`]) stores `x0` to
+//! `x15` into the context block and jumps to the nucleus's entry slot, and
+//! the nucleus comes back to the restore stub ([`restore_stub`]), which
+//! loads them again and jumps to the block the supervisor chose
+//! ([`CTX_NEXT`]). Both stubs are ordinary translated code and pass the
+//! checker like any other.
 //!
 //! # What is translated so far
 //!
@@ -45,6 +56,14 @@
 pub const CTX: u64 = 0x4000;
 /// Guest address of the slot for the guest address to continue at.
 pub const CTX_PC: u64 = CTX + 8 * 32;
+/// Guest address of the slot that says why the nucleus was entered: 0 for
+/// a system call, 1 to continue at `CTX_PC`, 2 for an instruction that is
+/// not translated.
+pub const CTX_KIND: u64 = CTX + 8 * 33;
+/// Guest address of the slot for the block to continue in, as the index of
+/// its first word in the code cache. Written by the supervisor, read by
+/// the restore stub.
+pub const CTX_NEXT: u64 = CTX + 8 * 34;
 
 /// Guest address of the slot for guest register `r`.
 pub const fn slot(r: u32) -> u64 {
@@ -56,7 +75,8 @@ pub const fn in_memory(r: u32) -> bool {
     matches!(r, 16 | 17 | 18 | 24 | 25 | 26 | 27 | 28 | 30)
 }
 
-/// Code-cache addresses of the nucleus's entry points.
+/// Code-cache addresses of the stubs through which a block leaves for the
+/// nucleus (see [`save_stub`]).
 #[derive(Clone, Copy)]
 pub struct Entries {
     /// Serve the guest's system call, then continue at `CTX_PC`.
@@ -67,14 +87,21 @@ pub struct Entries {
     pub unsupported: u64,
 }
 
+/// The guest registers that are in host registers and that a call into the
+/// nucleus does not keep: `x0` to `x15`. (`x19` to `x23` and `x29` are kept
+/// by the calling convention of the host.)
+const VOLATILE: u32 = 16;
+
 /// The longest run of guest instructions in one block.
 const MAX_BLOCK: usize = 32;
 
 // Host registers with a fixed role.
 const T0: u32 = 16; // scratch
 const T1: u32 = 17; // scratch
+const RT: u32 = 24; // code target
 const RS: u32 = 25; // guest stack pointer, as a host address
 const RA: u32 = 26; // data address
+const RC: u32 = 27; // base of the code cache
 const RB: u32 = 28; // base of the region
 
 fn fld(w: u32, lo: u32, len: u32) -> u32 {
@@ -195,6 +222,55 @@ impl Out {
         self.store_ctx(T0, CTX_PC);
         self.b(self.entries.resolve);
     }
+}
+
+/// The stub through which blocks leave for the nucleus, to be placed at
+/// code-cache address `at`. It saves the guest registers that the nucleus
+/// does not keep, notes `kind` in [`CTX_KIND`], and jumps to the nucleus's
+/// entry slot at code-cache address `slot`.
+pub fn save_stub(at: u64, kind: u64, slot: u64) -> Vec<u32> {
+    let none = Entries {
+        syscall: 0,
+        resolve: 0,
+        unsupported: 0,
+    };
+    let mut o = Out {
+        words: Vec::new(),
+        at,
+        entries: none,
+    };
+    for r in 0..VOLATILE {
+        o.store_ctx(r, self::slot(r));
+    }
+    o.mov_imm(T0, kind);
+    o.store_ctx(T0, CTX_KIND);
+    o.b(slot);
+    o.words
+}
+
+/// The stub the nucleus comes back to. It loads the guest registers that
+/// the nucleus does not keep and jumps to the block whose index the
+/// supervisor put into [`CTX_NEXT`]. It can be placed anywhere.
+pub fn restore_stub() -> Vec<u32> {
+    let none = Entries {
+        syscall: 0,
+        resolve: 0,
+        unsupported: 0,
+    };
+    let mut o = Out {
+        words: Vec::new(),
+        at: 0,
+        entries: none,
+    };
+    for r in 0..VOLATILE {
+        o.load_ctx(r, self::slot(r));
+    }
+    o.load_ctx(T0, CTX_NEXT);
+    // add x24, x27, w16, uxtw #2
+    o.emit(0x8B20_4800 | T0 << 16 | RC << 5 | RT);
+    // br x24
+    o.emit(0xD61F_0000 | RT << 5);
+    o.words
 }
 
 /// Translate the block of guest code that starts at guest address `pc`, to

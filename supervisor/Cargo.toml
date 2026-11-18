@@ -1,0 +1,10 @@
+[package]
+name = "supervisor"
+version = "0.1.0"
+edition = "2024"
+description = "Runs a guest program through the gate: finds and translates blocks, emulates system calls. Untrusted"
+publish = false
+
+[dependencies]
+checker = { path = "../checker" }
+translator = { path = "../translator" }

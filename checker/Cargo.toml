@@ -2,7 +2,7 @@
 name = "checker"
 version = "0.1.0"
 edition = "2024"
-description = "Decides which arm64 instruction words may enter the nucleus's code cache"
+description = "The proven part of the sandbox: which instruction words may enter the code cache, and the gate through which the nucleus acts for sandboxed code"
 publish = false
 
 [dependencies]

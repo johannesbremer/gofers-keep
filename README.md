@@ -52,11 +52,15 @@ is older still and not connected to the core.
 | `checker/tests/model.rs` | Runs 240k instruction words (biased towards the whitelist and the reserved registers) through the checker and through the oracle, under four layouts | Passes, about 1 s |
 | `refinement/Checker/` | The Rust checker translated to Lean by Aeneas. Generated and checked in | Type-checks; no axioms added |
 | `refinement/CheckerProof/` | Proof that the translated checker never panics and decides as `Sfi.acceptsWord` | Checked by Lean, no `sorry`, same three axioms |
-| `tools/checker_mutants.py` | Puts one bug at a time into the checker, the layout constructor and `may_install` (25 mutants) and expects both the tests and the proof to fail | All 25 fail both |
+| `tools/checker_mutants.py` | Puts one bug at a time into the checker, the layout constructor, `may_install` and the gate (36 mutants) and expects both the tests and the proof to fail | All 36 fail both |
 | `sfi-arm64/` | The checker on real instruction words (`Sfi.acceptsWord`) against the Arm64 verification engine: its decoder agrees with the engine's on all 16 whitelist entries, and accepted code stays in its sandbox on the engine's arm64 semantics, over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only (the build fails otherwise) |
 | `refinement/CheckerProof/Arm64.lean` | The two results joined (`rust_run_safe`): confinement on the engine's arm64 semantics for runs in which the nucleus writes a word into the code cache only after the Rust checker returned `true` for it | Checked by Lean in one session with both proofs, no `sorry`, same three axioms (the build fails otherwise) |
+| `checker/src/gate.rs` | The gate: the only way to write to the code cache (`install`, which asks the checker), to the tenant's region (`read`, `write`, `output`), and to choose where sandboxed code starts and goes on (`start`, `resume`). Untrusted code holds a gate and has nothing else | `cargo test` passes |
+| `refinement/CheckerProof/Gate.lean` | Proof that whatever is called on the gate, in any order and with any arguments, the invariant of the sandbox proof holds afterwards (`calls_keep`, `start_inv`, `resume_inv`). The host layer behind the gate is an assumption (`HostOk`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
 | `translator/` | Rewrites guest arm64 code, a block at a time, into code the checker accepts. Untrusted; safe Rust without `unsafe` | `cargo test` passes: for 200k random guest blocks the checker accepts every emitted word |
-| `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon: region and code cache, entry code in assembly, fault handler, the system calls `write` and `exit` | `cargo test` passes: seven guest programs, and the code cache refusing ten kinds of bad words |
+| `supervisor/` | Finds or translates the block for a guest address and emulates the system calls `write` and `exit`. Untrusted; safe Rust without `unsafe`, acts only through the gate | Tested through `keep/` |
+| `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. Holds what is trusted and not proven: the host layer (region, code cache), 11 instructions of entry code in assembly, the start of the sandbox, and the fault handler | `cargo test` passes: seven guest programs, and the gate refusing ten kinds of bad words |
+| `sfi-arm64/SfiArm64/EntryCode.lean` | The 11 instruction words of the entry code, for the proof about it that is in work | A test of `keep/` checks that the binary has exactly these words |
 | `guest/` | Guest programs in arm64 assembly, built as static Linux executables by `guest/build.sh` | Built by the tests of `keep/` |
 | `tools/sfi_arm64_mutants.py` | Drops or weakens one checker rule, one whitelist entry or one layout assumption at a time (51 mutants) and expects the proof in `sfi-arm64/` to fail | All 51 fail |
 | `abi/abi.json` | Machine-readable contract, generated from `CALLS` and checked in | Drift-checked by a test |
@@ -87,7 +91,7 @@ guest/build.sh && keep/target/debug/keep guest/out/hello
 cd translator && cargo test             # the translator emits only what the checker accepts
 cd sfi && lake build                    # check the sandbox proof
 cd checker && cargo test                # Rust checker against the Lean rules
-tools/checker_mutants.py                # mutation tests for the checker, about 30 min
+tools/checker_mutants.py                # mutation tests for the checker and the gate, about 45 min
 tools/sfi_mutants.py                    # mutation tests for the checker rules, about 1 min
 
 cd sfi-arm64 && lake build              # check the sandbox proof on the engine's arm64 semantics; fetches the engine the first time (about 1 min)
@@ -215,7 +219,7 @@ the two decoders read differently.
 
 This is the shape of the running system in `keep/`: a region of which only
 the used pages are mapped, a code cache that is zero where nothing was
-installed, and entry slots at its start.
+installed, and an entry slot at its start.
 
 `Confined L s s'` says what a step leaves alone: every byte outside the
 tenant's region, with its permission bits; every permission; `x18`; `sp`.
@@ -275,16 +279,21 @@ Silicon, as an ordinary process: no VM, no special rights.
    registers. Its stack pointer lives in `x25` as an address in the region.
    Its `x16` to `x18`, `x24` to `x28` and `x30` live in memory inside the
    region. Every memory access goes through `add x26, x28, wN, uxtw`.
-4. **Checking.** Each word the translator returns goes through
-   `Cache::install`, which asks `may_install` and writes the word only on a
-   yes. A translator that emits anything else stops the program
-   (`translator bug: the checker refused ...`).
-5. **Leaving the sandbox.** The first words of the code cache are entry
-   slots: each is one `b` to the nucleus's entry code, which lies on the
-   page before the code cache, where no accepted branch leads. A block
-   ends by jumping to a slot. The entry code saves the registers on the
-   nucleus's stack, where `sp` has pointed all along, and calls the
-   handler, which serves the system call or finds the next block.
+4. **Checking.** Each word the translator returns goes through the gate's
+   `install`, which asks `may_install` and writes the word only on a yes.
+   A translator that emits anything else stops the program (`translator
+   bug: the checker refused ...`).
+5. **Leaving the sandbox.** The first word of the code cache is the entry
+   slot: one `b` to the nucleus's entry code, which lies on the page before
+   the code cache, where no accepted branch leads. Before a block jumps
+   there, translated code saves the guest's registers into the tenant's
+   own region. The entry code is 11 instructions: it keeps the flags, calls
+   the handler on the nucleus's stack, where `sp` has pointed all along,
+   and jumps to the address the handler returns. The handler lets the
+   untrusted supervisor serve the system call and find the next block, and
+   returns only an address that the gate's `resume` gave. The registers the
+   sandbox relies on survive because the host's calling convention makes
+   the handler keep them.
 6. **Faults.** A fault with the program counter in the code cache ends the
    program. The handler runs on the nucleus's stack, because sandboxed code
    never moves `sp`.
@@ -293,7 +302,7 @@ What the guest programs in `guest/` show:
 
 | Program | What happens |
 |---|---|
-| `hello` | Prints its greeting one byte at a time: a loop, a call, the stack, 14 system calls |
+| `hello` | Prints its greeting one byte at a time: a loop, a call, the stack, 15 system calls |
 | `regs` | Checks the registers kept in memory, the stack pointer and the flags, each across a trip through the nucleus |
 | `fault` | Stores through the pointer `0xfffffffffffff000`. Only the low 32 bits count, so the store lands in its own region and faults there |
 | `guard` | Loads past the end of the region with the largest offset an instruction can carry, hits the guard zone and faults |
@@ -308,10 +317,13 @@ says who supplies each thing it assumes.
 |---|---|---|
 | The checker decides as the rules; the layout is one the proofs apply to | `checker/` | Yes, of the Rust code |
 | Accepted words are confined when they run | The rules, on the engine's model of arm64 | Yes |
-| The run starts in a state that satisfies the invariant | Memory setup and entry code in `keep/` | No, tested |
-| Words enter the code cache only through `may_install` | `Cache::install` in `keep/` | No, tested |
-| Each entry into the nucleus keeps the invariant | Entry code, handler and system calls in `keep/` | No, tested |
+| Words enter the code cache only through `may_install` | The gate's `install` | Yes, of the Rust code |
+| Whatever untrusted code does in the nucleus keeps the code cache, the permissions and the nucleus's memory as the invariant asks | The gate | Yes, of the Rust code (`calls_keep`) |
+| The sandbox starts with the right registers and goes on only at an address of the code cache | The gate's `start` and `resume` | Yes, of the Rust code |
+| The entry code puts those values into the machine and keeps the other registers the sandbox relies on | 11 instructions of assembly and the handler in `keep/` | No, tested |
+| The memory is mapped as the layout says when the sandbox starts | The host layer in `keep/` | No, tested |
 | A fault ends the run | The fault handler in `keep/` | No, tested |
+| Untrusted code can do nothing but call the gate | Rust: no `unsafe` in translator and supervisor, private fields | Assumed (the Rust compiler) |
 | The CPU behaves as the engine's model; the host's calls do what they say | Hardware and macOS | Assumed by design |
 
 So what is proven today is that no instruction which passed the checker can
@@ -323,15 +335,13 @@ What the run does not have yet:
 - **A proof that this process is the theorem's machine.** The invariant
   of `rust_layout_run_safe` has the shape of this process: a region that is
   mapped only where used, a code cache that is zero where nothing was
-  installed, entry slots where the nucleus takes over. That the process
+  installed, an entry slot where the nucleus takes over. That the process
   starts in such a state, and that the CPU does at an entry slot what the
   theorem's entry point does, rests on the trusted code below.
-- **Proofs of the trusted code in `keep/`:** the entry code, the handler,
-  the system calls, the fault handler and the memory setup. For the
-  theorem they have to keep the invariant (`HooksKeep`): come back with
-  the reserved registers as they must be, at an address of the code cache,
-  with no permission changed, and with nothing in the code cache that did
-  not pass `may_install`.
+- **Proofs of the trusted code in `keep/`:** the entry code, the start of
+  the sandbox, the fault handler and the memory setup. What the entry code
+  has to do for the theorem is stated in Lean (`Started`, `Resumed`): put
+  the gate's values into the registers and keep `x25` to `x28`.
 - **Threads.** One thread; the registers kept in memory are at one fixed
   place in the region.
 - **Most of arm64 and of Linux.** The translator knows the 64-bit integer

@@ -44,9 +44,13 @@ fn main() {
             eprintln!("keep: the program jumped to {pc:#x}, which is not a code address; stopped");
             exit(128 + 11);
         }
-        Stop::Refused { pc, word } => {
+        Stop::Denied => {
+            eprintln!("keep: supervisor bug: the gate did not let the program go on; stopped");
+            exit(70);
+        }
+        Stop::Refused { at, word } => {
             eprintln!(
-                "keep: translator bug: the checker refused {word:#010x}, emitted for the block at {pc:#x}; stopped"
+                "keep: translator bug: the checker refused {word:#010x}, emitted for code-cache address {at:#x}; stopped"
             );
             exit(70);
         }

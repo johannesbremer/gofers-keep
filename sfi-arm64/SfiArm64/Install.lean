@@ -63,6 +63,47 @@ def installWord (L : Layout) (s : State) (a : BitVec 64) (w : Word) : State :=
     { s with mem := s.mem.write32 a w }
   else s
 
+/-- Writing an accepted word at an address of the code cache: afterwards
+the code cache still holds only what may be there, no permission has
+changed, and no byte outside the code cache has changed. -/
+theorem write32_code {L : Layout} (hL : Fits L) {prog : Program} {m : Memory}
+    (hc : CodeOk prog L m) {a : BitVec 64} {w : Word} (ha : validPc L a.toNat)
+    (hw : acceptsWord L a.toNat w = true) :
+    CodeOk prog L (m.write32 a w) ∧ (∀ b, (m.write32 a w).perm b = m.perm b) ∧
+      (∀ b : BitVec 64, ¬ inCode L b.toNat → (m.write32 a w).cells b = m.cells b) := by
+  have hcode := hL.code
+  simp only [codeSize] at hcode
+  have hat : ∀ (b : BitVec 64), validPc L b.toNat → ∀ i, i < 4 →
+      (b + BitVec.ofNat 64 i).toNat = b.toNat + i := by
+    intro b hb i hi
+    obtain ⟨-, h1, h4⟩ := hb
+    have hal := L.codeAligned
+    simp only [codeSize] at h1
+    rw [BitVec.toNat_add, BitVec.toNat_ofNat]
+    omega
+  refine ⟨?_, fun b => perm_write32 _ _ b _, ?_⟩
+  · intro b hb hx
+    by_cases hba : b = a
+    · subst hba
+      rw [read32_write32]; exact Or.inl hw
+    · have : (m.write32 a w).read32 b = m.read32 b := by
+        apply read32_congr
+        intro j hj
+        apply cells_write32
+        intro i hi heq
+        have e1 := hat b hb j hj
+        have e2 := hat a ha i hi
+        rw [heq] at e1
+        have hne : b.toNat ≠ a.toNat := fun hc => hba (BitVec.eq_of_toNat_eq hc)
+        have ha4 := ha.2.2
+        have hb4 := hb.2.2
+        omega
+      rw [this]; exact hc b hb hx
+  · intro b hb
+    apply cells_write32
+    intro i hi heq
+    exact hb (heq ▸ inCode_add hL ha hi)
+
 /-- Installing a word is a run of the system, whatever the word and the
 address. -/
 theorem installWord_run {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : Inv prog L s)
@@ -70,39 +111,8 @@ theorem installWord_run {L : Layout} (hL : Fits L) (prog : Program) {s : State} 
   unfold installWord
   split
   · next hc =>
-    obtain ⟨ha, hw⟩ := hc
-    have hcode := hL.code
-    simp only [codeSize] at hcode
-    have hat : ∀ (b : BitVec 64), validPc L b.toNat → ∀ i, i < 4 →
-        (b + BitVec.ofNat 64 i).toNat = b.toNat + i := by
-      intro b hb i hi
-      obtain ⟨-, h1, h4⟩ := hb
-      have hal := L.codeAligned
-      simp only [codeSize] at h1
-      rw [BitVec.toNat_add, BitVec.toNat_ofNat]
-      omega
-    refine Run.move (Move.install (s.mem.write32 a w) ?_ (fun b => perm_write32 _ _ b _) ?_) (Run.refl _)
-    · intro b hb
-      apply cells_write32
-      intro i hi heq
-      exact hb (heq ▸ inCode_add hL ha hi)
-    · intro b hb hx
-      by_cases hba : b = a
-      · subst hba
-        rw [read32_write32]; exact Or.inl hw
-      · have : (s.mem.write32 a w).read32 b = s.mem.read32 b := by
-          apply read32_congr
-          intro j hj
-          apply cells_write32
-          intro i hi heq
-          have e1 := hat b hb j hj
-          have e2 := hat a ha i hi
-          rw [heq] at e1
-          have hne : b.toNat ≠ a.toNat := fun hc => hba (BitVec.eq_of_toNat_eq hc)
-          have ha4 := ha.2.2
-          have hb4 := hb.2.2
-          omega
-        rw [this]; exact h.code b hb hx
+    obtain ⟨hcode, hperm, hcells⟩ := write32_code hL h.code hc.1 hc.2
+    exact Run.move (Move.install (s.mem.write32 a w) hcells hperm hcode) (Run.refl _)
   · exact Run.refl s
 
 end SfiArm64

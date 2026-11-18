@@ -9,12 +9,18 @@
 //! words, and `refinement/` proves that [`accepts_word`] decides exactly as
 //! the Lean `acceptsWord`.
 //!
+//! The module [`gate`] holds what the nucleus does for sandboxed code with
+//! these decisions: the only way to write to the code cache, and the only
+//! way to choose the registers sandboxed code runs with.
+//!
 //! The structure follows the Lean files on purpose: [`decode`] turns a word
 //! into an [`Instr`] or refuses it, [`accepts`] judges the instruction at its
 //! address. Each instruction is judged on its own.
 
 #![no_std]
 #![forbid(unsafe_code)]
+
+pub mod gate;
 
 /// Size of a tenant region: what a 32-bit offset can reach.
 pub const DATA_SIZE: u64 = 4294967296;
@@ -339,7 +345,7 @@ fn reserved(r: u32) -> bool {
 }
 
 /// `a` is the address of an instruction in the code cache.
-fn valid_pc(l: &Layout, a: u64) -> bool {
+pub fn valid_pc(l: &Layout, a: u64) -> bool {
     a >= l.code_base && a - l.code_base < CODE_SIZE && a % 4 == 0
 }
 

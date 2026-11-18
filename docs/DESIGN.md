@@ -328,16 +328,25 @@ machine at hand.
    cache and entry code in assembly, with `write` and `exit` served by the
    nucleus. From here on every further step can be tried on a running
    system. How it enters and leaves the sandbox:
-   - Entry slots at the start of the code cache, each one `b` to entry
+   - One entry slot, the first word of the code cache: a `b` to entry
      code on the page before the cache. No accepted branch leads to that
      page, so the entry code only runs from its start.
    - While sandboxed code runs, `sp` points at a frame on the nucleus's
-     stack. The entry code saves the sandbox's registers there, and the
-     fault handler finds the sandbox through it.
-   - The guest's registers without a host register, and the guest address
-     to continue at, are in a context block inside the region (guest
-     address `0x4000`). The sandbox can write it; the nucleus treats what
-     it reads there as untrusted.
+     stack. It holds the handler's address and argument, and the fault
+     handler finds the sandbox through it.
+   - The entry code keeps no register of the guest. Translated code saves
+     the guest's registers into a context block inside the region (guest
+     address `0x4000`) before it enters, and loads them again when the
+     nucleus comes back. The sandbox can write that block; the nucleus
+     treats what it reads there as untrusted. The registers the sandbox
+     relies on survive the call because the host's calling convention
+     makes the handler keep `x25` to `x28`; `x24` and `x30` are set from
+     the handler's result.
+   - **Trusted code is kept to what cannot be untrusted.** Translating,
+     finding blocks and emulating system calls are untrusted code without
+     `unsafe` (`translator/`, `supervisor/`). They act only through the
+     gate (`checker/src/gate.rs`), which is proven: whatever is called on
+     it, the invariant holds afterwards.
    The theorem's invariant describes a process of this shape (see 3).
 3. **The real instruction set under the proof.** Done for the whitelist.
    `sfi-arm64/` proves, on the trusted arm64 model of the paper's Arm64
@@ -352,22 +361,29 @@ machine at hand.
    (`rust_layout_run_safe`). Open:
    - Done: the invariant has the shape of the running system. Memory of
      the region may be unmapped, a word of the code cache may be zero, and
-     the entry slots are the theorem's entry points of the nucleus
+     the entry slot is the theorem's entry point of the nucleus
      (`run_inv`, `rust_run_inv`). What each entry must do is the assumption
-     `HooksKeep`; proving it of the entry code and the handler is step 5.
+     `HooksKeep`. The gate's part of it is proven (`resume_inv`); the entry
+     code's part is step 5.
    - Reads: a theorem that the state after a step does not depend on the
      nucleus's memory, nor on `x18`, with a rule that refuses reads of
      `x18`.
    - Entry into the nucleus, which the main theorems leave out.
 4. **Grow the whitelist and the nucleus's services** until a static C
    program runs, then threads and signals, then the shim and the Sentry.
-5. **Trampolines** at machine-code level.
+5. **The entry code at machine-code level.** In work. The entry code is
+   11 instructions, and what it has to do is stated in Lean (`Started`,
+   `Resumed` in `refinement/CheckerProof/Gate.lean`). To prove on the
+   Arm64 engine: from the entry slot the machine reaches the address the
+   handler returned with `x25` to `x28` and `sp` as they were. Then the
+   start of the sandbox and the fault path.
 6. **Revise the model and the core** for user space, as listed above, and
    route the call contract (`contract/`) into the core.
 7. **The other hosts:** Linux on arm64 next, then Windows on Arm, which
    needs a machine to test on.
 
 Where this stands: the prototype runs, and every instruction it executes
-apart from the entry slots has passed a proven checker. What is still
-trusted is the Arm64 engine's model of the CPU, the open points of step 3,
-the entry code and the handler (until step 5), and the host layer.
+apart from the entry slot and the entry code has passed a proven checker,
+through a proven gate. What is still trusted is the Arm64 engine's model of
+the CPU, the open points of step 3, the entry code (until step 5), and the
+host layer.

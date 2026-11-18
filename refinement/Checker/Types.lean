@@ -20,16 +20,43 @@ set_option maxRecDepth 2048
 
 namespace checker
 
+/-- Trait declaration: [checker::gate::Host]
+    Source: 'src/gate.rs', lines 28:0-44:1
+    Visibility: public -/
+structure gate.Host (Self : Type _) where
+  write_code : Self → Std.U64 → Std.U32 → Result Self
+  read : Self → Std.U64 → Result (Option Std.U64)
+  write : Self → Std.U64 → Std.U64 → Result (Bool × Self)
+  output : Self → Std.U32 → Std.U64 → Std.U64 → Result (Std.U64 ×
+    Self)
+
 /-- [checker::Layout]
-    Source: 'src/lib.rs', lines 45:0-52:1
+    Source: 'src/lib.rs', lines 51:0-58:1
     Visibility: public -/
 structure Layout where
   base : Std.U64
   guard : Std.U64
   code_base : Std.U64
 
+/-- [checker::gate::Gate]
+    Source: 'src/gate.rs', lines 47:0-50:1
+    Visibility: public -/
+structure gate.Gate (H : Type _) where
+  layout : Layout
+  host : H
+
+/-- [checker::gate::Start]
+    Source: 'src/gate.rs', lines 54:0-65:1
+    Visibility: public -/
+structure gate.Start where
+  rt : Std.U64
+  rs : Std.U64
+  ra : Std.U64
+  rc : Std.U64
+  rb : Std.U64
+
 /-- [checker::Mode]
-    Source: 'src/lib.rs', lines 89:0-94:1
+    Source: 'src/lib.rs', lines 95:0-100:1
     Visibility: public -/
 @[discriminant isize]
 inductive Mode where
@@ -37,7 +64,7 @@ inductive Mode where
 | Uxtw : Std.U32 → Std.U32 → Mode
 
 /-- [checker::Instr]
-    Source: 'src/lib.rs', lines 98:0-143:1
+    Source: 'src/lib.rs', lines 104:0-149:1
     Visibility: public -/
 @[discriminant isize]
 inductive Instr where

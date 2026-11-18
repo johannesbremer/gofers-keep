@@ -8,4 +8,5 @@ publish = false
 [dependencies]
 checker = { path = "../checker" }
 translator = { path = "../translator" }
+supervisor = { path = "../supervisor" }
 libc = "0.2"

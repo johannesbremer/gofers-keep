@@ -1,0 +1,193 @@
+//! The supervisor: decides what happens when sandboxed code enters the
+//! nucleus. It finds or translates the block for the guest address to
+//! continue at, and emulates the guest's system calls.
+//!
+//! The supervisor is untrusted. It has no `unsafe` and acts on the system
+//! only through the [`Gate`] it is handed: `install` for the code cache,
+//! `read`, `write` and `output` for the tenant's region. Where sandboxed
+//! code goes on is its proposal; the gate's `resume` decides. A bug here
+//! breaks the guest program and nothing else.
+//!
+//! The guest's registers are not handed to the supervisor. Translated code
+//! saves them into the context block in the tenant's region before it
+//! enters the nucleus, and the supervisor reads and writes them there.
+
+#![forbid(unsafe_code)]
+
+use checker::gate::{Gate, Host};
+use checker::{DATA_SIZE, Layout};
+use std::collections::HashMap;
+use translator::{CTX_KIND, CTX_NEXT, CTX_PC, Entries, slot};
+
+/// Why sandboxed code stopped.
+#[derive(Debug, PartialEq)]
+pub enum Stop {
+    /// The program called `exit`.
+    Exit(i32),
+    /// A load, store or instruction of the sandbox faulted. `addr` is the
+    /// address it touched, as a guest address if it lies in the region or
+    /// its guard zone. Reported by the host layer, not by the supervisor.
+    Fault {
+        signal: i32,
+        addr: u64,
+        in_region: bool,
+    },
+    /// The program reached an instruction the translator does not know, or
+    /// an address without memory.
+    Unsupported { pc: u64, word: Option<u32> },
+    /// The program jumped to something that is not a guest code address.
+    BadJump { pc: u64 },
+    /// The translator emitted a word the checker refuses, for code-cache
+    /// address `at`. A bug of the translator; the word was not installed.
+    Refused { at: u64, word: u32 },
+    /// The gate did not let sandboxed code go on as the supervisor
+    /// proposed. A bug of the supervisor.
+    Denied,
+}
+
+pub struct Supervisor {
+    code_base: u64,
+    /// The stubs through which blocks leave for the nucleus.
+    entries: Entries,
+    /// The stub the nucleus comes back to.
+    restore: u64,
+    /// Next free address of the code cache.
+    next: u64,
+    /// Guest address of a block's first instruction to its address in the
+    /// code cache.
+    blocks: HashMap<u64, u64>,
+}
+
+impl Supervisor {
+    /// A supervisor for a sandbox whose entry slot is the first word of
+    /// the code cache. Installs the stubs through which translated code
+    /// enters the nucleus and comes back.
+    pub fn new<H: Host>(layout: &Layout, gate: &mut Gate<H>) -> Result<Supervisor, Stop> {
+        let slot = layout.code_base;
+        let mut s = Supervisor {
+            code_base: layout.code_base,
+            entries: Entries {
+                syscall: 0,
+                resolve: 0,
+                unsupported: 0,
+            },
+            restore: 0,
+            next: slot + 4,
+            blocks: HashMap::new(),
+        };
+        let at = s.next;
+        s.entries.syscall = s.place(gate, &translator::save_stub(at, 0, slot))?;
+        let at = s.next;
+        s.entries.resolve = s.place(gate, &translator::save_stub(at, 1, slot))?;
+        let at = s.next;
+        s.entries.unsupported = s.place(gate, &translator::save_stub(at, 2, slot))?;
+        s.restore = s.place(gate, &translator::restore_stub())?;
+        Ok(s)
+    }
+
+    /// Install `words` at the next free address of the code cache.
+    fn place<H: Host>(&mut self, gate: &mut Gate<H>, words: &[u32]) -> Result<u64, Stop> {
+        let at = self.next;
+        for (i, w) in words.iter().enumerate() {
+            if !gate.install(at + 4 * i as u64, *w) {
+                return Err(Stop::Refused { at, word: *w });
+            }
+        }
+        self.next = at + 4 * words.len() as u64;
+        Ok(at)
+    }
+
+    /// The guest instruction word at guest address `g`.
+    fn read_u32<H: Host>(gate: &Gate<H>, g: u64) -> Option<u32> {
+        // The gate reads eight bytes. For the last word of a stretch of
+        // memory, take it as the upper half of the eight bytes before.
+        match gate.read(g) {
+            Some(v) => Some(v as u32),
+            None => gate.read(g.checked_sub(4)?).map(|v| (v >> 32) as u32),
+        }
+    }
+
+    /// The code-cache address of the block for guest address `pc`,
+    /// translating and installing it first if there is none yet.
+    fn block<H: Host>(&mut self, gate: &mut Gate<H>, pc: u64) -> Result<u64, Stop> {
+        if pc >= DATA_SIZE || pc % 4 != 0 {
+            return Err(Stop::BadJump { pc });
+        }
+        if let Some(a) = self.blocks.get(&pc) {
+            return Ok(*a);
+        }
+        let words = translator::translate(
+            &mut |g| Self::read_u32(gate, g),
+            pc,
+            self.next,
+            &self.entries,
+        );
+        let at = self.place(gate, &words)?;
+        self.blocks.insert(pc, at);
+        Ok(at)
+    }
+
+    /// Have the restore stub continue in the block for guest address `pc`.
+    /// Returns the code-cache address to enter the sandbox at.
+    fn continue_at<H: Host>(&mut self, gate: &mut Gate<H>, pc: u64) -> Result<u64, Stop> {
+        let at = self.block(gate, pc)?;
+        if !gate.write(CTX_NEXT, (at - self.code_base) / 4) {
+            return Err(Stop::Denied);
+        }
+        Ok(self.restore)
+    }
+
+    /// Where to enter the sandbox to start the program at guest address
+    /// `entry`.
+    pub fn start<H: Host>(&mut self, gate: &mut Gate<H>, entry: u64) -> Result<u64, Stop> {
+        self.continue_at(gate, entry)
+    }
+
+    /// Emulate the guest's system call. Its registers are in the context
+    /// block, and the result goes into the slot of `x0`.
+    fn syscall<H: Host>(gate: &mut Gate<H>) -> Result<(), Stop> {
+        const EBADF: u64 = 9;
+        const EFAULT: u64 = 14;
+        const ENOSYS: u64 = 38;
+        let reg = |r: u32| gate.read(slot(r)).ok_or(Stop::Denied);
+        let (nr, a0, a1, a2) = (reg(8)?, reg(0)?, reg(1)?, reg(2)?);
+        let result = match nr {
+            // write(fd, buf, count), to standard output and standard error
+            64 => {
+                if a0 != 1 && a0 != 2 {
+                    EBADF.wrapping_neg()
+                } else {
+                    gate.output(a0 as u32, a1, a2.min(1 << 30))
+                        .unwrap_or(EFAULT.wrapping_neg())
+                }
+            }
+            // exit, exit_group
+            93 | 94 => return Err(Stop::Exit(a0 as i32)),
+            _ => ENOSYS.wrapping_neg(),
+        };
+        if !gate.write(slot(0), result) {
+            return Err(Stop::Denied);
+        }
+        Ok(())
+    }
+
+    /// Sandboxed code has entered the nucleus. Propose the code-cache
+    /// address at which it goes on.
+    pub fn entered<H: Host>(&mut self, gate: &mut Gate<H>) -> Result<u64, Stop> {
+        // Why it entered and where it wants to continue. The sandbox wrote
+        // both, so they can be anything.
+        let kind = gate.read(CTX_KIND).ok_or(Stop::Denied)?;
+        let pc = gate.read(CTX_PC).ok_or(Stop::Denied)?;
+        match kind {
+            0 => Self::syscall(gate)?,
+            1 => {}
+            _ => {
+                return Err(Stop::Unsupported {
+                    pc,
+                    word: Self::read_u32(gate, pc),
+                });
+            }
+        }
+        self.continue_at(gate, pc)
+    }
+}

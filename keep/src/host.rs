@@ -1,7 +1,8 @@
 //! The host layer for macOS on Apple Silicon: the tenant's region and the
 //! code cache as memory of this process. Trusted.
 
-use checker::{CODE_SIZE, DATA_SIZE, Layout, may_install};
+use checker::gate::Host;
+use checker::{CODE_SIZE, DATA_SIZE};
 use std::io;
 
 /// The host's page size.
@@ -69,13 +70,6 @@ pub struct Cache {
     pub code_base: u64,
 }
 
-/// The refusal of the checker.
-#[derive(Debug)]
-pub struct Refused {
-    pub addr: u64,
-    pub word: u32,
-}
-
 impl Cache {
     pub fn reserve() -> io::Result<Cache> {
         let map = mmap(
@@ -100,31 +94,105 @@ impl Cache {
         }
     }
 
-    /// Put the nucleus's entry code on its page and the entry slots at the
-    /// start of the code cache. This is the only code that enters the
-    /// mapping without the checker.
-    pub fn write_entries(&self, blob: &[u8], entries: u64) {
-        assert!(blob.len() as u64 <= PAGE && entries * 4 <= PAGE);
+    /// Put the nucleus's entry code on its page and the entry slot at the
+    /// start of the code cache: one `b` to the entry code. This is the only
+    /// code that enters the mapping without the checker.
+    pub fn write_entry(&self, blob: &[u8]) {
+        assert!(blob.len() as u64 <= PAGE);
         unsafe { self.write(self.entry_code, blob) };
-        for i in 0..entries {
-            // Slot i: `b` to entry i of the entry code, 8 bytes apart.
-            let slot = self.code_base + 4 * i;
-            let target = self.entry_code + 8 * i;
-            let off = ((target as i64 - slot as i64) / 4) as u32 & 0x03FF_FFFF;
-            unsafe { self.write(slot, &(0x1400_0000 | off).to_le_bytes()) };
+        let off = ((self.entry_code as i64 - self.code_base as i64) / 4) as u32 & 0x03FF_FFFF;
+        unsafe { self.write(self.code_base, &(0x1400_0000 | off).to_le_bytes()) };
+    }
+}
+
+/// The host layer behind the gate: the region, the code cache, and which
+/// guest memory is committed.
+pub struct HostLayer {
+    pub region: Region,
+    pub cache: Cache,
+    /// Committed guest memory, as page ranges of guest addresses.
+    mapped: Vec<(u64, u64)>,
+}
+
+impl HostLayer {
+    /// Reserve a region and a code cache, and put the entry code and the
+    /// entry slot in place.
+    pub fn reserve(blob: &[u8]) -> io::Result<HostLayer> {
+        let region = Region::reserve()?;
+        let cache = Cache::reserve()?;
+        cache.write_entry(blob);
+        Ok(HostLayer {
+            region,
+            cache,
+            mapped: Vec::new(),
+        })
+    }
+
+    /// Give the guest memory at guest addresses `g..g + len`.
+    pub fn commit(&mut self, g: u64, len: u64) -> io::Result<()> {
+        let range = self.region.commit(g, len)?;
+        self.mapped.push(range);
+        Ok(())
+    }
+
+    /// The `len` bytes at host address `addr` are committed guest memory.
+    fn committed(&self, addr: u64, len: u64) -> bool {
+        let g = addr.wrapping_sub(self.region.base);
+        match g.checked_add(len) {
+            Some(end) => self.mapped.iter().any(|(lo, hi)| *lo <= g && end <= *hi),
+            None => false,
         }
     }
 
-    /// Write one instruction word into the code cache, if the checker
-    /// accepts it there. Every word that sandboxed code can run, apart from
-    /// the entry slots, gets in through here.
-    pub fn install(&self, l: &Layout, addr: u64, word: u32) -> Result<(), Refused> {
-        assert_eq!(l.code_base, self.code_base);
-        if !may_install(l, addr, word) {
-            return Err(Refused { addr, word });
+    /// Copy `bytes` to guest address `g`. For the loader.
+    pub fn load(&mut self, g: u64, bytes: &[u8]) -> Option<()> {
+        let addr = self.region.base.checked_add(g)?;
+        if !self.committed(addr, bytes.len() as u64) {
+            return None;
         }
-        unsafe { self.write(addr, &word.to_le_bytes()) };
-        Ok(())
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len()) };
+        Some(())
+    }
+}
+
+impl Host for HostLayer {
+    fn write_code(&mut self, addr: u64, word: u32) {
+        // The gate has checked that `addr` is an address of the code cache.
+        unsafe { self.cache.write(addr, &word.to_le_bytes()) };
+    }
+
+    fn read(&self, addr: u64) -> Option<u64> {
+        if self.committed(addr, 8) {
+            Some(unsafe { core::ptr::read_unaligned(addr as *const u64) })
+        } else {
+            None
+        }
+    }
+
+    fn write(&mut self, addr: u64, value: u64) -> bool {
+        if self.committed(addr, 8) {
+            unsafe { core::ptr::write_unaligned(addr as *mut u64, value) };
+            true
+        } else {
+            false
+        }
+    }
+
+    fn output(&mut self, fd: u32, addr: u64, len: u64) -> u64 {
+        const EFAULT: u64 = 14;
+        const EIO: u64 = 5;
+        if !self.committed(addr, len) {
+            return EFAULT.wrapping_neg();
+        }
+        let n = unsafe { libc::write(fd as i32, addr as *const libc::c_void, len as usize) };
+        if n < 0 {
+            let errno = io::Error::last_os_error()
+                .raw_os_error()
+                .unwrap_or(EIO as i32);
+            (errno as u64).wrapping_neg()
+        } else {
+            n as u64
+        }
     }
 }
 
