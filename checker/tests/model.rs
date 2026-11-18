@@ -214,10 +214,13 @@ fn checker_and_rules_agree_on_every_word() {
                 accepted[k]
             );
         }
-        assert!(
-            refused[k] >= 100,
-            "`{name}` was refused only {} times",
-            refused[k]
-        );
+        // `ret` is accepted wherever it stands.
+        if *name != "ret" {
+            assert!(
+                refused[k] >= 100,
+                "`{name}` was refused only {} times",
+                refused[k]
+            );
+        }
     }
 }
