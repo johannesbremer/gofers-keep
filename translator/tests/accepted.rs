@@ -17,12 +17,16 @@ impl XorShift {
 }
 
 /// Encodings the translator handles: (bits that are fixed, their values).
-const PATTERNS: [(u32, u32); 22] = [
+const PATTERNS: [(u32, u32); 26] = [
     (0x9F80_0000, 0x9280_0000), // movn, movz, movk
     (0x9F80_0000, 0x9100_0000), // add, sub #imm
     (0x9F20_0000, 0x8B00_0000), // add, sub shifted register
     (0x9F00_0000, 0x8A00_0000), // logical shifted register
     (0x3F00_0000, 0x3900_0000), // ldr, str unsigned offset
+    (0x1F80_0000, 0x1200_0000), // logical with an immediate
+    (0x1F80_0000, 0x1300_0000), // bit-field moves
+    (0x3FE0_0800, 0x1A80_0000), // conditional select
+    (0x7F00_0000, 0x1B00_0000), // multiply
     (0x3F20_0000, 0x3800_0000), // ldr, str with a signed offset, with and without write-back
     (0x3F20_0C00, 0x3820_0800), // ldr, str with a register offset
     (0x7E00_0000, 0x2800_0000), // ldp, stp
@@ -49,7 +53,7 @@ fn word(rng: &mut XorShift, pattern: usize) -> u32 {
     let (mask, value) = PATTERNS[pattern];
     let mut w = (rng.next() as u32 & !mask) | value;
     // Bias the three register fields towards the interesting registers.
-    for lo in [0, 5, 16] {
+    for lo in [0, 5, 10, 16] {
         if rng.next() % 2 == 0 && (mask >> lo) & 0x1F == 0 {
             let r = REGS[(rng.next() % REGS.len() as u64) as usize];
             w = (w & !(0x1F << lo)) | (r << lo);

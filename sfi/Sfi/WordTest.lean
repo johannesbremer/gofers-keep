@@ -83,6 +83,36 @@ example : decode 0x0a06a0a4#32 = none := by decide
 -- Refused: a 32-bit `movz` into the upper half, which no CPU has
 example : decode 0x52c00020#32 = none := by decide
 
+-- More arithmetic.
+-- orr w11, w11, #0x30
+example : decode 0x321c056b#32 = some (.alu 0x321c056b 11 11 11) := by decide
+-- and x0, x1, #0xff
+example : decode 0x92401c20#32 = some (.alu 0x92401c20 0 1 1) := by decide
+-- tst x0, #1
+example : decode 0xf240001f#32 = some (.alu 0xf240001f XZR 0 0) := by decide
+-- lsr x10, x10, #3
+example : decode 0xd343fd4a#32 = some (.alu 0xd343fd4a 10 10 10) := by decide
+-- sxtw x0, w1
+example : decode 0x93407c20#32 = some (.alu 0x93407c20 0 1 1) := by decide
+-- cset w0, eq
+example : decode 0x1a9f17e0#32 = some (.alu 0x1a9f17e0 0 XZR XZR) := by decide
+-- csel x0, x1, x2, ne
+example : decode 0x9a821020#32 = some (.alu 0x9a821020 0 1 2) := by decide
+-- msub w11, w10, w19, w0
+example : decode 0x1b13814b#32 = some (.alu 0x1b13814b 11 10 19) := by decide
+-- umulh x10, x0, x9
+example : decode 0x9bc97c0a#32 = some (.alu 0x9bc97c0a 10 0 9) := by decide
+-- mul x0, x1, x2
+example : decode 0x9b027c20#32 = some (.alu 0x9b027c20 0 1 2) := by decide
+-- Refused: and sp, x0, #0xff
+example : decode 0x92401c1f#32 = none := by decide
+-- Refused: a 32-bit `orr` with a 64-bit mask, which no CPU has
+example : decode 0x325c056b#32 = none := by decide
+-- Refused: a bit-field move with an operation that does not exist
+example : decode 0xf343fd4a#32 = none := by decide
+-- Refused: a high multiplication with a fourth register, which no CPU has
+example : decode 0x9b420020#32 = none := by decide
+
 -- Refused: svc #0
 example : decode 0xd4000001#32 = none := by decide
 -- Refused: add x0, sp, #8

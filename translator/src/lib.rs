@@ -43,7 +43,10 @@
 //!
 //! In their 64-bit and 32-bit forms: `movz`, `movn`, `movk`; `add`, `sub`
 //! and their flag-setting forms with an immediate or a shifted register;
-//! the logical operations with a shifted register; `cbz`, `cbnz`. Loads and
+//! the logical operations with a shifted register or an immediate; moves of
+//! bit fields, which include shifts by a constant and sign and zero
+//! extension; conditional select; multiply-add and the long and high
+//! multiplications; `cbz`, `cbnz`. Loads and
 //! stores, zero-extending, any size, with an unsigned offset, a signed
 //! offset, a register offset, and with the address written back before or
 //! after; pairs of registers; `adr`, `adrp`; `b`, `bl`, `b.cond`, `br`,
@@ -376,6 +379,41 @@ fn unsupported(o: &mut Out, pc: u64) {
     o.b(o.entries.unsupported);
 }
 
+/// An instruction that reads the registers in the five-bit fields at bit
+/// positions `sources` and writes the register in the field at bit 0, where
+/// 31 means the zero register in all of them, or in the destination the
+/// stack pointer if `d31` says so. The instruction is emitted as it is, with
+/// the registers that live in memory replaced by scratch registers.
+///
+/// Returns false, with nothing emitted, if more than two different source
+/// registers live in memory: there are two scratch registers.
+fn arith(o: &mut Out, w: u32, sources: &[u32], d31: R31) -> bool {
+    let mut loaded: Vec<(u32, u32)> = Vec::new();
+    for &lo in sources {
+        let r = fld(w, lo, 5);
+        if r != 31 && in_memory(r) && !loaded.iter().any(|(g, _)| *g == r) {
+            if loaded.len() == 2 {
+                return false;
+            }
+            loaded.push((r, [T0, T1][loaded.len()]));
+        }
+    }
+    let mut word = w;
+    for (r, scratch) in &loaded {
+        o.load_ctx(*scratch, slot(*r));
+        for &lo in sources {
+            if fld(w, lo, 5) == *r {
+                word = with_fld(word, lo, 5, *scratch);
+            }
+        }
+    }
+    let rd = fld(w, 0, 5);
+    let d = o.dest(rd, d31);
+    o.emit(with_fld(word, 0, 5, d));
+    o.finish(rd, d31);
+    true
+}
+
 /// Translate the guest instruction `w` at guest address `pc`. Returns
 /// whether the block goes on after it.
 fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
@@ -423,6 +461,40 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         o.emit(with_fld(with_fld(with_fld(w, 16, 5, m), 5, 5, n), 0, 5, d));
         o.finish(rd, R31::Zr);
         return true;
+    }
+    // and, orr, eor, ands xd, xn, #mask
+    if w & 0x1F80_0000 == 0x1200_0000 && (is64 || fld(w, 22, 1) == 0) {
+        let d31 = if fld(w, 29, 2) == 3 { R31::Zr } else { R31::Sp };
+        if arith(o, w, &[5], d31) {
+            return true;
+        }
+    }
+    // sbfm, bfm, ubfm xd, xn, #immr, #imms
+    if w & 0x1F80_0000 == 0x1300_0000
+        && fld(w, 29, 2) != 3
+        && fld(w, 31, 1) == fld(w, 22, 1)
+        && (is64 || (fld(w, 16, 6) < 32 && fld(w, 10, 6) < 32))
+    {
+        // bfm keeps the other bits of xd, so it reads xd too. The field at
+        // bit 0 comes first, so that a destination in memory is loaded into
+        // the scratch register it is written through.
+        let sources: &[u32] = if fld(w, 29, 2) == 1 { &[0, 5] } else { &[5] };
+        if arith(o, w, sources, R31::Zr) {
+            return true;
+        }
+    }
+    // csel, csinc, csinv, csneg xd, xn, xm, cond
+    if w & 0x3FE0_0800 == 0x1A80_0000 && arith(o, w, &[5, 16], R31::Zr) {
+        return true;
+    }
+    // madd, msub xd, xn, xm, xa and the long and high multiplications
+    if w & 0x7F00_0000 == 0x1B00_0000 {
+        let op = fld(w, 21, 3);
+        let high = (op == 2 || op == 6) && fld(w, 15, 1) == 0 && fld(w, 10, 5) == 31;
+        if (op == 0 || (is64 && (op == 1 || op == 5 || high))) && arith(o, w, &[5, 16, 10], R31::Zr)
+        {
+            return true;
+        }
     }
     // ldr, str (any size, zero-extending) xt, [xn, #off]
     if w & 0x3F00_0000 == 0x3900_0000 && fld(w, 22, 2) <= 1 {

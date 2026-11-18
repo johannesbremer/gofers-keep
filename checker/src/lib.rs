@@ -410,6 +410,72 @@ pub fn decode(w: u32) -> Option<Instr> {
             c: w,
             off: br_off(w, 5, 19),
         })
+    // More arithmetic, in 64-bit and 32-bit forms. All of it writes one
+    // register, or the flags.
+    // and/orr/eor xd, xn, #mask   and   ands xd, xn, #mask
+    } else if w & 0x1F800000 == 0x12000000 {
+        if fld(w, 31, 1) == 0 && fld(w, 22, 1) == 1 {
+            None
+        } else if fld(w, 29, 2) == 3 {
+            Some(Instr::Alu {
+                op: w,
+                d: reg_zr(w, 0),
+                a: reg_zr(w, 5),
+                b: reg_zr(w, 5),
+            })
+        } else {
+            match reg_sp(w, 0) {
+                Some(d) => Some(Instr::Alu {
+                    op: w,
+                    d,
+                    a: reg_zr(w, 5),
+                    b: reg_zr(w, 5),
+                }),
+                None => None,
+            }
+        }
+    // sbfm/bfm/ubfm xd, xn, #immr, #imms: shifts by a constant, sign and
+    // zero extension, moves of bit fields
+    } else if w & 0x1F800000 == 0x13000000 {
+        if fld(w, 29, 2) == 3 || fld(w, 31, 1) != fld(w, 22, 1) {
+            None
+        } else if fld(w, 31, 1) == 0 && (fld(w, 16, 6) >= 32 || fld(w, 10, 6) >= 32) {
+            None
+        } else {
+            Some(Instr::Alu {
+                op: w,
+                d: reg_zr(w, 0),
+                a: reg_zr(w, 5),
+                b: reg_zr(w, 5),
+            })
+        }
+    // csel/csinc/csinv/csneg xd, xn, xm, cond
+    } else if w & 0x3FE00800 == 0x1A800000 {
+        Some(Instr::Alu {
+            op: w,
+            d: reg_zr(w, 0),
+            a: reg_zr(w, 5),
+            b: reg_zr(w, 16),
+        })
+    // madd/msub xd, xn, xm, xa   and the long and high multiplications
+    } else if w & 0x7F000000 == 0x1B000000 {
+        if fld(w, 21, 3) == 0
+            || (fld(w, 31, 1) == 1
+                && (fld(w, 21, 3) == 1
+                    || fld(w, 21, 3) == 5
+                    || ((fld(w, 21, 3) == 2 || fld(w, 21, 3) == 6)
+                        && fld(w, 15, 1) == 0
+                        && fld(w, 10, 5) == 31)))
+        {
+            Some(Instr::Alu {
+                op: w,
+                d: reg_zr(w, 0),
+                a: reg_zr(w, 5),
+                b: reg_zr(w, 16),
+            })
+        } else {
+            None
+        }
     } else {
         None
     }

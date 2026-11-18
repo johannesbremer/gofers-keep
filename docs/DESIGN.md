@@ -123,7 +123,7 @@ its sandbox.
 
 | Guarantee | State |
 |---|---|
-| Confinement: code the checker accepts loads and stores only inside the tenant's region; an access to the guard zone or to unmapped memory of the region faults | Proven on a toy machine ([sfi/](../sfi)) and on the Arm64 engine's arm64 semantics ([sfi-arm64/](../sfi-arm64)), for a whitelist of 21 encodings. On arm64 the theorem covers what a step changes; reads are covered for loads only |
+| Confinement: code the checker accepts loads and stores only inside the tenant's region; an access to the guard zone or to unmapped memory of the region faults | Proven on a toy machine ([sfi/](../sfi)) and on the Arm64 engine's arm64 semantics ([sfi-arm64/](../sfi-arm64)), for a whitelist of 25 encodings. On arm64 the theorem covers what a step changes; reads are covered for loads only |
 | Control: accepted code runs only instructions of the code cache and leaves only through the nucleus's entry points | Same |
 | Code cache: only accepted instructions get in, at any time, in any interleaving with running tenant code | Same, for the model's `install`. That sandboxed code cannot write the cache is a host assumption |
 | Calls: the core checks every call from the sandbox, never panics, and refuses what is out of range | Proven for the current core ([refinement/](../refinement)). That its host calls touch only the tenant's own resources is not stated yet |
@@ -187,7 +187,7 @@ What that means for the existing proofs. None is deleted yet.
 | Part | Method |
 |---|---|
 | Checker rules | Lean: a toy machine in `sfi/`, and the Arm64 engine's model of the real instruction set in `sfi-arm64/` |
-| Checker code | Rust (`checker/`), translated by Aeneas and proven to decide as the Lean rules. Done for a whitelist of 21 encodings |
+| Checker code | Rust (`checker/`), translated by Aeneas and proven to decide as the Lean rules. Done for a whitelist of 25 encodings |
 | Trampolines | Machine-code proofs in the paper's style |
 | Nucleus core against its model | Proven with Aeneas, and tested on every `cargo test` |
 | Translator, shim, Sentry | Not proven. Tested |
@@ -234,7 +234,12 @@ Mathlib. Only `aarch64-darwin` is set up so far.
 ## Trusted assumptions
 
 - **The instruction-set model matches the CPU.** This includes that a load
-  or store which touches unmapped memory faults.
+  or store which touches unmapped memory faults, and that the CPU does not
+  execute a word the model does not decode. The second matters for one
+  kind of word: a logical instruction with an immediate whose bit mask
+  does not exist, which the checker accepts and the model refuses. For
+  every other whitelist entry the model is proven to decode what the
+  checker accepts.
 - **The host OS.** It separates processes, and its calls behave as the
   nucleus expects: memory mapping and protection, threads, fault delivery.
   In particular, sandboxed code cannot write the code cache.
@@ -316,7 +321,7 @@ proven end to end, on macOS on Apple Silicon first, since that is the
 machine at hand.
 
 1. **The checker for real instruction words.** Done. `checker/` takes
-   32-bit words and decides, for a whitelist of 21 encodings. The translator
+   32-bit words and decides, for a whitelist of 25 encodings. The translator
    rewrites everything, so the checker only has to accept what the
    translator emits, not everything a compiler emits. `sfi/Sfi/Word.lean`
    decodes the same words in Lean, and `refinement/CheckerProof/` proves
@@ -350,7 +355,7 @@ machine at hand.
    The theorem's invariant describes a process of this shape (see 3).
 3. **The real instruction set under the proof.** Done for the whitelist.
    `sfi-arm64/` proves, on the trusted arm64 model of the paper's Arm64
-   engine, that the checker's decoder agrees with the engine's for all 21
+   engine, that the checker's decoder agrees with the engine's for all 25
    encodings and that accepted code is confined, over single steps and over
    runs with code replacement and the host overwriting `x18`. Only the
    engine's core library is needed. Lake fetches it at a pinned commit, and
@@ -371,6 +376,19 @@ machine at hand.
    - Entry into the nucleus, which the main theorems leave out.
 4. **Grow the whitelist and the nucleus's services** until a static C
    program runs, then threads and signals, then the shim and the Sentry.
+   A first C program runs: without a C library and without floating point,
+   compiled with `-O1`. For it the whitelist grew from 16 to 25 encodings
+   (32-bit forms, logical with an immediate, moves of bit fields,
+   conditional select, multiply). What a compiler emits beyond the
+   whitelist the translator builds from it: pairs, signed and register
+   offsets, write-back. Open:
+   - Division, shifts by a register, conditional compare, and the other
+     arithmetic a compiler uses. Each new entry goes through the rules, the
+     arm64 proof, the Rust checker and its proof.
+   - Loads that sign-extend, which the translator can now build from a
+     load and a bit-field move.
+   - A C library (musl): its start-up code, more system calls, and
+     floating point and SIMD registers, which are not on the whitelist.
 5. **The entry code at machine-code level.** Done for the first entry and
    for an entry and back.
    `sfi-arm64/SfiArm64/Entry.lean` runs the entry slot and the 10

@@ -81,7 +81,7 @@ def gate.Gate.impl.layout
 @[global_simps, irreducible] def DATA_SIZE : Std.U64 := 4294967296#u64
 
 /-- [checker::mode_ok]:
-    Source: 'src/lib.rs', lines 460:0-468:1 -/
+    Source: 'src/lib.rs', lines 526:0-534:1 -/
 def mode_ok (l : Layout) (m : Mode) : Result Bool := do
   match m with
   | Mode.Imm b off =>
@@ -133,7 +133,7 @@ def mode_ok (l : Layout) (m : Mode) : Result Bool := do
 @[global_simps, irreducible] def CODE_SIZE : Std.U64 := 17179869184#u64
 
 /-- [checker::valid_pc]:
-    Source: 'src/lib.rs', lines 424:0-426:1
+    Source: 'src/lib.rs', lines 490:0-492:1
     Visibility: public -/
 def valid_pc (l : Layout) (a : Std.U64) : Result Bool := do
   if a >= l.code_base
@@ -146,7 +146,7 @@ def valid_pc (l : Layout) (a : Std.U64) : Result Bool := do
   else ok false
 
 /-- [checker::target_ok]:
-    Source: 'src/lib.rs', lines 438:0-455:1 -/
+    Source: 'src/lib.rs', lines 504:0-521:1 -/
 def target_ok (l : Layout) (a : Std.U64) (off : Std.I64) : Result Bool := do
   if off >= 0#i64
   then
@@ -167,7 +167,7 @@ def target_ok (l : Layout) (a : Std.U64) (off : Std.I64) : Result Bool := do
     else valid_pc l 0#u64
 
 /-- [checker::fall]:
-    Source: 'src/lib.rs', lines 429:0-435:1 -/
+    Source: 'src/lib.rs', lines 495:0-501:1 -/
 def fall (l : Layout) (a : Std.U64) : Result Bool := do
   if a > 18446744073709551611#u64
   then ok false
@@ -200,7 +200,7 @@ def fall (l : Layout) (a : Std.U64) : Result Bool := do
 @[global_simps, irreducible] def RT : Std.U32 := 24#u32
 
 /-- [checker::reserved]:
-    Source: 'src/lib.rs', lines 419:0-421:1 -/
+    Source: 'src/lib.rs', lines 485:0-487:1 -/
 def reserved (r : Std.U32) : Result Bool := do
   if r = RT
   then ok true
@@ -224,7 +224,7 @@ def reserved (r : Std.U32) : Result Bool := do
                  else ok (r = SP)
 
 /-- [checker::accepts]:
-    Source: 'src/lib.rs', lines 471:0-508:1
+    Source: 'src/lib.rs', lines 537:0-574:1
     Visibility: public -/
 def accepts (l : Layout) (a : Std.U64) (i : Instr) : Result Bool := do
   match i with
@@ -382,7 +382,7 @@ def reg_sp (w : Std.U32) (lo : Std.U32) : Result (Option Std.U32) := do
   else ok (some r)
 
 /-- [checker::decode]:
-    Source: 'src/lib.rs', lines 202:0-416:1
+    Source: 'src/lib.rs', lines 202:0-482:1
     Visibility: public -/
 def decode (w : Std.U32) : Result (Option Instr) := do
   let i ← lift (w &&& 4292927488#u32)
@@ -581,10 +581,197 @@ def decode (w : Std.U32) : Result (Option Instr) := do
                                         then
                                           let i19 ← br_off w 5#u32 19#u32
                                           ok (some (Instr.Bcond w i19))
-                                        else ok none
+                                        else
+                                          let i19 ←
+                                            lift (w &&& 528482304#u32)
+                                          if i19 = 301989888#u32
+                                          then
+                                            let i20 ← fld w 31#u32 1#u32
+                                            if i20 = 0#u32
+                                            then
+                                              let i21 ← fld w 22#u32 1#u32
+                                              if i21 = 1#u32
+                                              then ok none
+                                              else
+                                                let i22 ← fld w 29#u32 2#u32
+                                                if i22 = 3#u32
+                                                then
+                                                  let i23 ← reg_zr w 0#u32
+                                                  let i24 ← reg_zr w 5#u32
+                                                  ok (some (Instr.Alu w i23 i24
+                                                    i24))
+                                                else
+                                                  let o ← reg_sp w 0#u32
+                                                  match o with
+                                                  | none => ok none
+                                                  | some d =>
+                                                    let i23 ← reg_zr w 5#u32
+                                                    ok (some (Instr.Alu w d i23
+                                                      i23))
+                                            else
+                                              let i21 ← fld w 29#u32 2#u32
+                                              if i21 = 3#u32
+                                              then
+                                                let i22 ← reg_zr w 0#u32
+                                                let i23 ← reg_zr w 5#u32
+                                                ok (some (Instr.Alu w i22 i23
+                                                  i23))
+                                              else
+                                                let o ← reg_sp w 0#u32
+                                                match o with
+                                                | none => ok none
+                                                | some d =>
+                                                  let i22 ← reg_zr w 5#u32
+                                                  ok (some (Instr.Alu w d i22
+                                                    i22))
+                                          else
+                                            let i20 ←
+                                              lift (w &&& 528482304#u32)
+                                            if i20 = 318767104#u32
+                                            then
+                                              let i21 ← fld w 29#u32 2#u32
+                                              if i21 = 3#u32
+                                              then ok none
+                                              else
+                                                let i22 ← fld w 31#u32 1#u32
+                                                let i23 ← fld w 22#u32 1#u32
+                                                if i22 != i23
+                                                then ok none
+                                                else
+                                                  if i22 = 0#u32
+                                                  then
+                                                    let i24 ←
+                                                      fld w 16#u32 6#u32
+                                                    if i24 >= 32#u32
+                                                    then ok none
+                                                    else
+                                                      let i25 ←
+                                                        fld w 10#u32 6#u32
+                                                      if i25 >= 32#u32
+                                                      then ok none
+                                                      else
+                                                        let i26 ←
+                                                          reg_zr w 0#u32
+                                                        let i27 ←
+                                                          reg_zr w 5#u32
+                                                        ok (some (Instr.Alu w
+                                                          i26 i27 i27))
+                                                  else
+                                                    let i24 ← reg_zr w 0#u32
+                                                    let i25 ← reg_zr w 5#u32
+                                                    ok (some (Instr.Alu w i24
+                                                      i25 i25))
+                                            else
+                                              let i21 ←
+                                                lift (w &&& 1071646720#u32)
+                                              if i21 = 444596224#u32
+                                              then
+                                                let i22 ← reg_zr w 0#u32
+                                                let i23 ← reg_zr w 5#u32
+                                                let i24 ← reg_zr w 16#u32
+                                                ok (some (Instr.Alu w i22 i23
+                                                  i24))
+                                              else
+                                                let i22 ←
+                                                  lift (w &&& 2130706432#u32)
+                                                if i22 = 452984832#u32
+                                                then
+                                                  let i23 ←
+                                                    fld w 21#u32 3#u32
+                                                  if i23 = 0#u32
+                                                  then
+                                                    let i24 ← reg_zr w 0#u32
+                                                    let i25 ← reg_zr w 5#u32
+                                                    let i26 ← reg_zr w 16#u32
+                                                    ok (some (Instr.Alu w i24
+                                                      i25 i26))
+                                                  else
+                                                    let i24 ←
+                                                      fld w 31#u32 1#u32
+                                                    if i24 = 1#u32
+                                                    then
+                                                      if i23 = 1#u32
+                                                      then
+                                                        let i25 ←
+                                                          reg_zr w 0#u32
+                                                        let i26 ←
+                                                          reg_zr w 5#u32
+                                                        let i27 ←
+                                                          reg_zr w 16#u32
+                                                        ok (some (Instr.Alu w
+                                                          i25 i26 i27))
+                                                      else
+                                                        if i23 = 5#u32
+                                                        then
+                                                          let i25 ←
+                                                            reg_zr w 0#u32
+                                                          let i26 ←
+                                                            reg_zr w 5#u32
+                                                          let i27 ←
+                                                            reg_zr w 16#u32
+                                                          ok (some (Instr.Alu w
+                                                            i25 i26 i27))
+                                                        else
+                                                          if i23 = 2#u32
+                                                          then
+                                                            let i25 ←
+                                                              fld w 15#u32
+                                                                1#u32
+                                                            if i25 = 0#u32
+                                                            then
+                                                              let i26 ←
+                                                                fld w 10#u32
+                                                                  5#u32
+                                                              if i26 = 31#u32
+                                                              then
+                                                                let i27 ←
+                                                                  reg_zr w
+                                                                    0#u32
+                                                                let i28 ←
+                                                                  reg_zr w
+                                                                    5#u32
+                                                                let i29 ←
+                                                                  reg_zr w
+                                                                    16#u32
+                                                                ok (some
+                                                                  (Instr.Alu w
+                                                                  i27 i28 i29))
+                                                              else ok none
+                                                            else ok none
+                                                          else
+                                                            if i23 = 6#u32
+                                                            then
+                                                              let i25 ←
+                                                                fld w 15#u32
+                                                                  1#u32
+                                                              if i25 = 0#u32
+                                                              then
+                                                                let i26 ←
+                                                                  fld w 10#u32
+                                                                    5#u32
+                                                                if i26 = 31#u32
+                                                                then
+                                                                  let i27 ←
+                                                                    reg_zr w
+                                                                    0#u32
+                                                                  let i28 ←
+                                                                    reg_zr w
+                                                                    5#u32
+                                                                  let i29 ←
+                                                                    reg_zr w
+                                                                    16#u32
+                                                                  ok (some
+                                                                    (Instr.Alu
+                                                                    w i27 i28
+                                                                    i29))
+                                                                else ok none
+                                                              else ok none
+                                                            else ok none
+                                                    else ok none
+                                                else ok none
 
 /-- [checker::accepts_word]:
-    Source: 'src/lib.rs', lines 513:0-518:1
+    Source: 'src/lib.rs', lines 579:0-584:1
     Visibility: public -/
 def accepts_word (l : Layout) (a : Std.U64) (w : Std.U32) : Result Bool := do
   let o ← decode w
@@ -593,7 +780,7 @@ def accepts_word (l : Layout) (a : Std.U64) (w : Std.U32) : Result Bool := do
   | some i => accepts l a i
 
 /-- [checker::may_install]:
-    Source: 'src/lib.rs', lines 522:0-524:1
+    Source: 'src/lib.rs', lines 588:0-590:1
     Visibility: public -/
 def may_install (l : Layout) (a : Std.U64) (w : Std.U32) : Result Bool := do
   let b ← valid_pc l a

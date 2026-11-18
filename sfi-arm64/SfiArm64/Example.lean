@@ -89,7 +89,11 @@ theorem exState_steps : ∃ s', Step ({} : Program) exState s' := by
     rw [exMem_read32 (exState_inv ({} : Program)).pc]
     have : Sfi.decode 0xD65F03C0#32 = some .ret := by decide
     simp only [acceptsWord, this, accepts]
-  obtain ⟨j, -, hs⟩ := step_exists exL_fits (noHooks_default exL) (exState_inv _) rfl hw
+  have hdec : Arm64.decode (exState.mem.read32 exState.pc) ≠ none := by
+    show Arm64.decode (exMem.read32 _) ≠ none
+    rw [exMem_read32 (exState_inv ({} : Program)).pc]
+    decide
+  obtain ⟨j, -, hs⟩ := step_exists exL_fits (noHooks_default exL) (exState_inv _) rfl hw hdec
   exact ⟨_, hs⟩
 
 end SfiArm64

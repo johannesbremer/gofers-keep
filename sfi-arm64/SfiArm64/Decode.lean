@@ -51,6 +51,18 @@ inductive Rep : Sfi.Instr → Arm64.Instr → Prop where
   | moveWide (rw : Arm64.RegWidth) (c : Nat) (op : Arm64.MoveWideOp) (d : Sfi.Reg)
       (imm : BitVec 16) (hw : Nat) :
       Rep (.alu c d d d) (.moveWide rw op (xreg d) imm hw)
+  | logicalImm (rw : Arm64.RegWidth) (c : Nat) (op : Arm64.LogicalOp) (d n : Sfi.Reg)
+      (mask : BitVec 64) :
+      Rep (.alu c d n n) (.logicalImm rw op (xreg d) (xreg n) mask)
+  | bitfield (rw : Arm64.RegWidth) (c : Nat) (op : Arm64.BitfieldOp) (d n : Sfi.Reg)
+      (immr imms : Nat) :
+      Rep (.alu c d n n) (.bitfield rw op (xreg d) (xreg n) immr imms)
+  | condSelect (rw : Arm64.RegWidth) (c : Nat) (op : Arm64.CondSelectOp) (d a b : Sfi.Reg)
+      (cond : Arm64.CondCode) :
+      Rep (.alu c d a b) (.condSelect rw op (xreg d) (xreg a) (xreg b) cond)
+  | dataProc3 (rw : Arm64.RegWidth) (c : Nat) (op : Arm64.DataProc3Op) (d a b : Sfi.Reg)
+      (ra : Arm64.Reg) :
+      Rep (.alu c d a b) (.dataProc3 rw op (xreg d) (xreg a) (xreg b) ra)
   | b (off : Int) : Rep (.b off) (.b (BitVec.ofInt 64 off))
   | bl (off : Int) : Rep (.bl off) (.bl (BitVec.ofInt 64 off))
   | bcond (c : Nat) (cc : Arm64.CondCode) (off : Int) :
@@ -412,12 +424,142 @@ theorem decode_cbz32 {w : Word} (h : w &&& 0xFE000000#32 = 0x34000000#32) :
   decode_branch h
   decode_close
 
+/-! ## More arithmetic
+
+For logical instructions with an immediate the checker does not repeat
+every condition of the instruction set: it does not work out whether the
+bit mask exists. So the engine may not decode such a word that the
+checker's decoder reads. Then the machine cannot execute it and halts. -/
+
+/-- Close a goal of the form `e = none ∨ ∃ .., e = some ..`, where `e` is a
+nest of `if` and `match` whose leaves are `none` or the instruction. -/
+macro "decode_leaves" : tactic => `(tactic| (
+  repeat' split
+  all_goals first
+    | exact Or.inl rfl
+    | exact Or.inr ⟨_, _, _, _, rfl⟩
+    | exact Or.inr ⟨_, _, _, rfl⟩
+    | exact Or.inr ⟨_, _, rfl⟩))
+
+/-- `csel/csinc/csinv/csneg` -/
+theorem decode_condSelect {w : Word} (h : w &&& 0x3FE00800#32 = 0x1A800000#32) :
+    ∃ rw op cond, Arm64.decode w =
+      some (.condSelect rw op (xreg (regZr w 0)) (xreg (regZr w 5)) (xreg (regZr w 16)) cond) := by
+  refine ⟨Arm64.RegWidth.ofBool (w.getLsbD 31),
+    Arm64.CondSelectOp.ofBits (w.getLsbD 30) (w.getLsbD 10),
+    Arm64.CondCode.ofBits (w.extractLsb' 12 4), ?_⟩
+  decode_branch h
+
+/-- `sbfm/bfm/ubfm`: shifts by a constant, extensions, bit-field moves -/
+theorem decode_bitfield {w : Word} (h : w &&& 0x1F800000#32 = 0x13000000#32)
+    (hop : fld w 29 2 ≠ 3) (hn : fld w 31 1 = fld w 22 1)
+    (h32 : fld w 31 1 = 0 → fld w 16 6 < 32 ∧ fld w 10 6 < 32) :
+    ∃ rw op immr imms, Arm64.decode w =
+      some (.bitfield rw op (xreg (regZr w 0)) (xreg (regZr w 5)) immr imms) := by
+  decode_branch h
+  rw [fld_bit w 31, fld_bit w 22]
+  have l31 : fld w 31 1 < 2 := BitVec.isLt _
+  have l22 : fld w 22 1 < 2 := BitVec.isLt _
+  have l29 : fld w 29 2 < 4 := BitVec.isLt _
+  unfold fld at *
+  generalize (w.extractLsb' 31 1).toNat = s31 at *
+  generalize (w.extractLsb' 22 1).toNat = s22 at *
+  generalize (w.extractLsb' 29 2).toNat = opc at *
+  generalize (w.extractLsb' 16 6).toNat = immr at *
+  generalize (w.extractLsb' 10 6).toNat = imms at *
+  have c31 : s31 = 0 ∨ s31 = 1 := by omega
+  have copc : opc = 0 ∨ opc = 1 ∨ opc = 2 := by omega
+  rcases c31 with rfl | rfl <;> rcases copc with rfl | rfl | rfl <;> subst hn
+  all_goals first
+    | (simp; done)
+    | (obtain ⟨hr, hs⟩ := h32 rfl
+       simp
+       exact ⟨hr, hs⟩)
+
+/-- `and/orr/eor xd, xn, #mask` -/
+theorem decode_logicalImm {w : Word} {d : Sfi.Reg} (h : w &&& 0x1F800000#32 = 0x12000000#32)
+    (hop : fld w 29 2 ≠ 3) (hd : regSp w 0 = some d) :
+    Arm64.decode w = none ∨ ∃ rw op mask, Arm64.decode w =
+      some (.logicalImm rw op (xreg d) (xreg (regZr w 5)) mask) := by
+  have hop' : (w.extractLsb' 29 2 == 3#2) = false := by
+    apply Bool.eq_false_iff.mpr
+    intro hc
+    exact hop (by rw [fld, beq_iff_eq.mp hc]; rfl)
+  decode_branch h with fromSP_eq hd, hop'
+  decode_leaves
+
+/-- `ands xd, xn, #mask` -/
+theorem decode_logicalImmS {w : Word} (h : w &&& 0x1F800000#32 = 0x12000000#32)
+    (hop : fld w 29 2 = 3) :
+    Arm64.decode w = none ∨ ∃ rw op mask, Arm64.decode w =
+      some (.logicalImm rw op (xreg (regZr w 0)) (xreg (regZr w 5)) mask) := by
+  have hop' : (w.extractLsb' 29 2 == 3#2) = true := by
+    rw [beq_iff_eq, fld_eq hop]
+  decode_branch h with hop'
+  decode_leaves
+
+/-- Which words the checker reads and the engine does not: a logical
+instruction with an immediate is refused by the engine only when its bit
+mask does not exist. -/
+theorem decode_logicalImm_none {w : Word} (h : w &&& 0x1F800000#32 = 0x12000000#32)
+    (hN : ¬ (fld w 31 1 = 0 ∧ fld w 22 1 = 1)) (hnone : Arm64.decode w = none) :
+    Arm64.decodeBitMasks (w.getLsbD 22) (w.extractLsb' 10 6) (w.extractLsb' 16 6) = none := by
+  have hb : (!w.getLsbD 31 && w.getLsbD 22) = false := by
+    have l31 : fld w 31 1 < 2 := BitVec.isLt _
+    have l22 : fld w 22 1 < 2 := BitVec.isLt _
+    rw [fld_bit w 31, fld_bit w 22]
+    by_cases c : fld w 31 1 = 1
+    · simp [c]
+    · have c22 : ¬ fld w 22 1 = 1 := by omega
+      simp [c22]
+  revert hnone
+  decode_branch h
+  rw [hb]
+  simp only [Bool.false_eq_true, ↓reduceIte]
+  split
+  · intro _; assumption
+  · intro hc; cases hc
+
+/-- `madd/msub/smaddl/smsubl/smulh/umaddl/umsubl/umulh` -/
+theorem decode_dataProc3 {w : Word} (h : w &&& 0x7F000000#32 = 0x1B000000#32)
+    (hv : fld w 21 3 = 0 ∨
+      (fld w 31 1 = 1 ∧ (fld w 21 3 = 1 ∨ fld w 21 3 = 5 ∨
+        ((fld w 21 3 = 2 ∨ fld w 21 3 = 6) ∧ fld w 15 1 = 0 ∧ fld w 10 5 = 31)))) :
+    ∃ rw op ra, Arm64.decode w =
+      some (.dataProc3 rw op (xreg (regZr w 0)) (xreg (regZr w 5)) (xreg (regZr w 16)) ra) := by
+  decode_branch h
+  rw [fld_bit w 31, fld_bit w 15]
+  have l31 : fld w 31 1 < 2 := BitVec.isLt _
+  have l15 : fld w 15 1 < 2 := BitVec.isLt _
+  have l21 : fld w 21 3 < 8 := BitVec.isLt _
+  have hra : fld w 10 5 = 31 → w.extractLsb' 10 5 = 31#5 := fun e => fld_eq e
+  unfold fld at hv l31 l15 l21 hra ⊢
+  generalize (w.extractLsb' 31 1).toNat = s31 at *
+  generalize (w.extractLsb' 15 1).toNat = s15 at *
+  generalize (w.extractLsb' 21 3).toNat = op at *
+  generalize (w.extractLsb' 10 5).toNat = ra at *
+  have c31 : s31 = 0 ∨ s31 = 1 := by omega
+  have c15 : s15 = 0 ∨ s15 = 1 := by omega
+  have cop : op = 0 ∨ op = 1 ∨ op = 2 ∨ op = 3 ∨ op = 4 ∨ op = 5 ∨ op = 6 ∨ op = 7 := by omega
+  rcases c31 with rfl | rfl <;> rcases c15 with rfl | rfl <;>
+    rcases cop with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  all_goals first
+    | (exfalso; omega)
+    | (simp; done)
+    | (have e := hra (by omega)
+       simp [e]
+       done)
+
 /-! ## All entries together -/
 
 /-- Decoder agreement. If the checker's decoder reads the word `w` as the
 rule instruction `i`, the engine's decoder reads `w` as an instruction that
-`i` stands for. -/
+`i` stands for, or it does not read `w` at all. The second happens for one
+kind of word only: a logical instruction with an immediate whose bit mask
+does not exist. A machine that cannot decode a word does not execute it. -/
 theorem decode_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decode w = some i) :
+    (Arm64.decode w = none ∧ w &&& 0x1F800000#32 = 0x12000000#32 ∧
+      Arm64.decodeBitMasks (w.getLsbD 22) (w.extractLsb' 10 6) (w.extractLsb' 16 6) = none) ∨
     ∃ j, Arm64.decode w = some j ∧ Rep i j := by
   unfold Sfi.decode at h
   by_cases h1 : w &&& 0xFFE0E000#32 = 0x8B204000#32
@@ -426,7 +568,7 @@ theorem decode_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decode w = some i) :
     by_cases hsh : fld w 10 3 ≤ 4
     · simp only [hsh, ↓reduceIte, Option.some.injEq] at h
       subst h
-      exact ⟨_, decode_addUxtw h1 hd hn hsh, .addUxtw ..⟩
+      exact Or.inr ⟨_, decode_addUxtw h1 hd hn hsh, .addUxtw ..⟩
     · simp only [hsh, ↓reduceIte] at h; cases h
   simp only [h1, ↓reduceIte] at h
   by_cases h2 : w &&& 0x3F000000#32 = 0x39000000#32
@@ -435,11 +577,11 @@ theorem decode_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decode w = some i) :
     by_cases ho : fld w 22 2 = 0
     · simp only [ho, ↓reduceIte, Option.some.injEq] at h
       subst h
-      exact ⟨_, decode_strImm h2 hb ho, .str ..⟩
+      exact Or.inr ⟨_, decode_strImm h2 hb ho, .str ..⟩
     by_cases ho' : fld w 22 2 = 1
     · simp only [ho', ↓reduceIte, Option.some.injEq, Nat.succ_ne_self] at h
       subst h
-      exact ⟨_, decode_ldrImm h2 hb ho', .ldr ..⟩
+      exact Or.inr ⟨_, decode_ldrImm h2 hb ho', .ldr ..⟩
     · simp only [ho, ho', ↓reduceIte] at h; cases h
   simp only [h2, ↓reduceIte] at h
   by_cases h3 : w &&& 0x3F20FC00#32 = 0x38204800#32
@@ -448,22 +590,22 @@ theorem decode_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decode w = some i) :
     by_cases ho : fld w 22 2 = 0
     · simp only [ho, ↓reduceIte, Option.some.injEq] at h
       subst h
-      exact ⟨_, decode_strUxtw h3 hb ho, .str ..⟩
+      exact Or.inr ⟨_, decode_strUxtw h3 hb ho, .str ..⟩
     by_cases ho' : fld w 22 2 = 1
     · simp only [ho', ↓reduceIte, Option.some.injEq, Nat.succ_ne_self] at h
       subst h
-      exact ⟨_, decode_ldrUxtw h3 hb ho', .ldr ..⟩
+      exact Or.inr ⟨_, decode_ldrUxtw h3 hb ho', .ldr ..⟩
     · simp only [ho, ho', ↓reduceIte] at h; cases h
   simp only [h3, ↓reduceIte] at h
   by_cases h4 : w &&& 0xFFE0FFE0#32 = 0xAA0003E0#32
   · simp only [h4, ↓reduceIte, Option.some.injEq] at h
     subst h
-    exact ⟨_, decode_mov h4, .mov ..⟩
+    exact Or.inr ⟨_, decode_mov h4, .mov ..⟩
   simp only [h4, ↓reduceIte] at h
   by_cases h5 : w &&& 0x9F000000#32 = 0x8A000000#32
   · simp only [h5, ↓reduceIte, Option.some.injEq] at h
     subst h
-    exact ⟨_, decode_logical h5, .logical ..⟩
+    exact Or.inr ⟨_, decode_logical h5, .logical ..⟩
   simp only [h5, ↓reduceIte] at h
   by_cases h6 : w &&& 0x9F200000#32 = 0x8B000000#32
   · simp only [h6, ↓reduceIte] at h
@@ -471,7 +613,7 @@ theorem decode_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decode w = some i) :
     · simp only [hsh, ↓reduceIte] at h; cases h
     · simp only [hsh, ↓reduceIte, Option.some.injEq] at h
       subst h
-      exact ⟨_, decode_addSubShift h6 hsh, .addSubShift ..⟩
+      exact Or.inr ⟨_, decode_addSubShift h6 hsh, .addSubShift ..⟩
   simp only [h6, ↓reduceIte] at h
   by_cases h7 : w &&& 0x9F800000#32 = 0x91000000#32
   · simp only [h7, ↓reduceIte] at h
@@ -479,10 +621,10 @@ theorem decode_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decode w = some i) :
     by_cases hs : fld w 29 1 = 1
     · simp only [hs, ↓reduceIte, Option.some.injEq] at h
       subst h
-      exact ⟨_, decode_addSubImmS h7 hn hs, .addSubImm ..⟩
+      exact Or.inr ⟨_, decode_addSubImmS h7 hn hs, .addSubImm ..⟩
     · simp only [hs, ↓reduceIte] at h
       cases hd : regSp w 0 <;> simp only [hd] at h <;> try cases h
-      exact ⟨_, decode_addSubImm h7 hn hs hd, .addSubImm ..⟩
+      exact Or.inr ⟨_, decode_addSubImm h7 hn hs hd, .addSubImm ..⟩
   simp only [h7, ↓reduceIte] at h
   by_cases h8 : w &&& 0x9F800000#32 = 0x92800000#32
   · simp only [h8, ↓reduceIte] at h
@@ -490,50 +632,50 @@ theorem decode_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decode w = some i) :
     · simp only [ho, ↓reduceIte] at h; cases h
     · simp only [ho, ↓reduceIte, Option.some.injEq] at h
       subst h
-      exact ⟨_, decode_moveWide h8 ho, .moveWide ..⟩
+      exact Or.inr ⟨_, decode_moveWide h8 ho, .moveWide ..⟩
   simp only [h8, ↓reduceIte] at h
   by_cases h9 : w &&& 0xFC000000#32 = 0x14000000#32
   · simp only [h9, ↓reduceIte, Option.some.injEq] at h
     subst h
-    exact ⟨_, decode_b h9, .b ..⟩
+    exact Or.inr ⟨_, decode_b h9, .b ..⟩
   simp only [h9, ↓reduceIte] at h
   by_cases h10 : w &&& 0xFC000000#32 = 0x94000000#32
   · simp only [h10, ↓reduceIte, Option.some.injEq] at h
     subst h
-    exact ⟨_, decode_bl h10, .bl ..⟩
+    exact Or.inr ⟨_, decode_bl h10, .bl ..⟩
   simp only [h10, ↓reduceIte] at h
   by_cases h11 : w &&& 0xFF000010#32 = 0x54000000#32
   · simp only [h11, ↓reduceIte, Option.some.injEq] at h
     subst h
-    exact ⟨_, decode_bcond h11, .bcond ..⟩
+    exact Or.inr ⟨_, decode_bcond h11, .bcond ..⟩
   simp only [h11, ↓reduceIte] at h
   by_cases h12 : w &&& 0xFE000000#32 = 0xB4000000#32
   · simp only [h12, ↓reduceIte, Option.some.injEq] at h
     subst h
-    exact ⟨_, decode_cbz h12, .cbz ..⟩
+    exact Or.inr ⟨_, decode_cbz h12, .cbz ..⟩
   simp only [h12, ↓reduceIte] at h
   by_cases h13 : w &&& 0xFFFFFC1F#32 = 0xD61F0000#32
   · simp only [h13, ↓reduceIte, Option.some.injEq] at h
     subst h
-    exact ⟨_, decode_br h13, .br ..⟩
+    exact Or.inr ⟨_, decode_br h13, .br ..⟩
   simp only [h13, ↓reduceIte] at h
   by_cases h14 : w &&& 0xFFFFFC1F#32 = 0xD63F0000#32
   · simp only [h14, ↓reduceIte, Option.some.injEq] at h
     subst h
-    exact ⟨_, decode_blr h14, .blr ..⟩
+    exact Or.inr ⟨_, decode_blr h14, .blr ..⟩
   simp only [h14, ↓reduceIte] at h
   by_cases h15 : w = 0xD65F03C0#32
   · simp only [h15, ↓reduceIte, Option.some.injEq] at h
     subst h
     subst h15
-    exact ⟨_, decode_ret, .ret⟩
+    exact Or.inr ⟨_, decode_ret, .ret⟩
   simp only [h15, ↓reduceIte] at h
   by_cases h16 : w &&& 0x9F000000#32 = 0x0A000000#32
   · simp only [h16, ↓reduceIte] at h
     by_cases hamt : fld w 10 6 < 32
     · simp only [hamt, ↓reduceIte, Option.some.injEq] at h
       subst h
-      exact ⟨_, decode_logical32 h16 hamt, .logical ..⟩
+      exact Or.inr ⟨_, decode_logical32 h16 hamt, .logical ..⟩
     · simp only [hamt, ↓reduceIte] at h; cases h
   simp only [h16, ↓reduceIte] at h
   by_cases h17 : w &&& 0x9F200000#32 = 0x0B000000#32
@@ -544,7 +686,7 @@ theorem decode_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decode w = some i) :
       by_cases hamt : fld w 10 6 < 32
       · simp only [hamt, ↓reduceIte, Option.some.injEq] at h
         subst h
-        exact ⟨_, decode_addSubShift32 h17 hsh hamt, .addSubShift ..⟩
+        exact Or.inr ⟨_, decode_addSubShift32 h17 hsh hamt, .addSubShift ..⟩
       · simp only [hamt, ↓reduceIte] at h; cases h
   simp only [h17, ↓reduceIte] at h
   by_cases h18 : w &&& 0x9F800000#32 = 0x11000000#32
@@ -553,10 +695,10 @@ theorem decode_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decode w = some i) :
     by_cases hs : fld w 29 1 = 1
     · simp only [hs, ↓reduceIte, Option.some.injEq] at h
       subst h
-      exact ⟨_, decode_addSubImmS32 h18 hn hs, .addSubImm ..⟩
+      exact Or.inr ⟨_, decode_addSubImmS32 h18 hn hs, .addSubImm ..⟩
     · simp only [hs, ↓reduceIte] at h
       cases hd : regSp w 0 <;> simp only [hd] at h <;> try cases h
-      exact ⟨_, decode_addSubImm32 h18 hn hs hd, .addSubImm ..⟩
+      exact Or.inr ⟨_, decode_addSubImm32 h18 hn hs hd, .addSubImm ..⟩
   simp only [h18, ↓reduceIte] at h
   by_cases h19 : w &&& 0x9F800000#32 = 0x12800000#32
   · simp only [h19, ↓reduceIte] at h
@@ -566,24 +708,74 @@ theorem decode_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decode w = some i) :
       by_cases hhw : fld w 21 2 < 2
       · simp only [hhw, ↓reduceIte, Option.some.injEq] at h
         subst h
-        exact ⟨_, decode_moveWide32 h19 ho hhw, .moveWide ..⟩
+        exact Or.inr ⟨_, decode_moveWide32 h19 ho hhw, .moveWide ..⟩
       · simp only [hhw, ↓reduceIte] at h; cases h
   simp only [h19, ↓reduceIte] at h
   by_cases h20 : w &&& 0xFE000000#32 = 0x34000000#32
   · simp only [h20, ↓reduceIte, Option.some.injEq] at h
     subst h
-    exact ⟨_, decode_cbz32 h20, .cbz ..⟩
-  · simp only [h20, ↓reduceIte] at h; cases h
+    exact Or.inr ⟨_, decode_cbz32 h20, .cbz ..⟩
+  simp only [h20, ↓reduceIte] at h
+  by_cases h21 : w &&& 0x1F800000#32 = 0x12000000#32
+  · simp only [h21, ↓reduceIte] at h
+    split at h
+    · cases h
+    rename_i hN
+    by_cases hop : fld w 29 2 = 3
+    · simp only [hop, ↓reduceIte, Option.some.injEq] at h
+      subst h
+      rcases decode_logicalImmS h21 hop with hn | ⟨rw, op, mask, hj⟩
+      · exact Or.inl ⟨hn, h21, decode_logicalImm_none h21 hN hn⟩
+      · exact Or.inr ⟨_, hj, .logicalImm ..⟩
+    · simp only [hop, ↓reduceIte] at h
+      cases hd : regSp w 0 <;> simp only [hd] at h <;> try cases h
+      rcases decode_logicalImm h21 hop hd with hn | ⟨rw, op, mask, hj⟩
+      · exact Or.inl ⟨hn, h21, decode_logicalImm_none h21 hN hn⟩
+      · exact Or.inr ⟨_, hj, .logicalImm ..⟩
+  simp only [h21, ↓reduceIte] at h
+  by_cases h22 : w &&& 0x1F800000#32 = 0x13000000#32
+  · simp only [h22, ↓reduceIte] at h
+    split at h
+    · cases h
+    rename_i c1
+    split at h
+    · cases h
+    rename_i c2
+    simp only [Option.some.injEq] at h
+    subst h
+    obtain ⟨rw, op, immr, imms, hj⟩ :=
+      decode_bitfield h22 (by omega) (by omega) (by omega)
+    exact Or.inr ⟨_, hj, .bitfield ..⟩
+  simp only [h22, ↓reduceIte] at h
+  by_cases h23 : w &&& 0x3FE00800#32 = 0x1A800000#32
+  · simp only [h23, ↓reduceIte, Option.some.injEq] at h
+    subst h
+    obtain ⟨rw, op, cond, hj⟩ := decode_condSelect h23
+    exact Or.inr ⟨_, hj, .condSelect ..⟩
+  simp only [h23, ↓reduceIte] at h
+  by_cases h24 : w &&& 0x7F000000#32 = 0x1B000000#32
+  · simp only [h24, ↓reduceIte] at h
+    split at h
+    · next hv =>
+      simp only [Option.some.injEq] at h
+      subst h
+      obtain ⟨rw, op, ra, hj⟩ := decode_dataProc3 h24 hv
+      exact Or.inr ⟨_, hj, .dataProc3 ..⟩
+    · cases h
+  · simp only [h24, ↓reduceIte] at h; cases h
 
-/-- The same for the checker: an accepted word is one the engine decodes, to
-an instruction that an accepted rule instruction stands for. -/
+/-- The same for the checker: an accepted word is one the engine does not
+decode, or decodes to an instruction that an accepted rule instruction
+stands for. -/
 theorem acceptsWord_agree {L : Layout} {a : Nat} {w : Word} (h : acceptsWord L a w = true) :
-    ∃ i j, Sfi.decode w = some i ∧ accepts L a i = true ∧ Arm64.decode w = some j ∧ Rep i j := by
+    Arm64.decode w = none ∨
+      ∃ i j, Sfi.decode w = some i ∧ accepts L a i = true ∧ Arm64.decode w = some j ∧ Rep i j := by
   unfold acceptsWord at h
   split at h
   · next i hi =>
-    obtain ⟨j, hj, hr⟩ := decode_agree hi
-    exact ⟨i, j, hi, h, hj, hr⟩
+    rcases decode_agree hi with ⟨hn, -, -⟩ | ⟨j, hj, hr⟩
+    · exact Or.inl hn
+    · exact Or.inr ⟨i, j, hi, h, hj, hr⟩
   · cases h
 
 end SfiArm64

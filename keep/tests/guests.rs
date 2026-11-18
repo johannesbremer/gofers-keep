@@ -48,6 +48,18 @@ fn hello() {
 }
 
 #[test]
+fn a_c_program() {
+    assert_eq!(
+        run("chello"),
+        (
+            Some(0),
+            "Hello from C!\nfib(20) = 6765\n".into(),
+            String::new()
+        )
+    );
+}
+
+#[test]
 fn registers_stack_and_flags_are_kept() {
     assert_eq!(run("regs"), (Some(0), ".".into(), String::new()));
 }

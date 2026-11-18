@@ -326,6 +326,17 @@ theorem alu_regStep (prog : Program) (s : State) {c : Nat} {d a b : Sfi.Reg} {j 
     exact flags_regStep s rw d res o
   | moveWide rw _ op _ imm hw =>
     exact ⟨_, rfl, rfl, rfl, rfl⟩
+  | logicalImm rw _ op _ _ mask =>
+    simp only [Program.evalInst, Arm64.execInstWithSvc, Arm64.execLogicalImm]
+    generalize Arm64.evalLogical _ _ _ _ _ = r
+    obtain ⟨res, o⟩ := r
+    exact flags_regStep s rw d res o
+  | bitfield rw _ op _ _ immr imms =>
+    exact ⟨_, rfl, rfl, rfl, rfl⟩
+  | condSelect rw _ op _ _ _ cond =>
+    exact ⟨_, rfl, rfl, rfl, rfl⟩
+  | dataProc3 rw _ op _ _ _ ra =>
+    exact ⟨_, rfl, rfl, rfl, rfl⟩
 
 /-- A store that the machine lets through, at an address from an accepted
 addressing mode. -/
@@ -497,6 +508,22 @@ theorem exec_safe {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : I
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
     obtain ⟨v, hstep⟩ := alu_regStep prog s (.moveWide rw c op d imm hw)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
+  | logicalImm rw c op d n mask =>
+    simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (.logicalImm rw c op d n mask)
+    exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
+  | bitfield rw c op d n immr imms =>
+    simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (.bitfield rw c op d n immr imms)
+    exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
+  | condSelect rw c op d a b cond =>
+    simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (.condSelect rw c op d a b cond)
+    exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
+  | dataProc3 rw c op d a b ra =>
+    simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (.dataProc3 rw c op d a b ra)
+    exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
   | b off =>
     simp only [accepts, decide_eq_true_eq] at hacc
     exact regStep_safe h (RegStep.none rfl rfl rfl rfl) (pc_target hL hacc) (writeOk_xzr L _)
@@ -547,39 +574,44 @@ theorem exec_safe {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : I
 theorem decode_zero : Arm64.decode 0#32 = none := by decide
 
 /-- From a state that satisfies the invariant, at a pc that is not a hooked
-entry point and where the word is an accepted one, the engine fetches an
-instruction that an accepted rule instruction stands for. So accepted code
-runs: the step is not a failed fetch. -/
+entry point and where the word is an accepted one: the engine fetches an
+instruction that an accepted rule instruction stands for, or it fetches
+nothing, because it does not decode the word. -/
 theorem fetch_ok {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : Inv prog L s)
     (hx : prog.externAt? s.pc = none)
     (hw : acceptsWord L s.pc.toNat (s.mem.read32 s.pc) = true) :
-    ∃ i j, accepts L s.pc.toNat i = true ∧ Rep i j ∧ prog.fetchMem s.mem s.pc = some j := by
-  obtain ⟨i, j, -, hacc, hj, hr⟩ := acceptsWord_agree hw
-  refine ⟨i, j, hacc, hr, ?_⟩
+    prog.fetchMem s.mem s.pc = none ∨
+      ∃ i j, accepts L s.pc.toNat i = true ∧ Rep i j ∧ prog.fetchMem s.mem s.pc = some j := by
   have hexec : s.mem.canExec s.pc 4 = true := by
     refine (allPerm_iff s.mem _ s.pc 4).mpr fun k hk => ?_
     rw [h.mem.code _ (inCode_add hL h.pc hk)]; rfl
   have hal : s.pc.toNat % 4 = 0 := h.pc.2.2
-  simp only [Program.fetchMem, hx, Option.isSome_none, Bool.false_eq_true, ↓reduceIte, hal,
-    ne_eq, not_true_eq_false, hexec, Bool.not_true, hj]
+  have hfetch : prog.fetchMem s.mem s.pc = Arm64.decode (s.mem.read32 s.pc) := by
+    simp only [Program.fetchMem, hx, Option.isSome_none, Bool.false_eq_true, ↓reduceIte, hal,
+      ne_eq, not_true_eq_false, hexec, Bool.not_true]
+  rcases acceptsWord_agree hw with hn | ⟨i, j, -, hacc, hj, hr⟩
+  · exact Or.inl (hfetch.trans hn)
+  · exact Or.inr ⟨i, j, hacc, hr, hfetch.trans hj⟩
 
 /-- Safety of one step of the tenant. From a state that satisfies the
 invariant, at a pc that is not a hooked entry point, a step of the engine
 keeps the invariant and is confined: memory and permissions outside the
 tenant's region, `x18` and `sp` are as they were. The step may end the run
 (a fault on the guard zone or on memory of the region that is not mapped
-sets the status to an exception, and a zero word in the code cache halts
-the machine); the invariant does not mention the status and holds in that
-state too. -/
+sets the status to an exception, and a word that the machine does not
+decode, such as the zero word, halts it); the invariant does not mention
+the status and holds in that state too. -/
 theorem step_exec_safe {L : Layout} (hL : Fits L) {prog : Program} {s s' : State} (h : Inv prog L s)
     (hx : prog.externAt? s.pc = none) (hs : Step prog s s') : Inv prog L s' ∧ Confined L s s' := by
   cases hs with
   | exec h_run h_fetch =>
     rcases h.code s.pc h.pc hx with hw | hz
-    · obtain ⟨i, j, hacc, hr, hj⟩ := fetch_ok hL prog h hx hw
-      rw [hj] at h_fetch
-      cases h_fetch
-      exact exec_safe hL prog h hacc hr
+    · rcases fetch_ok hL prog h hx hw with hnone | ⟨i, j, hacc, hr, hj⟩
+      · rw [hnone] at h_fetch
+        cases h_fetch
+      · rw [hj] at h_fetch
+        cases h_fetch
+        exact exec_safe hL prog h hacc hr
     · -- A zero word: there is nothing to execute.
       have hnone : prog.fetchMem s.mem s.pc = none := by
         simp only [Program.fetchMem, hz, decode_zero, ite_self]

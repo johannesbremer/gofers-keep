@@ -14,6 +14,12 @@
   others. Where it means `sp` the word is refused. Where it means the zero
   register it becomes `XZR`, one more register that no rule relies on.
 
+  The decoder repeats the conditions under which an encoding exists, so
+  that it reads no word that a CPU does not execute. One condition it leaves
+  out: which bit masks a logical instruction with an immediate can have. A
+  word with a mask that does not exist is read here and is undefined on a
+  CPU.
+
   Definitions only, so that developments on other machines can import it.
 -/
 import Sfi.Rules
@@ -139,6 +145,32 @@ def decode (w : Word) : Option Instr :=
   -- cbz/cbnz wt
   else if w &&& 0xFE000000#32 = 0x34000000#32 then
     some (.bcond w.toNat (brOff w 5 19))
+  -- More arithmetic, in 64-bit and 32-bit forms. All of it writes one
+  -- register, or the flags.
+  -- and/orr/eor xd, xn, #mask   and   ands xd, xn, #mask
+  else if w &&& 0x1F800000#32 = 0x12000000#32 then
+    if fld w 31 1 = 0 ∧ fld w 22 1 = 1 then none
+    else if fld w 29 2 = 3 then some (.alu w.toNat (regZr w 0) (regZr w 5) (regZr w 5))
+    else
+      match regSp w 0 with
+      | some d => some (.alu w.toNat d (regZr w 5) (regZr w 5))
+      | none => none
+  -- sbfm/bfm/ubfm xd, xn, #immr, #imms: shifts by a constant, sign and
+  -- zero extension, moves of bit fields
+  else if w &&& 0x1F800000#32 = 0x13000000#32 then
+    if fld w 29 2 = 3 ∨ fld w 31 1 ≠ fld w 22 1 then none
+    else if fld w 31 1 = 0 ∧ (32 ≤ fld w 16 6 ∨ 32 ≤ fld w 10 6) then none
+    else some (.alu w.toNat (regZr w 0) (regZr w 5) (regZr w 5))
+  -- csel/csinc/csinv/csneg xd, xn, xm, cond
+  else if w &&& 0x3FE00800#32 = 0x1A800000#32 then
+    some (.alu w.toNat (regZr w 0) (regZr w 5) (regZr w 16))
+  -- madd/msub xd, xn, xm, xa   and the long and high multiplications
+  else if w &&& 0x7F000000#32 = 0x1B000000#32 then
+    if fld w 21 3 = 0 ∨
+        (fld w 31 1 = 1 ∧ (fld w 21 3 = 1 ∨ fld w 21 3 = 5 ∨
+          ((fld w 21 3 = 2 ∨ fld w 21 3 = 6) ∧ fld w 15 1 = 0 ∧ fld w 10 5 = 31))) then
+      some (.alu w.toNat (regZr w 0) (regZr w 5) (regZr w 16))
+    else none
   else none
 
 /-- May the instruction word `w` be placed at address `a` of the code cache? -/
