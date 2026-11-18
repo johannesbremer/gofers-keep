@@ -58,14 +58,10 @@ theorem exMem_read32 {a : BitVec 64} (ha : validPc exL a.toNat) :
   simp only [Memory.read32, Memory.read8, exMem, Memory.ofFn, e0, e1, e2, e3]
   decide
 
-theorem exState_inv : Inv exL exState := by
+theorem exState_inv (prog : Program) : Inv prog exL exState := by
   refine ⟨by decide, by decide, ⟨by decide, by decide⟩, ⟨by decide, by decide⟩, by decide,
     by decide, by decide,
-    ⟨?_, ?_, ?_⟩, ?_⟩
-  · intro a ha
-    simp only [validAddr, exL, dataSize] at ha
-    simp only [exState, exMem, Memory.perm, Memory.ofFn, ha, and_self, ↓reduceIte]
-    rfl
+    ⟨?_, ?_⟩, ?_⟩
   · intro a ha
     simp only [inGuardZone, exL, dataSize] at ha
     have h1 : ¬ (68719476736 ≤ a.toNat ∧ a.toNat < 68719476736 + 4294967296) := by omega
@@ -76,8 +72,9 @@ theorem exState_inv : Inv exL exState := by
     have h1 : ¬ (68719476736 ≤ a.toNat ∧ a.toNat < 68719476736 + 4294967296) := by omega
     simp only [exState, exMem, Memory.perm, Memory.ofFn, h1, ha, and_self, ↓reduceIte]
     rfl
-  · intro a ha
-    show acceptsWord exL a.toNat (exMem.read32 a) = true
+  · intro a ha _
+    show acceptsWord exL a.toNat (exMem.read32 a) = true ∨ _
+    left
     rw [exMem_read32 ha]
     have : Sfi.decode 0xD65F03C0#32 = some .ret := by decide
     simp only [acceptsWord, this, accepts]
@@ -87,7 +84,12 @@ theorem noHooks_default (L : Layout) : NoHooks L ({} : Program) := fun _ _ => rf
 
 /-- The engine takes a step from the example state. -/
 theorem exState_steps : ∃ s', Step ({} : Program) exState s' := by
-  obtain ⟨j, -, hs⟩ := step_exists exL_fits (noHooks_default exL) exState_inv rfl
+  have hw : acceptsWord exL exState.pc.toNat (exState.mem.read32 exState.pc) = true := by
+    show acceptsWord exL _ (exMem.read32 _) = true
+    rw [exMem_read32 (exState_inv ({} : Program)).pc]
+    have : Sfi.decode 0xD65F03C0#32 = some .ret := by decide
+    simp only [acceptsWord, this, accepts]
+  obtain ⟨j, -, hs⟩ := step_exists exL_fits (noHooks_default exL) (exState_inv _) rfl hw
   exact ⟨_, hs⟩
 
 end SfiArm64

@@ -10,6 +10,8 @@ namespace SfiArm64
 
 open Arm64 (State Memory Perm Program Step)
 
+variable {prog : Program}
+
 /-! ## Registers -/
 
 theorem reserved_false {d : Sfi.Reg} (h : reserved d = false) :
@@ -84,8 +86,8 @@ def WriteOk (L : Layout) (d : Sfi.Reg) (v : BitVec 64) : Prop :=
     ((d = RT ∨ d = LR) ∧ validPc L v.toNat)
 
 theorem regStep_safe {L : Layout} {s s' : State} {d : Sfi.Reg} {v pc' : BitVec 64}
-    (h : Inv L s) (hs : RegStep s s' d v pc') (hpc : validPc L pc'.toNat) (hd : WriteOk L d v) :
-    Inv L s' ∧ Confined L s s' := by
+    (h : Inv prog L s) (hs : RegStep s s' d v pc') (hpc : validPc L pc'.toNat) (hd : WriteOk L d v) :
+    Inv prog L s' ∧ Confined L s s' := by
   obtain ⟨hr, hsp, hm, hp⟩ := hs
   have g : ∀ k, k < 31 → greg s' k = if d = k then v else greg s k := fun k hk => by
     rw [greg_congr hr, greg_writeReg64 s d k v hk]
@@ -96,8 +98,7 @@ theorem regStep_safe {L : Layout} {s s' : State} {d : Sfi.Reg} {v pc' : BitVec 6
     all_goals subst hd; decide
   refine ⟨?_, ?_⟩
   · have hmem : MemOk L s'.mem := hm ▸ h.mem
-    have hcode : ∀ a : BitVec 64, validPc L a.toNat →
-        acceptsWord L a.toNat (s'.mem.read32 a) = true := hm ▸ h.code
+    have hcode : CodeOk prog L s'.mem := hm ▸ h.code
     have hpc' : validPc L s'.pc.toNat := hp ▸ hpc
     rcases hd with hd | ⟨hd, hv⟩ | ⟨hd, hv⟩
     · obtain ⟨h1, h2, h3, h4, h5, h6, -, -⟩ := reserved_false hd
@@ -203,7 +204,7 @@ theorem uxtw_toNat (x : BitVec 64) (sh : Nat) :
 /-- An access through an accepted addressing mode: `sp` is not the base,
 nothing is written back, and the eight bytes from the address on lie in the
 tenant's region and its guard zone. -/
-theorem mode_ok {L : Layout} (hL : Fits L) {s : State} (h : Inv L s) {m : Mode}
+theorem mode_ok {L : Layout} (hL : Fits L) {s : State} (h : Inv prog L s) {m : Mode}
     (hm : modeOk L m = true) :
     Arm64.checkAddrSPAligned s (xmode m) = true ∧ (Arm64.evalAddrMode s (xmode m)).2 = none ∧
     L.base ≤ (Arm64.evalAddrMode s (xmode m)).1.toNat ∧
@@ -327,21 +328,21 @@ theorem alu_regStep (prog : Program) (s : State) {c : Nat} {d a b : Sfi.Reg} {j 
 
 /-- A store that the machine lets through, at an address from an accepted
 addressing mode. -/
-theorem store_safe {L : Layout} (hL : Fits L) {s : State} (h : Inv L s) {sz : Arm64.MemWidth}
+theorem store_safe {L : Layout} (hL : Fits L) {s : State} (h : Inv prog L s) {sz : Arm64.MemWidth}
     {ea : BitVec 64} (v : BitVec 64) (hw : s.mem.canWrite ea sz.bytes = true)
     (hlo : L.base ≤ ea.toNat) (hhi : ea.toNat + 8 ≤ L.base + dataSize + L.guard)
     (hf : validPc L (s.pc.toNat + 4)) :
-    Inv L (s.setMem (s.mem.writeSized sz ea v)).advancePC ∧
+    Inv prog L (s.setMem (s.mem.writeSized sz ea v)).advancePC ∧
     Confined L s (s.setMem (s.mem.writeSized sz ea v)).advancePC := by
   have hperm : ∀ a, (s.mem.writeSized sz ea v).perm a = s.mem.perm a := perm_writeSized _ _ _ _
   refine ⟨⟨h.rb, h.rc, h.ra, h.rs, h.rt, h.lr, pc_next hL hf, h.mem.of_perm hperm, ?_⟩,
     ⟨?_, hperm, rfl, rfl⟩⟩
-  · intro a ha
+  · intro a ha hx
     have : (s.mem.writeSized sz ea v).read32 a = s.mem.read32 a :=
       read32_congr fun i hi =>
         store_cells v hw (Or.inr (by rw [h.mem.code _ (inCode_add hL ha hi)]; rfl))
-    show acceptsWord L a.toNat ((s.mem.writeSized sz ea v).read32 a) = true
-    rw [this]; exact h.code a ha
+    show WordOk L a.toNat ((s.mem.writeSized sz ea v).read32 a)
+    rw [this]; exact h.code a ha hx
   · intro a ha
     show (s.mem.writeSized sz ea v).cells a = s.mem.cells a
     apply cells_writeSized
@@ -364,7 +365,7 @@ theorem store_safe {L : Layout} (hL : Fits L) {s : State} (h : Inv L s) {sz : Ar
 reads bytes of the tenant's region only. (The step theorems below speak
 about what a step changes. This lemma is all that is proven about what a
 step reads.) -/
-theorem load_in_region {L : Layout} (hL : Fits L) {s : State} (h : Inv L s) {m : Mode}
+theorem load_in_region {L : Layout} (hL : Fits L) {s : State} (h : Inv prog L s) {m : Mode}
     (hm : modeOk L m = true) (sz : Arm64.MemWidth)
     (hr : s.mem.canRead (Arm64.evalAddrMode s (xmode m)).1 sz.bytes = true) :
     ∀ i, i < sz.bytes →
@@ -389,17 +390,17 @@ theorem load_in_region {L : Layout} (hL : Fits L) {s : State} (h : Inv L s) {m :
     cases hri
 
 /-- A state that differs from `s` in its status only. -/
-theorem status_safe {L : Layout} {s : State} (h : Inv L s) (st : Arm64.ExecStatus) :
-    Inv L (s.setStatus st) ∧ Confined L s (s.setStatus st) :=
+theorem status_safe {L : Layout} {s : State} (h : Inv prog L s) (st : Arm64.ExecStatus) :
+    Inv prog L (s.setStatus st) ∧ Confined L s (s.setStatus st) :=
   ⟨⟨h.rb, h.rc, h.ra, h.rs, h.rt, h.lr, h.pc, h.mem, h.code⟩, fun _ _ => rfl, fun _ => rfl, rfl, rfl⟩
 
 /-! ## One instruction -/
 
 /-- Running an engine instruction that an accepted rule instruction stands
 for keeps the invariant and is confined. -/
-theorem exec_safe {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : Inv L s)
+theorem exec_safe {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : Inv prog L s)
     {i : Sfi.Instr} {j : Arm64.Instr} (hacc : accepts L s.pc.toNat i = true) (hrep : Rep i j) :
-    Inv L (prog.evalInst j s) ∧ Confined L s (prog.evalInst j s) := by
+    Inv prog L (prog.evalInst j s) ∧ Confined L s (prog.evalInst j s) := by
   cases hrep with
   | ldr rw sz t m =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
@@ -541,14 +542,18 @@ theorem exec_safe {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : I
 
 /-! ## One step -/
 
+/-- The engine does not decode the zero word. -/
+theorem decode_zero : Arm64.decode 0#32 = none := by decide
+
 /-- From a state that satisfies the invariant, at a pc that is not a hooked
-entry point, the engine fetches an instruction that an accepted rule
-instruction stands for. So accepted code runs: the step is never a failed
-fetch. -/
-theorem fetch_ok {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : Inv L s)
-    (hx : prog.externAt? s.pc = none) :
+entry point and where the word is an accepted one, the engine fetches an
+instruction that an accepted rule instruction stands for. So accepted code
+runs: the step is not a failed fetch. -/
+theorem fetch_ok {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : Inv prog L s)
+    (hx : prog.externAt? s.pc = none)
+    (hw : acceptsWord L s.pc.toNat (s.mem.read32 s.pc) = true) :
     ∃ i j, accepts L s.pc.toNat i = true ∧ Rep i j ∧ prog.fetchMem s.mem s.pc = some j := by
-  obtain ⟨i, j, -, hacc, hj, hr⟩ := acceptsWord_agree (h.code s.pc h.pc)
+  obtain ⟨i, j, -, hacc, hj, hr⟩ := acceptsWord_agree hw
   refine ⟨i, j, hacc, hr, ?_⟩
   have hexec : s.mem.canExec s.pc 4 = true := by
     refine (allPerm_iff s.mem _ s.pc 4).mpr fun k hk => ?_
@@ -561,16 +566,24 @@ theorem fetch_ok {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : In
 invariant, at a pc that is not a hooked entry point, a step of the engine
 keeps the invariant and is confined: memory and permissions outside the
 tenant's region, `x18` and `sp` are as they were. The step may end the run
-(a fault on the guard zone sets the status to an exception); the invariant
-does not mention the status and holds in that state too. -/
-theorem step_exec_safe {L : Layout} (hL : Fits L) {prog : Program} {s s' : State} (h : Inv L s)
-    (hx : prog.externAt? s.pc = none) (hs : Step prog s s') : Inv L s' ∧ Confined L s s' := by
+(a fault on the guard zone or on memory of the region that is not mapped
+sets the status to an exception, and a zero word in the code cache halts
+the machine); the invariant does not mention the status and holds in that
+state too. -/
+theorem step_exec_safe {L : Layout} (hL : Fits L) {prog : Program} {s s' : State} (h : Inv prog L s)
+    (hx : prog.externAt? s.pc = none) (hs : Step prog s s') : Inv prog L s' ∧ Confined L s s' := by
   cases hs with
   | exec h_run h_fetch =>
-    obtain ⟨i, j, hacc, hr, hj⟩ := fetch_ok hL prog h hx
-    rw [hj] at h_fetch
-    cases h_fetch
-    exact exec_safe hL prog h hacc hr
+    rcases h.code s.pc h.pc hx with hw | hz
+    · obtain ⟨i, j, hacc, hr, hj⟩ := fetch_ok hL prog h hx hw
+      rw [hj] at h_fetch
+      cases h_fetch
+      exact exec_safe hL prog h hacc hr
+    · -- A zero word: there is nothing to execute.
+      have hnone : prog.fetchMem s.mem s.pc = none := by
+        simp only [Program.fetchMem, hz, decode_zero, ite_self]
+      rw [hnone] at h_fetch
+      cases h_fetch
   | halt_unmapped h_run h_fetch h_ext => exact status_safe h _
   | extern h_run h_ext h_keep h_symtab => rw [hx] at h_ext; cases h_ext
   | extern_fault h_run h_ext h_nkeep => rw [hx] at h_ext; cases h_ext

@@ -137,6 +137,10 @@ MUTANTS = [
      "(m.perm a).r = false ∧ (m.perm a).r = false ∧ (m.perm a).x = false"),
     ("memory: the code cache may be writable and not executable",
      "inCode L a.toNat → m.perm a = some Perm.rx", "inCode L a.toNat → m.perm a = some Perm.rw"),
+    ("code cache: any word may be in it",
+     "acceptsWord L a w = true ∨ w = 0#32", "acceptsWord L a w = true ∨ w = w"),
+    ("code cache: a system call may be in it",
+     "acceptsWord L a w = true ∨ w = 0#32", "acceptsWord L a w = true ∨ w = 0xD4000001#32"),
 ]
 
 

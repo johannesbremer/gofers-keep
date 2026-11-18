@@ -10,7 +10,7 @@ open Sfi
 
 namespace SfiArm64
 
-open Arm64 (State Memory Perm)
+open Arm64 (State Memory Perm Program)
 
 /-! ## The layout -/
 
@@ -32,12 +32,12 @@ def inCode (L : Layout) (a : Nat) : Prop :=
 def inGuardZone (L : Layout) (a : Nat) : Prop :=
   L.base + dataSize ≤ a ∧ a < L.base + dataSize + L.guard
 
-/-- The permissions of the layout. The tenant's region is readable and
-writable, the guard zone has no permissions, the code cache is readable and
-executable and not writable. Nothing is said about any other address: that
-is the nucleus's own memory, and it may well be writable. -/
+/-- The permissions of the layout. The guard zone has no permissions, the
+code cache is readable and executable and not writable. Nothing is asked of
+the tenant's region: its memory may be mapped or not, and an access to
+memory that is not mapped faults. Nothing is said about any other address
+either: that is the nucleus's own memory, and it may well be writable. -/
 structure MemOk (L : Layout) (m : Memory) : Prop where
-  region : ∀ a : BitVec 64, validAddr L a.toNat → m.perm a = some Perm.rw
   guard : ∀ a : BitVec 64, inGuardZone L a.toNat →
     (m.perm a).r = false ∧ (m.perm a).w = false ∧ (m.perm a).x = false
   code : ∀ a : BitVec 64, inCode L a.toNat → m.perm a = some Perm.rx
@@ -45,19 +45,29 @@ structure MemOk (L : Layout) (m : Memory) : Prop where
 /-- The layout depends on the permissions only. -/
 theorem MemOk.of_perm {L : Layout} {m m' : Memory} (h : MemOk L m)
     (hp : ∀ a, m'.perm a = m.perm a) : MemOk L m' :=
-  ⟨fun a ha => (hp a).trans (h.region a ha), fun a ha => by rw [hp a]; exact h.guard a ha,
-   fun a ha => (hp a).trans (h.code a ha)⟩
+  ⟨fun a ha => by rw [hp a]; exact h.guard a ha, fun a ha => (hp a).trans (h.code a ha)⟩
 
 /-! ## The invariant -/
 
 /-- General-purpose register `r` (`x0` to `x30`). -/
 def greg (s : State) (r : Sfi.Reg) : BitVec 64 := s.regs.read (BitVec.ofNat 5 r)
 
+/-- What a word of the code cache may be: one the checker accepts at its
+address, or zero. Zero is what memory holds that was never written. It is
+not an instruction, and the engine halts when it fetches it. -/
+def WordOk (L : Layout) (a : Nat) (w : Word) : Prop :=
+  acceptsWord L a w = true ∨ w = 0#32
+
+/-- Every aligned word of the code cache is one that may be there, apart
+from the entry points of the nucleus (the hooked addresses of `prog`). At
+an entry point the nucleus runs, whatever the word there is. -/
+def CodeOk (prog : Program) (L : Layout) (m : Memory) : Prop :=
+  ∀ a : BitVec 64, validPc L a.toNat → prog.externAt? a = none → WordOk L a.toNat (m.read32 a)
+
 /-- `Sfi.Inv` on the engine's state: the reserved registers hold what the
 rules rely on, the pc is in the code cache, memory is laid out as `MemOk`
-says, and every aligned word in the code cache is accepted by the checker at
-its address. -/
-structure Inv (L : Layout) (s : State) : Prop where
+says, and the code cache holds only what `CodeOk` allows. -/
+structure Inv (prog : Program) (L : Layout) (s : State) : Prop where
   rb : (greg s RB).toNat = L.base
   rc : (greg s RC).toNat = L.codeBase
   ra : validAddr L (greg s RA).toNat
@@ -66,7 +76,7 @@ structure Inv (L : Layout) (s : State) : Prop where
   lr : validPc L (greg s LR).toNat
   pc : validPc L s.pc.toNat
   mem : MemOk L s.mem
-  code : ∀ a : BitVec 64, validPc L a.toNat → acceptsWord L a.toNat (s.mem.read32 a) = true
+  code : CodeOk prog L s.mem
 
 /-- What a step of the tenant may change. Outside the tenant's region every
 byte keeps its contents and its permission bits (`cells` holds both). No

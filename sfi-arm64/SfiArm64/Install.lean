@@ -65,7 +65,7 @@ def installWord (L : Layout) (s : State) (a : BitVec 64) (w : Word) : State :=
 
 /-- Installing a word is a run of the system, whatever the word and the
 address. -/
-theorem installWord_run {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : Inv L s)
+theorem installWord_run {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : Inv prog L s)
     (a : BitVec 64) (w : Word) : Run prog L s (installWord L s a w) := by
   unfold installWord
   split
@@ -86,10 +86,10 @@ theorem installWord_run {L : Layout} (hL : Fits L) (prog : Program) {s : State} 
       apply cells_write32
       intro i hi heq
       exact hb (heq ▸ inCode_add hL ha hi)
-    · intro b hb
+    · intro b hb hx
       by_cases hba : b = a
       · subst hba
-        rw [read32_write32]; exact hw
+        rw [read32_write32]; exact Or.inl hw
       · have : (s.mem.write32 a w).read32 b = s.mem.read32 b := by
           apply read32_congr
           intro j hj
@@ -102,7 +102,7 @@ theorem installWord_run {L : Layout} (hL : Fits L) (prog : Program) {s : State} 
           have ha4 := ha.2.2
           have hb4 := hb.2.2
           omega
-        rw [this]; exact h.code b hb
+        rw [this]; exact h.code b hb hx
   · exact Run.refl s
 
 end SfiArm64

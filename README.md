@@ -58,7 +58,7 @@ is older still and not connected to the core.
 | `translator/` | Rewrites guest arm64 code, a block at a time, into code the checker accepts. Untrusted; safe Rust without `unsafe` | `cargo test` passes: for 200k random guest blocks the checker accepts every emitted word |
 | `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon: region and code cache, entry code in assembly, fault handler, the system calls `write` and `exit` | `cargo test` passes: seven guest programs, and the code cache refusing ten kinds of bad words |
 | `guest/` | Guest programs in arm64 assembly, built as static Linux executables by `guest/build.sh` | Built by the tests of `keep/` |
-| `tools/sfi_arm64_mutants.py` | Drops or weakens one checker rule, one whitelist entry or one layout assumption at a time (49 mutants) and expects the proof in `sfi-arm64/` to fail | All 49 fail |
+| `tools/sfi_arm64_mutants.py` | Drops or weakens one checker rule, one whitelist entry or one layout assumption at a time (51 mutants) and expects the proof in `sfi-arm64/` to fail | All 51 fail |
 | `abi/abi.json` | Machine-readable contract, generated from `CALLS` and checked in | Drift-checked by a test |
 | `contract/` | Rust crate: `CALLS`, table-driven `decode`, `Call`, the `HostAbi` trait, `dispatch` | `cargo test` passes |
 | `contract/tests/isolation.rs` | Toy nucleus fuzzed with 200k random raw calls from other tenants; checks `Inv` and the victim's view after each call | Passes |
@@ -176,14 +176,18 @@ pc. The checker is `Sfi.acceptsWord` from `sfi/Sfi/Word.lean`, unchanged.
 theorem decode_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decode w = some i) :
     ∃ j, Arm64.decode w = some j ∧ Rep i j
 
-theorem step_exec_safe {L : Layout} (hL : Fits L) {prog : Program} {s s' : State} (h : Inv L s)
-    (hx : prog.externAt? s.pc = none) (hs : Step prog s s') : Inv L s' ∧ Confined L s s'
+theorem step_exec_safe {L : Layout} (hL : Fits L) {prog : Program} {s s' : State}
+    (h : Inv prog L s) (hx : prog.externAt? s.pc = none) (hs : Step prog s s') :
+    Inv prog L s' ∧ Confined L s s'
 
 theorem steps_safe {L : Layout} (hL : Fits L) {prog : Program} (hn : NoHooks L prog)
-    {s s' : State} (h : Inv L s) (hs : Steps prog s s') : Inv L s' ∧ Confined L s s'
+    {s s' : State} (h : Inv prog L s) (hs : Steps prog s s') : Inv prog L s' ∧ Confined L s s'
 
 theorem run_safe {L : Layout} (hL : Fits L) {prog : Program} (hn : NoHooks L prog)
-    {s s' : State} (h : Inv L s) (hr : Run prog L s s') : Inv L s' ∧ Frame L s s'
+    {s s' : State} (h : Inv prog L s) (hr : Run prog L s s') : Inv prog L s' ∧ Frame L s s'
+
+theorem run_inv {L : Layout} (hL : Fits L) {prog : Program} (hk : HooksKeep L prog)
+    {s s' : State} (h : Inv prog L s) (hr : Run prog L s s') : Inv prog L s'
 ```
 
 `decode_agree`: whenever the checker's decoder reads a word as a rule
@@ -193,14 +197,25 @@ lemma per whitelist entry with the exact engine instruction (for example
 `decode_addUxtw`, `decode_ldrImm`, `decode_cbz`). No word was found that
 the two decoders read differently.
 
-`Inv L s` is `Sfi.Inv` on the engine's state: `x28` and `x27` hold the two
-bases, `x26` and `x25` addresses in the tenant's region, `x24` and `x30`
-addresses of instructions in the code cache, the pc is in the code cache,
-the checker accepts every aligned word in the code cache at its address,
-and memory has the layout's permissions (`MemOk`): the tenant's region
-readable and writable, the guard zone without permissions, the code cache
-readable and executable and not writable. Nothing is assumed about any
-other address; it stands for the nucleus's own memory.
+`Inv prog L s` is `Sfi.Inv` on the engine's state:
+
+- `x28` and `x27` hold the two bases, `x26` and `x25` addresses in the
+  tenant's region, `x24` and `x30` addresses of instructions in the code
+  cache, and the pc is in the code cache.
+- Every aligned word of the code cache is one the checker accepts at its
+  address, or zero (`CodeOk`). Zero is what memory holds that was never
+  written; the engine does not decode it and halts. The entry points of
+  the nucleus (the hooked addresses of `prog`) are exempt: there the
+  nucleus runs, whatever the word is.
+- Memory has the layout's permissions (`MemOk`): the guard zone without
+  permissions, the code cache readable and executable and not writable.
+  Nothing is asked of the tenant's region: it may be mapped or not, and an
+  access to memory that is not mapped faults. Nothing is assumed about any
+  other address; it stands for the nucleus's own memory.
+
+This is the shape of the running system in `keep/`: a region of which only
+the used pages are mapped, a code cache that is zero where nothing was
+installed, and entry slots at its start.
 
 `Confined L s s'` says what a step leaves alone: every byte outside the
 tenant's region, with its permission bits; every permission; `x18`; `sp`.
@@ -216,20 +231,24 @@ wraps around.
 
 `run_safe` is about runs of the whole system (`Run`): between any two
 steps of the tenant the nucleus may change any bytes of the code cache, as
-long as the checker accepts every word afterwards, and the host may
+long as every word is accepted or zero afterwards, and the host may
 overwrite `x18`. `installWord_run` shows that writing one accepted word is
 such a change. `Frame` is `Confined` without `x18` and with the code cache
 allowed to change.
 
 Entering the nucleus is left out of `steps_safe` and `run_safe`: accepted
 code has no `svc`, and `NoHooks` says that no address in the code cache is
-one of the engine's hooked entry points. `steps_inv` allows hooked entry
-points in the code cache, each assumed to keep `Inv`; then every step keeps
-`Inv`, and the steps of the tenant are confined by `step_exec_safe`.
+one of the engine's hooked entry points. `run_inv` allows them, each
+assumed to keep `Inv` (`HooksKeep`): then `Inv` holds after every run of
+tenant steps, entries into the nucleus, installs and host writes to `x18`.
+In such a run a step of the tenant is confined by `step_exec_safe`, and
+`move_frame` says the same for every move that is not an entry. So whatever
+changes outside the tenant's region and the code cache, the nucleus changed.
 
 The theorems are not empty: `step_exists` shows that from a running state
-with `Inv` the engine fetches and executes an instruction, and `exState_inv`
-gives a state that satisfies `Inv` for a layout that fits.
+with `Inv` and an accepted word at the pc the engine fetches and executes
+an instruction, and `exState_inv` gives a state that satisfies `Inv` for a
+layout that fits.
 
 Mutation tests: the 10 mutants of the whitelist fail in `decode_agree`,
 whose proof names each pattern, so that failure alone does not show the
@@ -281,20 +300,38 @@ What the guest programs in `guest/` show:
 | `wild`, `odd` | Jump to an address without memory, and into the middle of an instruction. Both stop the program |
 | `unsupported` | Reads a system register. The translator does not know the instruction; the checker would refuse it anyway |
 
+How far the proof reaches into this program. The theorem
+(`rust_layout_run_safe`) is about a machine in a certain state; the table
+says who supplies each thing it assumes.
+
+| The theorem assumes | Supplied by | Proven |
+|---|---|---|
+| The checker decides as the rules; the layout is one the proofs apply to | `checker/` | Yes, of the Rust code |
+| Accepted words are confined when they run | The rules, on the engine's model of arm64 | Yes |
+| The run starts in a state that satisfies the invariant | Memory setup and entry code in `keep/` | No, tested |
+| Words enter the code cache only through `may_install` | `Cache::install` in `keep/` | No, tested |
+| Each entry into the nucleus keeps the invariant | Entry code, handler and system calls in `keep/` | No, tested |
+| A fault ends the run | The fault handler in `keep/` | No, tested |
+| The CPU behaves as the engine's model; the host's calls do what they say | Hardware and macOS | Assumed by design |
+
+So what is proven today is that no instruction which passed the checker can
+leave the sandbox. That the whole program cannot be escaped from is not
+proven: a bug in a row marked "No" can break what the theorem rests on.
+
 What the run does not have yet:
 
-- **A link from the theorem to this process.** `rust_layout_run_safe` is
-  about runs from a state that satisfies the invariant. The running system
-  differs from that invariant in three places, all on the safe side but
-  not proven so:
-  - The invariant wants the whole region readable and writable. Here most
-    of it is not mapped, and touching it faults.
-  - The invariant wants every word of the code cache accepted. Here the
-    unwritten part is zero, which is an undefined instruction that traps.
-  - The entry slots are not accepted words. The theorem models them as
-    entry points of the nucleus and its main form assumes there are none.
+- **A proof that this process is the theorem's machine.** The invariant
+  of `rust_layout_run_safe` has the shape of this process: a region that is
+  mapped only where used, a code cache that is zero where nothing was
+  installed, entry slots where the nucleus takes over. That the process
+  starts in such a state, and that the CPU does at an entry slot what the
+  theorem's entry point does, rests on the trusted code below.
 - **Proofs of the trusted code in `keep/`:** the entry code, the handler,
-  the system calls, the fault handler and the memory setup.
+  the system calls, the fault handler and the memory setup. For the
+  theorem they have to keep the invariant (`HooksKeep`): come back with
+  the reserved registers as they must be, at an address of the code cache,
+  with no permission changed, and with nothing in the code cache that did
+  not pass `may_install`.
 - **Threads.** One thread; the registers kept in memory are at one fixed
   place in the region.
 - **Most of arm64 and of Linux.** The translator knows the 64-bit integer
@@ -417,12 +454,12 @@ Of the sandbox proof on real arm64 semantics (`sfi-arm64/`):
   state after a step is independent of the nucleus's memory.
 - **The whitelist only.** 16 encodings. No SIMD or floating point, no
   load or store of pairs, no exclusives, no system registers.
-- **Every aligned word of the code cache must be accepted**, also where
-  the translator has put no code yet.
 - **One thread**, as on the toy. `x18` is an ordinary register of the
   engine; the host overwriting it is a move of `Run`.
-- **No entry into the nucleus** in the main theorems (see above), and no
-  model of what the nucleus does when entered.
+- **What the nucleus does when entered is an assumption** (`HooksKeep`):
+  each entry keeps the invariant. There is no model of the nucleus's own
+  code, and nothing is said about what the nucleus does to its own
+  memory.
 - **The layout conditions** (`Fits`: region, guard zone and code cache do
   not wrap around, and the code cache does not start at address 0) are
   not part of the rules: `Sfi.target` gives 0 for a branch to before
@@ -437,8 +474,12 @@ one theorem, checked in one Lean session:
 
 ```lean
 theorem rust_run_safe {l : checker.Layout} {L : Sfi.Layout} (hl : LayoutRel l L) (hL : Fits L)
-    {prog : Program} (hn : NoHooks L prog) {s s' : State} (h : Inv L s)
-    (hr : RustRun prog l s s') : Inv L s' ∧ Frame L s s'
+    {prog : Program} (hn : NoHooks L prog) {s s' : State} (h : Inv prog L s)
+    (hr : RustRun prog l s s') : Inv prog L s' ∧ Frame L s s'
+
+theorem rust_run_inv {l : checker.Layout} {L : Sfi.Layout} (hl : LayoutRel l L) (hL : Fits L)
+    {prog : Program} (hk : HooksKeep L prog) {s s' : State} (h : Inv prog L s)
+    (hr : RustRun prog l s s') : Inv prog L s'
 ```
 
 A `RustRun` is any sequence of three moves: the tenant runs one

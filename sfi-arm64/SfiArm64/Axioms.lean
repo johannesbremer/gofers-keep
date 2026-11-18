@@ -42,3 +42,11 @@ import SfiArm64.Example
 /-- info: 'SfiArm64.exState_steps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms SfiArm64.exState_steps
+
+/-- info: 'SfiArm64.run_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.run_inv
+
+/-- info: 'SfiArm64.move_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.move_frame

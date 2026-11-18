@@ -19,9 +19,10 @@
     were (`Confined`). A fault on the guard zone ends the run.
   * `steps_safe` (`Run.lean`): the same over `Arm64.Steps`.
   * `run_safe` (`Run.lean`): the same over runs in which the nucleus also
-    replaces code in the code cache at any time, as long as the checker
-    accepts every word afterwards, and the host overwrites `x18` at any
-    time. `installWord_run` (`Install.lean`): writing one accepted word is
+    replaces code in the code cache at any time, as long as every word is
+    accepted or zero afterwards, and the host overwrites `x18` at any
+    time. `run_inv`: the invariant over such runs with entries into the
+    nucleus, each assumed to keep it. `installWord_run` (`Install.lean`): writing one accepted word is
     such a replacement.
   * `step_exists`, `exState_inv` (`Run.lean`, `Example.lean`): accepted code
     runs, and there is a state that satisfies `Inv`.
@@ -33,7 +34,13 @@
   Entering the nucleus: accepted code has no `svc`. `steps_safe` and
   `run_safe` assume that no address of the code cache is a hooked entry
   point (`NoHooks`), so the tenant never enters the nucleus. `steps_inv`
-  allows hooked entry points, each assumed to keep `Inv`.
+  and `run_inv` allow hooked entry points, each assumed to keep `Inv`;
+  `move_frame` says what every other move leaves alone.
+
+  The invariant has the shape of a running system: memory of the tenant's
+  region may be unmapped, a word of the code cache may be zero (never
+  written), and the word at an entry point of the nucleus is not looked
+  at.
 
   What is not covered is listed in the README.
 

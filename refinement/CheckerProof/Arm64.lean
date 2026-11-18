@@ -19,7 +19,7 @@ open Aeneas Aeneas.Std Result
 namespace CheckerProof
 
 open Arm64 (State Program Step)
-open SfiArm64 (Fits Inv Frame NoHooks)
+open SfiArm64 (Fits Inv Frame NoHooks HooksKeep)
 
 /-- What happens between two states of a run of the whole system, with the
 Rust checker deciding what gets into the code cache. -/
@@ -44,7 +44,7 @@ inductive RustRun (prog : Program) (l : checker.Layout) : State → State → Pr
 
 /-- One move with the Rust checker is a run with the Lean rules. -/
 theorem rustMove_run {l : checker.Layout} {L : Sfi.Layout} (hl : LayoutRel l L) (hL : Fits L)
-    {prog : Program} {s s' : State} (h : Inv L s) (hm : RustMove prog l s s') :
+    {prog : Program} {s s' : State} (h : Inv prog L s) (hm : RustMove prog l s s') :
     SfiArm64.Run prog L s s' := by
   cases hm with
   | step hs => exact .move (.step hs) (.refl _)
@@ -65,8 +65,8 @@ whenever the host overwrites `x18`: the invariant holds at the end, memory
 outside the tenant's region and the code cache is as it was, no permission
 has changed, and `sp` is where it was. -/
 theorem rust_run_safe {l : checker.Layout} {L : Sfi.Layout} (hl : LayoutRel l L) (hL : Fits L)
-    {prog : Program} (hn : NoHooks L prog) {s s' : State} (h : Inv L s)
-    (hr : RustRun prog l s s') : Inv L s' ∧ Frame L s s' := by
+    {prog : Program} (hn : NoHooks L prog) {s s' : State} (h : Inv prog L s)
+    (hr : RustRun prog l s s') : Inv prog L s' ∧ Frame L s s' := by
   induction hr with
   | refl s => exact ⟨h, Frame.refl L s⟩
   | move h1 _ ih =>
@@ -74,25 +74,43 @@ theorem rust_run_safe {l : checker.Layout} {L : Sfi.Layout} (hl : LayoutRel l L)
     obtain ⟨hi', hf'⟩ := ih hi
     exact ⟨hi', hf.trans hf'⟩
 
+/-- The same with entries into the nucleus, each assumed to keep the
+invariant (`HooksKeep`): the invariant holds at the end. A step of the
+tenant in such a run is a step of the engine at an address that is not an
+entry point, so `SfiArm64.step_exec_safe` says what it leaves alone. -/
+theorem rust_run_inv {l : checker.Layout} {L : Sfi.Layout} (hl : LayoutRel l L) (hL : Fits L)
+    {prog : Program} (hk : HooksKeep L prog) {s s' : State} (h : Inv prog L s)
+    (hr : RustRun prog l s s') : Inv prog L s' := by
+  induction hr with
+  | refl s => exact h
+  | move h1 _ ih => exact ih (SfiArm64.run_inv hL hk h (rustMove_run hl hL h h1))
+
 /-- The same for a layout that the Rust constructor `layout` gave. Nothing
 is assumed about the layout any more: there is a layout of the rules for
 it, placed as `Placed` says, and every run from a state that satisfies the
-invariant for it is safe. What remains assumed is the start: that memory
+invariant for it is safe, without entries into the nucleus and with them. What remains assumed is the start: that memory
 and registers are as `Inv` says. -/
 theorem rust_layout_run_safe {base guard code_base : U64} {l : checker.Layout}
     (hlay : checker.layout base guard code_base = ok (some l)) :
     ∃ L : Sfi.Layout, LayoutRel l L ∧ Placed L ∧
-      ∀ (prog : Program), NoHooks L prog → ∀ s s' : State, Inv L s → RustRun prog l s s' →
-        Inv L s' ∧ Frame L s s' := by
+      (∀ (prog : Program), NoHooks L prog → ∀ s s' : State, Inv prog L s → RustRun prog l s s' →
+        Inv prog L s' ∧ Frame L s s') ∧
+      (∀ (prog : Program), HooksKeep L prog → ∀ s s' : State, Inv prog L s →
+        RustRun prog l s s' → Inv prog L s') := by
   have h := layout_spec base guard code_base
   rw [hlay] at h
   simp only [WP.spec_ok] at h
   obtain ⟨-, -, -, L, hl, hp⟩ := h l rfl
-  exact ⟨L, hl, hp, fun _ hn _ _ hi hr => rust_run_safe hl hp.fits hn hi hr⟩
+  exact ⟨L, hl, hp, fun _ hn _ _ hi hr => rust_run_safe hl hp.fits hn hi hr,
+    fun _ hk _ _ hi hr => rust_run_inv hl hp.fits hk hi hr⟩
 
 /-- info: 'CheckerProof.rust_run_safe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms rust_run_safe
+
+/-- info: 'CheckerProof.rust_run_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms rust_run_inv
 
 /-- info: 'CheckerProof.rust_layout_run_safe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

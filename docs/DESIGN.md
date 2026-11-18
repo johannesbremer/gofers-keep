@@ -123,7 +123,7 @@ its sandbox.
 
 | Guarantee | State |
 |---|---|
-| Confinement: code the checker accepts loads and stores only inside the tenant's region; an access to the guard zone faults | Proven on a toy machine ([sfi/](../sfi)) and on the Arm64 engine's arm64 semantics ([sfi-arm64/](../sfi-arm64)), for a whitelist of 16 encodings. On arm64 the theorem covers what a step changes; reads are covered for loads only |
+| Confinement: code the checker accepts loads and stores only inside the tenant's region; an access to the guard zone or to unmapped memory of the region faults | Proven on a toy machine ([sfi/](../sfi)) and on the Arm64 engine's arm64 semantics ([sfi-arm64/](../sfi-arm64)), for a whitelist of 16 encodings. On arm64 the theorem covers what a step changes; reads are covered for loads only |
 | Control: accepted code runs only instructions of the code cache and leaves only through the nucleus's entry points | Same |
 | Code cache: only accepted instructions get in, at any time, in any interleaving with running tenant code | Same, for the model's `install`. That sandboxed code cannot write the cache is a host assumption |
 | Calls: the core checks every call from the sandbox, never panics, and refuses what is out of range | Proven for the current core ([refinement/](../refinement)). That its host calls touch only the tenant's own resources is not stated yet |
@@ -338,8 +338,7 @@ machine at hand.
      to continue at, are in a context block inside the region (guest
      address `0x4000`). The sandbox can write it; the nucleus treats what
      it reads there as untrusted.
-   Open: the theorem's invariant does not describe this process yet (see
-   3).
+   The theorem's invariant describes a process of this shape (see 3).
 3. **The real instruction set under the proof.** Done for the whitelist.
    `sfi-arm64/` proves, on the trusted arm64 model of the paper's Arm64
    engine, that the checker's decoder agrees with the engine's for all 16
@@ -351,13 +350,11 @@ machine at hand.
    for runs in which a word enters the code cache only after the Rust
    checker accepted it, under a layout from the Rust constructor
    (`rust_layout_run_safe`). Open:
-   - The invariant against the running system. It wants the whole region
-     mapped and every word of the code cache accepted. The running system
-     maps what the guest uses and leaves the rest of the code cache zero.
-     Both fault, which is safe, but the invariant has to allow it: memory
-     of the region may have no permission, and a word of the code cache
-     may be one the CPU cannot execute.
-   - The entry slots, as the theorem's entry points of the nucleus.
+   - Done: the invariant has the shape of the running system. Memory of
+     the region may be unmapped, a word of the code cache may be zero, and
+     the entry slots are the theorem's entry points of the nucleus
+     (`run_inv`, `rust_run_inv`). What each entry must do is the assumption
+     `HooksKeep`; proving it of the entry code and the handler is step 5.
    - Reads: a theorem that the state after a step does not depend on the
      nucleus's memory, nor on `x18`, with a rule that refuses reads of
      `x18`.
