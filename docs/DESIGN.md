@@ -190,7 +190,8 @@ implementation, a differential test, an Aeneas proof, and mutants.
 ### Development environment
 
 The proof toolchain has parts that must match each other, so they are pinned
-together in `flake.nix` and `flake.lock`. `nix develop` gives:
+together in `flake.nix` and `flake.lock`. There is one environment and one
+version of each tool for the whole repository. `nix develop` gives:
 
 | Tool | Pinned by |
 |---|---|
@@ -198,6 +199,7 @@ together in `flake.nix` and `flake.lock`. `nix develop` gives:
 | Rust (the nightly Charon is built against), used for all builds and tests | Charon's toolchain file, through Aeneas's lock |
 | Lean (the version Aeneas's Lean library is built against) | Version and hash of the official release binary in `flake.nix` |
 | Aeneas's Lean library and Mathlib | Commits in `refinement/lake-manifest.json`, fetched by Lake |
+| The Arm64 verification engine | Commit in `sfi-arm64/lakefile.lean`, fetched by Lake |
 | Rust crates | `Cargo.lock` |
 
 The environment is large: about 21 GB in the Nix store, plus 7 GB for
@@ -302,9 +304,12 @@ machine at hand.
    `sfi-arm64/` proves, on the trusted arm64 model of the paper's Arm64
    engine, that the checker's decoder agrees with the engine's for all 16
    encodings and that accepted code is confined, over single steps and over
-   runs with code replacement and the host overwriting `x18`. It builds in
-   under a minute with Lean 4.34 (`nix develop .#engine`); only the engine's
-   core library is needed. Open:
+   runs with code replacement and the host overwriting `x18`. Only the
+   engine's core library is needed. Lake fetches it at a pinned commit, and
+   it builds with the Lean of this repository in under a minute.
+   `rust_run_safe` joins this with step 1 in one Lean session: confinement
+   for runs in which a word enters the code cache only after the Rust
+   checker accepted it. Open:
    - A layout constructor that checks what the theorems assume (`Fits`: no
      wrap-around, and the code cache not at address 0).
    - Reads: a theorem that the state after a step does not depend on the

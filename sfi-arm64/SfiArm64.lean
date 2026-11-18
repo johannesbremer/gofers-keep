@@ -37,8 +37,9 @@
 
   What is not covered is listed in the README.
 
-  Check with `lake build` inside `nix develop .#engine`; see `lakefile.lean`
-  for where the engine comes from.
+  Check with `lake build` inside `nix develop`; see `lakefile.lean` for
+  where the engine comes from. `refinement/CheckerProof/Arm64.lean` joins
+  `run_safe` with the proof of the Rust checker.
 -/
 import SfiArm64.Bits
 import SfiArm64.Decode

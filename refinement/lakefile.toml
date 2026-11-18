@@ -19,6 +19,12 @@ path = "../lean"
 name = "sfi"
 path = "../sfi"
 
+# The sandbox proof on the Arm64 verification engine's semantics. It brings
+# the engine with it, pinned by commit in sfi-arm64/lakefile.lean.
+[[require]]
+name = "sfi-arm64"
+path = "../sfi-arm64"
+
 # The Rust core, translated by Aeneas. Generated; do not edit.
 [[lean_lib]]
 name = "Nucleus"

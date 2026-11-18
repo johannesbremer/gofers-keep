@@ -1,12 +1,13 @@
 {
   description = "gofers-keep: pinned development environment";
 
-  # Everything that has to match is pinned here and in flake.lock:
+  # One environment for the whole repository. Everything that has to match
+  # is pinned here and in flake.lock:
   #   * Aeneas, and through it Charon and the Rust nightly Charon is built
   #     against;
-  #   * the Lean toolchain Aeneas's Lean library is built against.
-  # Lean libraries (Aeneas's own, Mathlib) are fetched by Lake and pinned by
-  # commit in lean/lake-manifest.json.
+  #   * one Lean toolchain, the one Aeneas's Lean library is built against.
+  # Lean libraries (Aeneas's own, Mathlib, the Arm64 verification engine)
+  # are fetched by Lake and pinned by commit in the lake-manifest.json files.
   inputs = {
     aeneas.url = "github:AeneasVerif/aeneas/1dc8ad31b1b062a77c50e29144a6c7bba955fa09";
     # One nixpkgs for everything: the one Aeneas is tested with.
@@ -19,33 +20,26 @@
       # flake only serves people who build Lean itself, so the release
       # binaries are used as they are.
       #
-      # The default version must be the one in
-      # aeneas/backends/lean/lean-toolchain and in lean/lean-toolchain.
+      # The version must be the one in aeneas/backends/lean/lean-toolchain
+      # and in every lean-toolchain file of this repository.
       leanVersion = "4.36.0-rc2";
-      # The version the Arm64 verification engine is written for
-      # (sfi-arm64/lean-toolchain). Its shell is `nix develop .#engine`.
-      engineLeanVersion = "4.34.0";
       # Get a hash with `nix store prefetch-file <url>`.
       # To add Linux: add the file and hash, and patch the binaries'
       # interpreter paths (autoPatchelfHook).
       leanRelease = {
-        "4.36.0-rc2".aarch64-darwin = {
-          file = "lean-4.36.0-rc2-darwin_aarch64.tar.zst";
+        aarch64-darwin = {
+          file = "lean-${leanVersion}-darwin_aarch64.tar.zst";
           hash = "sha256-gAwJrbgaxmf9no5CEdVL3FzF4ZOxB1mfaucvae6bka0=";
         };
-        "4.34.0".aarch64-darwin = {
-          file = "lean-4.34.0-darwin_aarch64.tar.zst";
-          hash = "sha256-afJj+m4hu8JGa7+xr/zZJHnuJxTIg6B95UjgmaWSKTI=";
-        };
       };
-      systems = builtins.attrNames leanRelease.${leanVersion};
+      systems = builtins.attrNames leanRelease;
       forAllSystems = f: nixpkgs.lib.genAttrs systems f;
-      leanFor = version: pkgs: pkgs.stdenv.mkDerivation {
+      leanFor = pkgs: pkgs.stdenv.mkDerivation {
         pname = "lean4-bin";
-        inherit version;
+        version = leanVersion;
         src = pkgs.fetchurl {
-          url = "https://github.com/leanprover/lean4/releases/download/v${version}/${leanRelease.${version}.${pkgs.stdenv.hostPlatform.system}.file}";
-          inherit (leanRelease.${version}.${pkgs.stdenv.hostPlatform.system}) hash;
+          url = "https://github.com/leanprover/lean4/releases/download/v${leanVersion}/${leanRelease.${pkgs.stdenv.hostPlatform.system}.file}";
+          inherit (leanRelease.${pkgs.stdenv.hostPlatform.system}) hash;
         };
         nativeBuildInputs = [ pkgs.zstd ];
         # The binaries are signed and self-contained. Rewriting them breaks
@@ -68,19 +62,9 @@
         {
           default = pkgs.mkShell {
             packages = [
-              (leanFor leanVersion pkgs)
+              (leanFor pkgs)
               aeneas.packages.${system}.aeneas
               rust
-              pkgs.python3
-              pkgs.git
-            ];
-          };
-          # For sfi-arm64/, which builds against the Arm64 verification
-          # engine. Lean only: nothing here goes through Aeneas. Python is
-          # for tools/sfi_arm64_mutants.py.
-          engine = pkgs.mkShell {
-            packages = [
-              (leanFor engineLeanVersion pkgs)
               pkgs.python3
               pkgs.git
             ];

@@ -7,10 +7,11 @@ about the layout (sfi-arm64/SfiArm64/Layout.lean). The proofs in sfi-arm64/
 must then fail. A mutant that still checks means the theorems do not depend
 on that rule.
 
-The work is done on a copy in a temporary directory. The engine is read
-from its clone, as sfi-arm64/lakefile.lean says, and is not rebuilt.
+The work is done on a copy in a temporary directory. The copy shares the
+fetched engine (sfi-arm64/.lake/packages), so the engine is not fetched or
+built again. Run `lake build` in sfi-arm64/ once before.
 
-Usage, inside `nix develop .#engine`: tools/sfi_arm64_mutants.py
+Usage, inside `nix develop`: tools/sfi_arm64_mutants.py
 Exit status is 0 if the original checks and every mutant fails.
 """
 import pathlib
@@ -160,8 +161,13 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as d:
         top = pathlib.Path(d)
         for pkg in ["sfi", "sfi-arm64"]:
-            shutil.copytree(ROOT / pkg, top / pkg,
-                            ignore=shutil.ignore_patterns(".lake", "lake-manifest.json"))
+            shutil.copytree(ROOT / pkg, top / pkg, ignore=shutil.ignore_patterns(".lake"))
+        packages = ROOT / "sfi-arm64" / ".lake" / "packages"
+        if not packages.is_dir():
+            print("run `lake build` in sfi-arm64/ first, to fetch the engine")
+            return 1
+        (top / "sfi-arm64" / ".lake").mkdir()
+        (top / "sfi-arm64" / ".lake" / "packages").symlink_to(packages)
         srcs = {f: (top / f).read_text() for f in FILES}
         ok, where = build(top)
         if not ok:
