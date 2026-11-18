@@ -14,11 +14,11 @@ import subprocess
 import sys
 import tempfile
 
-RESERVED = "r == RT || r == RA || r == RC || r == RB || r == LR || r == SP"
-ADD_RULE = """    (if d == RA || d == SP then b == RB && sh == 0
+RESERVED = "r == RT || r == RS || r == RA || r == RC || r == RB || r == LR || r == X18 || r == SP"
+ADD_RULE = """    (if d == RA || d == RS then b == RB && sh == 0
      else if d == RT || d == LR then b == RC && sh == 2
      else !reserved d)"""
-MOV_RULE = """    (if d == RA || d == SP then n == RA || n == SP
+MOV_RULE = """    (if d == RA || d == RS then n == RA || n == RS
      else if d == RT || d == LR then n == RT || n == LR
      else !reserved d)"""
 
@@ -30,13 +30,14 @@ MUTANTS = [
      "| .ldr t m => !reserved t && modeOk L m && fall", "| .ldr t _ => !reserved t && fall"),
     ("str: any addressing mode", "| .str _ m => modeOk L m && fall", "| .str _ _ => fall"),
     ("[xb, #off]: any base register",
-     "| .imm b off => (b == RA || b == SP) && decide (off + 8 ≤ L.guard)",
-     "| .imm _ off => decide (off + 8 ≤ L.guard)"),
+     "((b == RA || b == RS) && decide (off + 8 ≤ L.guard)) ||",
+     "decide (off + 8 ≤ L.guard) ||"),
     ("[xb, #off]: offset not bounded by the guard zone",
-     "| .imm b off => (b == RA || b == SP) && decide (off + 8 ≤ L.guard)",
-     "| .imm b _ => (b == RA || b == SP)"),
+     "((b == RA || b == RS) && decide (off + 8 ≤ L.guard)) ||", "(b == RA || b == RS) ||"),
     ("[xb, #off]: offset bound ignores the width of the access",
      "decide (off + 8 ≤ L.guard)", "decide (off ≤ L.guard)"),
+    ("[x28, #off]: offset from the region base not bounded",
+     "(b == RB && decide (off + 8 ≤ dataSize))", "(b == RB)"),
     ("[xb, wn, uxtw]: any base register", "| .uxtw b _ => b == RB", "| .uxtw _ _ => true"),
     ("data guard: any base register",
      "then b == RB && sh == 0", "then sh == 0"),
@@ -46,7 +47,7 @@ MUTANTS = [
     ("add: may write the base registers",
      ADD_RULE, ADD_RULE.replace("else !reserved d)", "else true)")),
     ("mov: any source into a data-address register",
-     "then n == RA || n == SP", "then true"),
+     "then n == RA || n == RS", "then true"),
     ("mov: any source into a code-address register",
      "then n == RT || n == LR", "then true"),
     ("mov: may write the base registers",
@@ -69,12 +70,14 @@ MUTANTS = [
     ("svc: resume address not checked", "| .svc _ => fall", "| .svc _ => true"),
     ("no instruction's fall-through is checked",
      "let fall := decide (validPc L (a + 4))", "let fall := true"),
-    ("reserved: x17 (code target) is free", RESERVED, RESERVED.replace("r == RT || ", "")),
-    ("reserved: x18 (data address) is free", RESERVED, RESERVED.replace("r == RA || ", "")),
-    ("reserved: x20 (code base) is free", RESERVED, RESERVED.replace("r == RC || ", "")),
-    ("reserved: x21 (region base) is free", RESERVED, RESERVED.replace("r == RB || ", "")),
+    ("reserved: x24 (code target) is free", RESERVED, RESERVED.replace("r == RT || ", "")),
+    ("reserved: x25 (guest stack pointer) is free", RESERVED, RESERVED.replace("r == RS || ", "")),
+    ("reserved: x26 (data address) is free", RESERVED, RESERVED.replace("r == RA || ", "")),
+    ("reserved: x27 (code base) is free", RESERVED, RESERVED.replace("r == RC || ", "")),
+    ("reserved: x28 (region base) is free", RESERVED, RESERVED.replace("r == RB || ", "")),
     ("reserved: x30 (link register) is free", RESERVED, RESERVED.replace("r == LR || ", "")),
-    ("reserved: sp is free", RESERVED, RESERVED.replace(" || r == SP", "")),
+    ("host register: x18 may be written", RESERVED, RESERVED.replace("r == X18 || ", "")),
+    ("host register: sp may be written", RESERVED, RESERVED.replace(" || r == SP", "")),
     ("install: without asking the checker",
      "if validPc L a ∧ accepts L a i = true then", "if validPc L a then"),
     ("layout: guard zone may be smaller than an access",

@@ -13,13 +13,19 @@
   half of a pair. So any mix of old and new instructions in the code cache is
   safe, which matters while another core replaces code.
 
+  Two registers belong to the host and not to the sandbox. `x18` is the
+  platform's on macOS and Windows. `sp` stays on a stack of the nucleus, so
+  that the host delivers faults on a stack the tenant cannot write; the
+  guest's own stack pointer lives in an ordinary reserved register.
+
   Main results:
   * `step_safe`: from a state satisfying `Inv`, one step either keeps `Inv`
     and only accesses memory inside the tenant's region, or faults on the
     guard zone, or exits to a nucleus entry point with `Inv` still holding;
   * `run_safe`: the same over arbitrary runs, in which the nucleus may also
     replace instructions in the code cache at any time, as long as the
-    checker accepts each one.
+    checker accepts each one, and the host may overwrite `x18` at any time.
+    The tenant never changes `x18` or `sp`.
 
   What is simplified is listed in the README under "Limits".
 
@@ -32,22 +38,28 @@ namespace Sfi
 /-- `x0` to `x30`, and 31 for `sp`. -/
 abbrev Reg := Nat
 
+/-- The platform's register on macOS and Windows. The host may change it at
+any time; tenant code must not. -/
+abbrev X18 : Reg := 18
 /-- Code target: always the address of an instruction in the code cache. -/
-abbrev RT : Reg := 17
+abbrev RT : Reg := 24
+/-- The guest's stack pointer: always an address in the tenant's region. -/
+abbrev RS : Reg := 25
 /-- Data address: always an address in the tenant's region. -/
-abbrev RA : Reg := 18
+abbrev RA : Reg := 26
 /-- Base of the code cache. Never written. -/
-abbrev RC : Reg := 20
+abbrev RC : Reg := 27
 /-- Base of the tenant's region. Never written. -/
-abbrev RB : Reg := 21
+abbrev RB : Reg := 28
 /-- Link register: always the address of an instruction in the code cache. -/
 abbrev LR : Reg := 30
-/-- Stack pointer: always an address in the tenant's region. -/
+/-- The hardware stack pointer. It stays on a stack of the nucleus. -/
 abbrev SP : Reg := 31
 
-/-- The registers tenant code cannot use freely. -/
+/-- The registers tenant code cannot write freely: those the sandbox relies
+on, and the two that belong to the host. -/
 def reserved (r : Reg) : Bool :=
-  r == RT || r == RA || r == RC || r == RB || r == LR || r == SP
+  r == RT || r == RS || r == RA || r == RC || r == RB || r == LR || r == X18 || r == SP
 
 /-! ## Memory layout -/
 
@@ -143,9 +155,12 @@ def target (a : Nat) (off : Int) : Nat := ((a : Int) + off).toNat
 /-! ## The checker -/
 
 /-- A load or store may only go through a data-address register with a small
-offset, or through the region base with a 32-bit index. -/
+offset, through the region base with an offset that stays in the region, or
+through the region base with a 32-bit index. -/
 def modeOk (L : Layout) : Mode → Bool
-  | .imm b off => (b == RA || b == SP) && decide (off + 8 ≤ L.guard)
+  | .imm b off =>
+    ((b == RA || b == RS) && decide (off + 8 ≤ L.guard)) ||
+    (b == RB && decide (off + 8 ≤ dataSize))
   | .uxtw b _ => b == RB
 
 /-- May instruction `i` be placed at address `a` of the code cache?
@@ -157,12 +172,12 @@ def accepts (L : Layout) (a : Nat) (i : Instr) : Bool :=
   | .str _ m => modeOk L m && fall
   | .addUxtw d b _ sh =>
     fall &&
-    (if d == RA || d == SP then b == RB && sh == 0
+    (if d == RA || d == RS then b == RB && sh == 0
      else if d == RT || d == LR then b == RC && sh == 2
      else !reserved d)
   | .mov d n =>
     fall &&
-    (if d == RA || d == SP then n == RA || n == SP
+    (if d == RA || d == RS then n == RA || n == RS
      else if d == RT || d == LR then n == RT || n == LR
      else !reserved d)
   | .alu _ d _ _ => !reserved d && fall
@@ -253,60 +268,85 @@ structure Inv (L : Layout) (s : State) : Prop where
   rb : s.reg RB = L.base
   rc : s.reg RC = L.codeBase
   ra : validAddr L (s.reg RA)
-  sp : validAddr L (s.reg SP)
+  rs : validAddr L (s.reg RS)
   rt : validPc L (s.reg RT)
   lr : validPc L (s.reg LR)
   pc : validPc L s.pc
   /-- Every instruction in the code cache is accepted where it stands. -/
   code : ∀ a, validPc L a → accepts L a (s.code a) = true
 
-/-- What a step may do. -/
-def Safe (L : Layout) : Outcome → Prop
-  | .next s acc => Inv L s ∧ ∀ a ∈ acc, inRegion L a
+/-- `s'` has the host's registers as `s` has them. -/
+def HostRegs (s s' : State) : Prop :=
+  s'.reg X18 = s.reg X18 ∧ s'.reg SP = s.reg SP
+
+/-- What a step from `s` may do. -/
+def Safe (L : Layout) (s : State) : Outcome → Prop
+  | .next s' acc => Inv L s' ∧ HostRegs s s' ∧ ∀ a ∈ acc, inRegion L a
   | .fault => True
-  | .exit _ s => Inv L s
+  | .exit _ s' => Inv L s' ∧ HostRegs s s'
 
 /-! ## One step -/
 
 theorem reserved_false {d : Reg} (h : reserved d = false) :
-    d ≠ RT ∧ d ≠ RA ∧ d ≠ RC ∧ d ≠ RB ∧ d ≠ LR ∧ d ≠ SP := by
+    d ≠ RT ∧ d ≠ RS ∧ d ≠ RA ∧ d ≠ RC ∧ d ≠ RB ∧ d ≠ LR ∧ d ≠ X18 ∧ d ≠ SP := by
   simp only [reserved, Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq] at h
-  obtain ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩ := h
-  exact ⟨h1, h2, h3, h4, h5, h6⟩
+  obtain ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩ := h
+  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩
 
 /-- Moving on to a valid address keeps the invariant. -/
 theorem Inv.goto {L : Layout} {s : State} (h : Inv L s) {pc' : Nat} (hpc : validPc L pc') :
     Inv L { s with pc := pc' } :=
-  ⟨h.rb, h.rc, h.ra, h.sp, h.rt, h.lr, hpc, h.code⟩
+  ⟨h.rb, h.rc, h.ra, h.rs, h.rt, h.lr, hpc, h.code⟩
 
 /-- Writing a register that is not reserved keeps the invariant. -/
 theorem Inv.setFree {L : Layout} {s : State} (h : Inv L s) {d : Reg} (v : Nat)
     (hd : reserved d = false) : Inv L (setReg s d v) := by
-  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := reserved_false hd
+  obtain ⟨h1, h2, h3, h4, h5, h6, -, -⟩ := reserved_false hd
   constructor <;> simp only [setReg]
-  · simp only [Ne.symm h4, ↓reduceIte]; exact h.rb
-  · simp only [Ne.symm h3, ↓reduceIte]; exact h.rc
-  · simp only [Ne.symm h2, ↓reduceIte]; exact h.ra
-  · simp only [Ne.symm h6, ↓reduceIte]; exact h.sp
+  · simp only [Ne.symm h5, ↓reduceIte]; exact h.rb
+  · simp only [Ne.symm h4, ↓reduceIte]; exact h.rc
+  · simp only [Ne.symm h3, ↓reduceIte]; exact h.ra
+  · simp only [Ne.symm h2, ↓reduceIte]; exact h.rs
   · simp only [Ne.symm h1, ↓reduceIte]; exact h.rt
-  · simp only [Ne.symm h5, ↓reduceIte]; exact h.lr
+  · simp only [Ne.symm h6, ↓reduceIte]; exact h.lr
   · exact h.pc
   · exact h.code
 
+/-- Writing a register that is not reserved leaves the host's registers. -/
+theorem hostRegs_free (s : State) {d : Reg} (v : Nat) (hd : reserved d = false) :
+    HostRegs s (setReg s d v) := by
+  obtain ⟨-, -, -, -, -, -, h7, h8⟩ := reserved_false hd
+  simp [HostRegs, setReg, Ne.symm h7, Ne.symm h8]
+
 /-- Writing a valid address into a data-address register keeps the invariant. -/
 theorem Inv.setData {L : Layout} {s : State} (h : Inv L s) {d : Reg} {v : Nat}
-    (hd : d = RA ∨ d = SP) (hv : validAddr L v) : Inv L (setReg s d v) := by
+    (hd : d = RA ∨ d = RS) (hv : validAddr L v) : Inv L (setReg s d v) := by
   rcases hd with rfl | rfl <;> constructor <;> simp [setReg] <;>
-    first | exact h.rb | exact h.rc | exact h.ra | exact h.sp | exact h.rt | exact h.lr
+    first | exact h.rb | exact h.rc | exact h.ra | exact h.rs | exact h.rt | exact h.lr
           | exact h.pc | exact h.code | exact hv
+
+theorem hostRegs_data (s : State) {d : Reg} (v : Nat) (hd : d = RA ∨ d = RS) :
+    HostRegs s (setReg s d v) := by
+  rcases hd with rfl | rfl <;> simp [HostRegs, setReg, X18, SP, RA, RS]
 
 /-- Writing a valid code address into a code-address register keeps the
 invariant. -/
 theorem Inv.setCode {L : Layout} {s : State} (h : Inv L s) {d : Reg} {v : Nat}
     (hd : d = RT ∨ d = LR) (hv : validPc L v) : Inv L (setReg s d v) := by
   rcases hd with rfl | rfl <;> constructor <;> simp [setReg] <;>
-    first | exact h.rb | exact h.rc | exact h.ra | exact h.sp | exact h.rt | exact h.lr
+    first | exact h.rb | exact h.rc | exact h.ra | exact h.rs | exact h.rt | exact h.lr
           | exact h.pc | exact h.code | exact hv
+
+theorem hostRegs_code (s : State) {d : Reg} (v : Nat) (hd : d = RT ∨ d = LR) :
+    HostRegs s (setReg s d v) := by
+  rcases hd with rfl | rfl <;> simp [HostRegs, setReg, X18, SP, RT, LR]
+
+/-- The host overwriting `x18` keeps the invariant: nothing relies on it. -/
+theorem Inv.setHost {L : Layout} {s : State} (h : Inv L s) (v : Nat) :
+    Inv L (setReg s X18 v) := by
+  constructor <;> simp [setReg] <;>
+    first | exact h.rb | exact h.rc | exact h.ra | exact h.rs | exact h.rt | exact h.lr
+          | exact h.pc | exact h.code
 
 /-- An access through an accepted addressing mode stays inside the region or
 touches the guard zone. -/
@@ -315,13 +355,17 @@ theorem ea_ok {L : Layout} {s : State} (h : Inv L s) {m : Mode} (hm : modeOk L m
   cases m with
   | imm b off =>
     simp only [modeOk, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hm
-    have hb : validAddr L (s.reg b) := by
-      rcases hm.1 with rfl | rfl
-      · exact h.ra
-      · exact h.sp
     have := L.guardMin
-    simp only [validAddr, inRegion, inGuard, ea, dataSize] at *
-    omega
+    rcases hm with ⟨hb, hoff⟩ | ⟨rfl, hoff⟩
+    · have hv : validAddr L (s.reg b) := by
+        rcases hb with rfl | rfl
+        · exact h.ra
+        · exact h.rs
+      simp only [validAddr, inRegion, inGuard, ea, dataSize] at *
+      omega
+    · left
+      simp only [inRegion, ea, h.rb, dataSize] at *
+      omega
   | uxtw b n =>
     simp only [modeOk, beq_iff_eq] at hm
     subst hm
@@ -331,9 +375,9 @@ theorem ea_ok {L : Layout} {s : State} (h : Inv L s) {m : Mode} (hm : modeOk L m
     omega
 
 /-- Safety of one step: checked code either stays in its sandbox, faults on
-the guard zone, or enters the nucleus. -/
+the guard zone, or enters the nucleus. It never changes `x18` or `sp`. -/
 theorem step_safe (L : Layout) (cpu : Cpu) {s : State} (h : Inv L s) :
-    Safe L (step L cpu s) := by
+    Safe L s (step L cpu s) := by
   have hacc := h.code s.pc h.pc
   unfold step
   cases hi : s.code s.pc with
@@ -344,7 +388,7 @@ theorem step_safe (L : Layout) (cpu : Cpu) {s : State} (h : Inv L s) :
     split
     · trivial
     · next hg =>
-      refine ⟨(h.setFree _ ht).goto hf, ?_⟩
+      refine ⟨(h.setFree _ ht).goto hf, hostRegs_free s _ ht, ?_⟩
       intro a ha
       simp only [List.mem_singleton] at ha
       subst ha
@@ -356,7 +400,7 @@ theorem step_safe (L : Layout) (cpu : Cpu) {s : State} (h : Inv L s) :
     split
     · trivial
     · next hg =>
-      refine ⟨⟨h.rb, h.rc, h.ra, h.sp, h.rt, h.lr, hf, h.code⟩, ?_⟩
+      refine ⟨⟨h.rb, h.rc, h.ra, h.rs, h.rt, h.lr, hf, h.code⟩, ⟨rfl, rfl⟩, ?_⟩
       intro a ha
       simp only [List.mem_singleton] at ha
       subst ha
@@ -364,65 +408,65 @@ theorem step_safe (L : Layout) (cpu : Cpu) {s : State} (h : Inv L s) :
   | addUxtw d b n sh =>
     simp only [hi, accepts, Bool.and_eq_true, decide_eq_true_eq] at hacc
     obtain ⟨hf, hd⟩ := hacc
-    refine ⟨?_, by simp⟩
     have hlt : s.reg n % 4294967296 < 4294967296 := Nat.mod_lt _ (by decide)
     split at hd
     · next hdd =>
       simp only [Bool.or_eq_true, beq_iff_eq, Bool.and_eq_true] at hdd hd
       obtain ⟨rfl, rfl⟩ := hd
-      refine (h.setData hdd ?_).goto hf
+      refine ⟨(h.setData hdd ?_).goto hf, hostRegs_data s _ hdd, by simp⟩
       simp only [validAddr, h.rb, dataSize]
       omega
     · split at hd
       · next hdd =>
         simp only [Bool.or_eq_true, beq_iff_eq, Bool.and_eq_true] at hdd hd
         obtain ⟨rfl, rfl⟩ := hd
-        refine (h.setCode hdd ?_).goto hf
+        refine ⟨(h.setCode hdd ?_).goto hf, hostRegs_code s _ hdd, by simp⟩
         have := L.codeAligned
         simp only [validPc, h.rc, codeSize]
         omega
       · simp only [Bool.not_eq_true'] at hd
-        exact (h.setFree _ hd).goto hf
+        exact ⟨(h.setFree _ hd).goto hf, hostRegs_free s _ hd, by simp⟩
   | mov d n =>
     simp only [hi, accepts, Bool.and_eq_true, decide_eq_true_eq] at hacc
     obtain ⟨hf, hd⟩ := hacc
-    refine ⟨?_, by simp⟩
     split at hd
     · next hdd =>
       simp only [Bool.or_eq_true, beq_iff_eq] at hdd hd
-      refine (h.setData hdd ?_).goto hf
+      refine ⟨(h.setData hdd ?_).goto hf, hostRegs_data s _ hdd, by simp⟩
       rcases hd with rfl | rfl
       · exact h.ra
-      · exact h.sp
+      · exact h.rs
     · split at hd
       · next hdd =>
         simp only [Bool.or_eq_true, beq_iff_eq] at hdd hd
-        refine (h.setCode hdd ?_).goto hf
+        refine ⟨(h.setCode hdd ?_).goto hf, hostRegs_code s _ hdd, by simp⟩
         rcases hd with rfl | rfl
         · exact h.rt
         · exact h.lr
       · simp only [Bool.not_eq_true'] at hd
-        exact (h.setFree _ hd).goto hf
+        exact ⟨(h.setFree _ hd).goto hf, hostRegs_free s _ hd, by simp⟩
   | alu op d a b =>
     simp only [hi, accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
     obtain ⟨hd, hf⟩ := hacc
     have h1 := (h.setFree (cpu.alu op (s.reg a) (s.reg b)) hd).goto hf
-    exact ⟨⟨h1.rb, h1.rc, h1.ra, h1.sp, h1.rt, h1.lr, h1.pc, h1.code⟩, by simp⟩
+    exact ⟨⟨h1.rb, h1.rc, h1.ra, h1.rs, h1.rt, h1.lr, h1.pc, h1.code⟩,
+      hostRegs_free s _ hd, by simp⟩
   | b off =>
     simp only [hi, accepts, decide_eq_true_eq] at hacc
-    exact ⟨h.goto hacc, by simp⟩
+    exact ⟨h.goto hacc, ⟨rfl, rfl⟩, by simp⟩
   | bcond c off =>
     simp only [hi, accepts, Bool.and_eq_true, decide_eq_true_eq] at hacc
-    refine ⟨h.goto ?_, by simp⟩
+    refine ⟨h.goto ?_, ⟨rfl, rfl⟩, by simp⟩
     split
     · exact hacc.1
     · exact hacc.2
   | bl off =>
     simp only [hi, accepts, Bool.and_eq_true, decide_eq_true_eq] at hacc
-    exact ⟨(h.setCode (Or.inr rfl) hacc.2).goto hacc.1, by simp⟩
+    exact ⟨(h.setCode (Or.inr rfl) hacc.2).goto hacc.1,
+      hostRegs_code s (s.pc + 4) (Or.inr rfl), by simp⟩
   | br r =>
     simp only [hi, accepts, Bool.or_eq_true, beq_iff_eq] at hacc
-    refine ⟨h.goto ?_, by simp⟩
+    refine ⟨h.goto ?_, ⟨rfl, rfl⟩, by simp⟩
     rcases hacc with rfl | rfl
     · exact h.rt
     · exact h.lr
@@ -433,20 +477,21 @@ theorem step_safe (L : Layout) (cpu : Cpu) {s : State} (h : Inv L s) :
       rcases hacc.1 with rfl | rfl
       · exact h.rt
       · exact h.lr
-    exact ⟨(h.setCode (Or.inr rfl) hacc.2).goto hr, by simp⟩
-  | ret => exact ⟨h.goto h.lr, by simp⟩
+    exact ⟨(h.setCode (Or.inr rfl) hacc.2).goto hr,
+      hostRegs_code s (s.pc + 4) (Or.inr rfl), by simp⟩
+  | ret => exact ⟨h.goto h.lr, ⟨rfl, rfl⟩, by simp⟩
   | svc imm =>
     simp only [hi, accepts, decide_eq_true_eq] at hacc
-    exact h.goto hacc
+    exact ⟨h.goto hacc, rfl, rfl⟩
   | dcCvau r =>
     simp only [hi, accepts, decide_eq_true_eq] at hacc
-    exact h.goto hacc
+    exact ⟨h.goto hacc, rfl, rfl⟩
   | icIvau r =>
     simp only [hi, accepts, decide_eq_true_eq] at hacc
-    exact h.goto hacc
+    exact ⟨h.goto hacc, rfl, rfl⟩
   | isb =>
     simp only [hi, accepts, decide_eq_true_eq] at hacc
-    exact h.goto hacc
+    exact ⟨h.goto hacc, rfl, rfl⟩
 
 /-! ## Runs -/
 
@@ -463,6 +508,8 @@ inductive Event where
   /-- The nucleus is asked to install an instruction. It may come from the
   untrusted translator, and arrive between any two steps of the tenant. -/
   | install (a : Nat) (i : Instr)
+  /-- The host overwrites `x18`, as it may at any time. -/
+  | host (v : Nat)
 
 structure Trace where
   /-- Every address the tenant loaded or stored. -/
@@ -477,6 +524,7 @@ where it left off; a fault ends the run. -/
 def run (L : Layout) (cpu : Cpu) : State → List Event → Trace
   | s, [] => ⟨[], [], some s⟩
   | s, .install a i :: es => run L cpu (install L s a i) es
+  | s, .host v :: es => run L cpu (setReg s X18 v) es
   | s, .step :: es =>
     match step L cpu s with
     | .next s' acc =>
@@ -493,50 +541,71 @@ theorem install_inv {L : Layout} {s : State} (h : Inv L s) (a : Nat) (i : Instr)
   unfold install
   split
   · next hc =>
-    refine ⟨h.rb, h.rc, h.ra, h.sp, h.rt, h.lr, h.pc, ?_⟩
+    refine ⟨h.rb, h.rc, h.ra, h.rs, h.rt, h.lr, h.pc, ?_⟩
     intro x hx
     by_cases hxa : x = a
     · subst hxa; simpa using hc.2
     · simpa [hxa] using h.code x hx
   · exact h
 
+theorem install_reg (L : Layout) (s : State) (a : Nat) (i : Instr) :
+    (install L s a i).reg = s.reg := by
+  unfold install
+  split <;> rfl
+
 /-- Safety over arbitrary runs. From a state satisfying `Inv`, whatever the
-tenant executes and whatever the nucleus is asked to install in between:
-every load and store of the tenant lies inside its region, and unless the
-tenant faulted, the final state satisfies `Inv` again. -/
+tenant executes, whatever the nucleus is asked to install in between, and
+whenever the host overwrites `x18`: every load and store of the tenant lies
+inside its region; and unless the tenant faulted, the final state satisfies
+`Inv` again and `sp` is where it was. -/
 theorem run_safe (L : Layout) (cpu : Cpu) {s : State} (h : Inv L s) (es : List Event) :
     (∀ a ∈ (run L cpu s es).accesses, inRegion L a) ∧
-    (∀ s', (run L cpu s es).final = some s' → Inv L s') := by
+    (∀ s', (run L cpu s es).final = some s' → Inv L s' ∧ s'.reg SP = s.reg SP) := by
   induction es generalizing s with
   | nil =>
     refine ⟨by simp [run], ?_⟩
     intro s' hs'
     simp only [run, Option.some.injEq] at hs'
-    exact hs' ▸ h
+    exact hs' ▸ ⟨h, rfl⟩
   | cons e es ih =>
     cases e with
-    | install a i => exact ih (install_inv h a i)
+    | install a i =>
+      obtain ⟨h1, h2⟩ := ih (install_inv h a i)
+      refine ⟨h1, fun s' hs' => ?_⟩
+      obtain ⟨hi, hsp⟩ := h2 s' hs'
+      exact ⟨hi, by rw [hsp, install_reg]⟩
+    | host v =>
+      obtain ⟨h1, h2⟩ := ih (h.setHost v)
+      refine ⟨h1, fun s' hs' => ?_⟩
+      obtain ⟨hi, hsp⟩ := h2 s' hs'
+      exact ⟨hi, by rw [hsp]; simp [setReg, SP, X18]⟩
     | step =>
       have hs := step_safe L cpu h
       unfold run
       cases hstep : step L cpu s with
-      | next s' acc =>
+      | next s1 acc =>
         rw [hstep] at hs
-        obtain ⟨hinv, hacc⟩ := hs
+        obtain ⟨hinv, hreg, hacc⟩ := hs
         obtain ⟨h1, h2⟩ := ih hinv
-        refine ⟨?_, h2⟩
-        intro a ha
-        simp only [List.mem_append] at ha
-        rcases ha with ha | ha
-        · exact hacc a ha
-        · exact h1 a ha
+        refine ⟨?_, fun s' hs' => ?_⟩
+        · intro a ha
+          simp only [List.mem_append] at ha
+          rcases ha with ha | ha
+          · exact hacc a ha
+          · exact h1 a ha
+        · obtain ⟨hi, hsp⟩ := h2 s' hs'
+          exact ⟨hi, hsp.trans hreg.2⟩
       | fault =>
         refine ⟨by simp, ?_⟩
         intro s' hs'
         cases hs'
-      | exit k s' =>
+      | exit k s1 =>
         rw [hstep] at hs
-        exact ih hs
+        obtain ⟨hinv, hreg⟩ := hs
+        obtain ⟨h1, h2⟩ := ih hinv
+        refine ⟨h1, fun s' hs' => ?_⟩
+        obtain ⟨hi, hsp⟩ := h2 s' hs'
+        exact ⟨hi, hsp.trans hreg.2⟩
 
 /-! ## The checker accepts the code it is meant for
 
@@ -552,20 +621,22 @@ private def exL : Layout :=
 /-- An address in the code cache with room before and after. -/
 private abbrev exA : Nat := 1099511627776 + 4096
 
--- Guard an address into `x18`, then load and store through it.
+-- Guard an address into the data-address register, then load and store through it.
 example : accepts exL exA (.addUxtw RA RB 1 0) = true := by decide
 example : accepts exL exA (.ldr 0 (.imm RA 16)) = true := by decide
-example : accepts exL exA (.str 0 (.imm SP 32760)) = true := by decide
+example : accepts exL exA (.str 0 (.imm RS 32760)) = true := by decide
+-- Reach the guest's saved registers at a fixed offset from the region base.
+example : accepts exL exA (.ldr 0 (.imm RB 4096)) = true := by decide
 -- Load and store with the guard folded into the addressing mode.
 example : accepts exL exA (.ldr 2 (.uxtw RB 3)) = true := by decide
 example : accepts exL exA (.str 2 (.uxtw RB 3)) = true := by decide
--- Set the stack pointer, compute, branch.
-example : accepts exL exA (.addUxtw SP RB 4 0) = true := by decide
+-- Set the guest's stack pointer, compute, branch.
+example : accepts exL exA (.addUxtw RS RB 4 0) = true := by decide
 example : accepts exL exA (.alu 0 5 6 7) = true := by decide
 example : accepts exL exA (.b (-64)) = true := by decide
 example : accepts exL exA (.bcond 1 128) = true := by decide
 example : accepts exL exA (.bl 4096) = true := by decide
--- Guard a code address into `x17`, then jump or call through it; return.
+-- Guard a code address into the code-target register, then jump or call through it; return.
 example : accepts exL exA (.addUxtw RT RC 8 2) = true := by decide
 example : accepts exL exA (.br RT) = true := by decide
 example : accepts exL exA (.blr RT) = true := by decide
@@ -583,6 +654,11 @@ example : accepts exL exA (.str 0 (.imm RA 65536)) = false := by decide
 example : accepts exL exA (.addUxtw RA 5 1 0) = false := by decide
 example : accepts exL exA (.mov RB 0) = false := by decide
 example : accepts exL exA (.br 0) = false := by decide
+-- The host's registers: no write, and no access through `sp`.
+example : accepts exL exA (.mov SP 0) = false := by decide
+example : accepts exL exA (.alu 0 X18 1 2) = false := by decide
+example : accepts exL exA (.addUxtw SP RB 4 0) = false := by decide
+example : accepts exL exA (.str 0 (.imm SP 16)) = false := by decide
 example : accepts exL (1099511627776 + 17179869184 - 4) (.svc 0) = false := by decide
 
 end Examples

@@ -24,7 +24,7 @@ is older still and not connected to the core.
 | Path | What it is | Status |
 |---|---|---|
 | `sfi/Sfi.lean` | Toy arm64 machine (15 instruction forms), a checker that judges each instruction on its own, and the proof that checked code stays in its sandbox over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only |
-| `tools/sfi_mutants.py` | Drops or weakens one checker rule at a time (33 mutants) and expects the proof to fail | All 33 fail |
+| `tools/sfi_mutants.py` | Drops or weakens one checker rule at a time (36 mutants) and expects the proof to fail | All 36 fail |
 | `abi/abi.json` | Machine-readable contract, generated from `CALLS` and checked in | Drift-checked by a test |
 | `contract/` | Rust crate: `CALLS`, table-driven `decode`, `Call`, the `HostAbi` trait, `dispatch` | `cargo test` passes |
 | `contract/tests/isolation.rs` | Toy nucleus fuzzed with 200k random raw calls from other tenants; checks `Inv` and the victim's view after each call | Passes |
@@ -70,23 +70,26 @@ theorem step_safe (L : Layout) (cpu : Cpu) {s : State} (h : Inv L s) :
 
 theorem run_safe (L : Layout) (cpu : Cpu) {s : State} (h : Inv L s) (es : List Event) :
     (∀ a ∈ (run L cpu s es).accesses, inRegion L a) ∧
-    (∀ s', (run L cpu s es).final = some s' → Inv L s')
+    (∀ s', (run L cpu s es).final = some s' → Inv L s' ∧ s'.reg SP = s.reg SP)
 ```
 
 `Inv` says: the reserved registers hold valid values (the two base
-registers, two data-address registers, two code-address registers), the
-program counter is in the code cache, and the checker accepts every
-instruction in the code cache where it stands.
+registers, two data-address registers of which one is the guest's stack
+pointer, two code-address registers), the program counter is in the code
+cache, and the checker accepts every instruction in the code cache where it
+stands.
 
 `Safe` says what one step may do: run and keep `Inv`, with every load and
 store inside the tenant's region; or fault on the guard zone; or enter the
-nucleus (`svc`, `dc cvau`, `ic ivau`, `isb`) with `Inv` still holding.
+nucleus (`svc`, `dc cvau`, `ic ivau`, `isb`) with `Inv` still holding. In
+no case does it change `x18` or `sp`, which belong to the host.
 
 `run_safe` extends this to arbitrary runs. Between any two steps of the
 tenant, the nucleus may be asked to install any instruction anywhere in the
-code cache; it does so only if the checker accepts it. Whatever happens,
-every address the tenant loads or stores is inside its region, and unless
-the tenant faulted the final state satisfies `Inv`.
+code cache, which it does only if the checker accepts it, and the host may
+overwrite `x18`. Whatever happens, every address the tenant loads or stores
+is inside its region, and unless the tenant faulted the final state
+satisfies `Inv` and `sp` is where it was.
 
 The machine itself does not protect anything: a load or store outside
 region and guard zone is carried out. Only the checker stands in the way.
@@ -175,9 +178,8 @@ Of the sandbox proof:
 
 - **A toy machine.** Fifteen decoded instruction forms, not arm64's
   encodings. Registers hold natural numbers, without 64-bit wrap-around.
-  Every access is eight bytes at one address. The reserved registers are a
-  choice of the toy; `x18` in particular cannot be used on macOS and
-  Windows.
+  Every access is eight bytes at one address. Which registers are reserved
+  is a choice of the toy.
 - **`svc` stands for the call into the nucleus.** Real accepted code
   contains no `svc`: the translator emits a jump to a trampoline, and the
   real checker has to reject `svc` and the cache-maintenance instructions.

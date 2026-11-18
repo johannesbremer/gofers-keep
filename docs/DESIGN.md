@@ -70,6 +70,21 @@ its sandbox.
   instruction that is only safe as half of a pair. Then any mix of old and
   new instructions in the code cache is safe, which is what another core
   sees while a block is being replaced.
+- **Tenant code never touches `x18` or `sp`** (decided 2026-11-18). The
+  checker rejects every instruction that writes either, or addresses memory
+  through `sp`.
+  - `x18` belongs to the platform on macOS and Windows; on Windows it points
+    to the thread's control block. The host may change it at any time.
+  - `sp` stays on a stack of the nucleus that no region contains. Windows
+    runs its exception dispatcher on the faulting thread's stack, and POSIX
+    hosts do the same for signals unless told otherwise. If that stack were
+    the guest's, another sandboxed thread could overwrite the dispatcher's
+    frames. Native Client had this hole on Windows and closed it with a
+    debugger process and a patch to `ntdll`. Keeping `sp` out of the
+    sandbox avoids both.
+  - The guest's own `x18` and stack pointer are ordinary values to the
+    translator: the stack pointer lives in a reserved data-address register,
+    `x18` in the guest's saved registers in its region.
 - **Code-cache reuse.** A block of the code cache may be reused only once no
   thread can still be executing in it.
 - **Generated code is data until it is jumped to.** Code from a JIT compiler
@@ -210,18 +225,17 @@ is the mitigation, not a proof.
   databases) do not fit, and whether the Sentry's Go runtime is content with
   4 GiB is untested. Larger regions need a two-instruction guard with one
   more reserved register, each instruction still safe on its own.
-- **Reserved registers.** LFI reserves registers at compile time. We
-  translate finished binaries that use all of them, so the translator has to
-  move the guest's use of the reserved registers elsewhere, which costs
-  speed. The choice also depends on the host: as far as I know `x18` is
-  reserved by the platform on macOS and Windows, so the toy proof's choice
-  of `x18` cannot stay.
-- **Faults.** Guard-zone hits and page faults arrive as signals on Linux and
-  FreeBSD, Mach exceptions on macOS, and structured exceptions on Windows.
-  The handler must not run on the tenant's stack. POSIX has alternate signal
-  stacks. Windows dispatches exceptions on the faulting thread's stack; as
-  far as I know Native Client needed a separate debugger process for this.
-  This is the largest risk for Windows.
+- **Cost of the reserved registers.** LFI reserves registers at compile
+  time. We translate finished binaries that use all of them. Eight guest
+  registers (`x18`, `x24` to `x28`, `x30`, `sp`) cannot stay where they are:
+  the stack pointer moves to a reserved register, the others live in memory
+  and are loaded around each use. Nothing is measured.
+- **Fault delivery per host.** Guard-zone hits and page faults arrive as
+  signals on Linux and FreeBSD, Mach exceptions on macOS, and structured
+  exceptions on Windows. With `sp` on a nucleus stack the handler runs on
+  safe ground on all of them, but only macOS can be tried on this machine.
+  Windows stays unverified until there is a Windows on Arm machine to test
+  on.
 - **Writing the code cache.** Apple Silicon needs `MAP_JIT` and a per-thread
   write switch; other hosts need two mappings of the cache. The nucleus has
   to flush the instruction cache after an install, and needs a way to know
@@ -269,9 +283,26 @@ floor, fixed ASIDs, and virtio drivers. The host does all of that now.
 
 ## Next steps
 
-1. **The real instruction set.** Restate the toy proof against the paper's
-   Arm64 engine (`~/.local/src/code-verification/arm64-semantics`). I read
-   it without building it. It fits well:
+Ordered for the shortest way to a working prototype whose security claim is
+proven end to end, on macOS on Apple Silicon first, since that is the
+machine at hand.
+
+1. **The checker for real instruction words.** A Rust crate that takes
+   32-bit words and decides, for a small whitelist of instruction forms.
+   The translator rewrites everything, so the checker only has to accept
+   what the translator emits, not everything a compiler emits. The Lean
+   rules gain a decoder for the same words, and Aeneas proves the Rust
+   checker decides as the Lean rules, with a differential test and mutants
+   as for the core.
+2. **A first run.** A static arm64 Linux "hello world" on macOS, through
+   translator, checker, code cache and trampolines, with `write` and `exit`
+   served by the nucleus. From here on every further step can be tried on a
+   running system.
+3. **The real instruction set under the proof.** Restate the sandbox proof
+   against the paper's Arm64 engine
+   (`~/.local/src/code-verification/arm64-semantics`) for the whitelist, so
+   that the machine in the theorem is arm64 and not the toy. I read the
+   engine without building it. It fits well:
    - It decodes 32-bit words into instructions and evaluates them one at a
      time, with one definition per instruction family.
    - Memory has per-byte permissions, and a load or store without
@@ -292,18 +323,19 @@ floor, fixed ASIDs, and virtio drivers. The host does all of that now.
    bit-vector arithmetic in place of natural numbers. That is days of work,
    not weeks. Covering every instruction a compiler emits (pairs, pre- and
    post-index, literal loads, exclusives, floating point and SIMD) is weeks,
-   most of it one frame lemma per instruction family. The engine is pinned
-   to Lean 4.34, and its full build takes 35 to 40 minutes and 25 GiB of
-   memory; this machine has 16 GB. Only its core library is needed, and how
-   long that takes to build here is unknown.
-2. **The checker in Rust**, proven with Aeneas to decide as the Lean rules,
-   with a differential test and mutants.
-3. **A first run:** a static arm64 Linux "hello world" on macOS, through
-   translator, checker, code cache and trampolines, with `write` and `exit`
-   as the only calls.
-4. **Revise the model and the core** for user space, as listed above, and
-   route the call contract (`contract/`) into the core.
+   most of it one frame lemma per instruction family; the whitelist keeps
+   that off the critical path. The engine is pinned to Lean 4.34, and its
+   full build takes 35 to 40 minutes and 25 GiB of memory; this machine has
+   16 GB. Only its core library is needed, and how long that takes to build
+   here is unknown.
+4. **Grow the whitelist and the nucleus's services** until a static C
+   program runs, then threads and signals, then the shim and the Sentry.
 5. **Trampolines** at machine-code level.
-6. **Shim and Sentry** inside the sandbox.
-7. **The other hosts**, with the Windows fault path first, since it may
-   change the design.
+6. **Revise the model and the core** for user space, as listed above, and
+   route the call contract (`contract/`) into the core.
+7. **The other hosts:** Linux on arm64 next, then Windows on Arm, which
+   needs a machine to test on.
+
+After step 2 the prototype runs and every instruction it executes has passed
+a proven checker; what is still trusted then is the toy machine in place of
+arm64 (until step 3), the trampolines (until step 5), and the host layer.
