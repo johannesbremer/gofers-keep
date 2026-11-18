@@ -9,6 +9,8 @@ pub struct Segment {
     pub data: Vec<u8>,
     /// Size in memory. The rest after `data` is zero.
     pub mem_size: u64,
+    /// The program wants to execute it.
+    pub exec: bool,
 }
 
 pub struct Image {
@@ -83,10 +85,12 @@ pub fn parse(file: &[u8], lowest: u64, limit: u64) -> Result<Image, String> {
             .checked_add(file_size)
             .and_then(|e| file.get(offset as usize..e as usize))
             .ok_or_else(|| bad("segment outside the file"))?;
+        let flags = u32_at(file, at + 4).ok_or_else(|| bad("truncated program header"))?;
         segments.push(Segment {
             addr,
             data: data.to_vec(),
             mem_size,
+            exec: flags & 1 != 0,
         });
     }
     Ok(Image { entry, segments })

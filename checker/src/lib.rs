@@ -199,6 +199,8 @@ fn load_store(w: u32, m: Mode) -> Option<Instr> {
 }
 
 /// The whitelist. The comment on each case gives the assembly it matches.
+/// It is written in three parts, [`decode`], `decode_more` and
+/// `decode_rest`, each continuing where the one before found no match.
 pub fn decode(w: u32) -> Option<Instr> {
     // add xd, xn, wm, uxtw #sh
     if w & 0xFFE0E000 == 0x8B204000 {
@@ -334,12 +336,19 @@ pub fn decode(w: u32) -> Option<Instr> {
     // ret (through x30)
     } else if w == 0xD65F03C0 {
         Some(Instr::Ret)
+    } else {
+        decode_more(w)
+    }
+}
+
+/// The whitelist, second part.
+fn decode_more(w: u32) -> Option<Instr> {
     // The 32-bit forms of the arithmetic above. They write the low half of
     // the destination and clear the upper half. An encoding with a field
     // that no 32-bit form has (a shift by 32 or more, a move into the upper
     // half) is refused.
     // and/bic/orr/orn/eor/eon/ands/bics wd, wn, wm, shift #amount
-    } else if w & 0x9F000000 == 0x0A000000 {
+    if w & 0x9F000000 == 0x0A000000 {
         if fld(w, 10, 6) < 32 {
             Some(Instr::Alu {
                 op: w,
@@ -467,6 +476,107 @@ pub fn decode(w: u32) -> Option<Instr> {
                         && fld(w, 15, 1) == 0
                         && fld(w, 10, 5) == 31)))
         {
+            Some(Instr::Alu {
+                op: w,
+                d: reg_zr(w, 0),
+                a: reg_zr(w, 5),
+                b: reg_zr(w, 16),
+            })
+        } else {
+            None
+        }
+    } else {
+        decode_rest(w)
+    }
+}
+
+/// The whitelist, third part.
+fn decode_rest(w: u32) -> Option<Instr> {
+    // tbz/tbnz xt, #bit, label
+    if w & 0x7E000000 == 0x36000000 {
+        Some(Instr::Bcond {
+            c: w,
+            off: br_off(w, 5, 14),
+        })
+    // add/sub xd, xn, wm|xm, extend #amount   and   adds/subs, where the
+    // destination is none of the registers the guards are for
+    } else if w & 0x1FE00000 == 0x0B200000 {
+        if fld(w, 10, 3) > 4 {
+            None
+        } else {
+            match reg_sp(w, 5) {
+                Some(n) => {
+                    if fld(w, 29, 1) == 1 {
+                        Some(Instr::Alu {
+                            op: w,
+                            d: reg_zr(w, 0),
+                            a: n,
+                            b: reg_zr(w, 16),
+                        })
+                    } else {
+                        match reg_sp(w, 0) {
+                            Some(d) => Some(Instr::Alu {
+                                op: w,
+                                d,
+                                a: n,
+                                b: reg_zr(w, 16),
+                            }),
+                            None => None,
+                        }
+                    }
+                }
+                None => None,
+            }
+        }
+    // adc/adcs/sbc/sbcs xd, xn, xm
+    } else if w & 0x1FE0FC00 == 0x1A000000 {
+        Some(Instr::Alu {
+            op: w,
+            d: reg_zr(w, 0),
+            a: reg_zr(w, 5),
+            b: reg_zr(w, 16),
+        })
+    // ccmp/ccmn xn, xm|#imm, #nzcv, cond: writes the flags only
+    } else if w & 0x3FE00410 == 0x3A400000 {
+        Some(Instr::Alu {
+            op: w,
+            d: XZR,
+            a: reg_zr(w, 5),
+            b: reg_zr(w, 5),
+        })
+    // extr xd, xn, xm, #lsb, which includes rotation by a constant
+    } else if w & 0x7F800000 == 0x13800000 {
+        if fld(w, 31, 1) != fld(w, 22, 1) || fld(w, 21, 1) == 1 {
+            None
+        } else if fld(w, 31, 1) == 0 && fld(w, 10, 6) >= 32 {
+            None
+        } else {
+            Some(Instr::Alu {
+                op: w,
+                d: reg_zr(w, 0),
+                a: reg_zr(w, 5),
+                b: reg_zr(w, 16),
+            })
+        }
+    // rbit/rev16/rev32/rev/clz/cls xd, xn
+    } else if w & 0x7FFF0000 == 0x5AC00000 {
+        if fld(w, 10, 6) <= 2
+            || (fld(w, 10, 6) == 3 && fld(w, 31, 1) == 1)
+            || fld(w, 10, 6) == 4
+            || fld(w, 10, 6) == 5
+        {
+            Some(Instr::Alu {
+                op: w,
+                d: reg_zr(w, 0),
+                a: reg_zr(w, 5),
+                b: reg_zr(w, 5),
+            })
+        } else {
+            None
+        }
+    // udiv/sdiv/lslv/lsrv/asrv/rorv xd, xn, xm
+    } else if w & 0x7FE00000 == 0x1AC00000 {
+        if fld(w, 10, 6) == 2 || fld(w, 10, 6) == 3 || (fld(w, 10, 6) >= 8 && fld(w, 10, 6) <= 11) {
             Some(Instr::Alu {
                 op: w,
                 d: reg_zr(w, 0),

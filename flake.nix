@@ -5,7 +5,9 @@
   # is pinned here and in flake.lock:
   #   * Aeneas, and through it Charon and the Rust nightly Charon is built
   #     against;
-  #   * one Lean toolchain, the one Aeneas's Lean library is built against.
+  #   * one Lean toolchain, the one Aeneas's Lean library is built against;
+  #   * the toolchain for guest programs: clang and lld, and musl and the
+  #     compiler's runtime library for arm64 Linux.
   # Lean libraries (Aeneas's own, Mathlib, the Arm64 verification engine)
   # are fetched by Lake and pinned by commit in the lake-manifest.json files.
   inputs = {
@@ -55,6 +57,10 @@
       devShells = forAllSystems (system:
         let
           pkgs = import nixpkgs { inherit system; };
+          # Packages for the guest's system, arm64 Linux. They are not
+          # built here: Nix fetches them from the binary cache. Only
+          # libraries are taken from them, nothing that would have to run.
+          guestPkgs = import nixpkgs { system = "aarch64-linux"; };
           # The Rust toolchain Charon reads the code with, used for building
           # and testing too, so that there is one Rust.
           rust = aeneas.inputs.charon.packages.${system}.rustToolchain;
@@ -73,6 +79,12 @@
             # compiler.
             GUEST_CC = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
             GUEST_LD = "${pkgs.llvmPackages.lld}/bin/ld.lld";
+            GUEST_OBJDUMP = "${pkgs.llvmPackages.llvm}/bin/llvm-objdump";
+            # A C library for guest programs: musl, with its headers, and
+            # the compiler's runtime library for arm64.
+            GUEST_MUSL = "${guestPkgs.musl}";
+            GUEST_MUSL_DEV = "${guestPkgs.musl.dev}";
+            GUEST_RT = "${guestPkgs.llvmPackages.compiler-rt}/lib/linux/libclang_rt.builtins-aarch64.a";
           };
         });
     };

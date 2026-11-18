@@ -60,6 +60,37 @@ fn a_c_program() {
 }
 
 #[test]
+fn a_c_program_with_a_c_library() {
+    let (code, out, err) = run("mhello");
+    let path = guests().join("mhello");
+    assert_eq!(
+        (code, out, err),
+        (
+            Some(0),
+            format!(
+                "Hello from musl! 1 argument(s), the first is \"{}\".\n",
+                path.display()
+            ),
+            String::new()
+        )
+    );
+}
+
+#[test]
+fn the_c_library_computes_what_it_should() {
+    // The expected lines were computed outside the sandbox, from the
+    // definitions of the operations, not by running the program elsewhere.
+    let expected = "format: abc-00042-beef-1234567890123-z (30)\n\
+        sorted: -8 -3 0 1 5 5 9 14 27 100\n\
+        string: 19 quick brown fox 32 brown fox\n\
+        parse: -12345 255 511\n\
+        hash: 95f06194f90f5fe1\n\
+        divide: -27027 -4 41237113 46 -7642478347751\n\
+        sum: 5050 shift: 53e43d7f84000000 ff2be0c329f21ebf\n";
+    assert_eq!(run("mtest"), (Some(0), expected.into(), String::new()));
+}
+
+#[test]
 fn registers_stack_and_flags_are_kept() {
     assert_eq!(run("regs"), (Some(0), ".".into(), String::new()));
 }
@@ -106,5 +137,5 @@ fn a_jump_into_an_instruction_stops_the_program() {
 fn an_unknown_instruction_stops_the_program() {
     let (code, _, err) = run("unsupported");
     assert_eq!(code, Some(132));
-    assert!(err.contains("instruction 0xd53bd040 at 0x"), "{err}");
+    assert!(err.contains("instruction 0x1e622820 at 0x"), "{err}");
 }

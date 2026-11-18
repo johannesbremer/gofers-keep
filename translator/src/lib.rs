@@ -52,6 +52,12 @@
 //! after; pairs of registers; `adr`, `adrp`; `b`, `bl`, `b.cond`, `br`,
 //! `blr`, `ret`; `svc`; `nop`.
 //!
+//! The SIMD and floating-point registers are not in host registers at all.
+//! They live in the context block, and the instructions that only move
+//! them (loads, stores, constants, copies, logical operations) are emulated
+//! with copies through a general-purpose register. Floating-point
+//! arithmetic is not translated.
+//!
 //! The checker's whitelist has one addressing mode for the tenant's own
 //! data, `[x26, #off]`. Everything else is built from it: the translator
 //! computes the guest address with ordinary arithmetic, guards it into
@@ -74,6 +80,17 @@ pub const CTX_KIND: u64 = CTX + 8 * 33;
 /// its first word in the code cache. Written by the supervisor, read by
 /// the restore stub.
 pub const CTX_NEXT: u64 = CTX + 8 * 34;
+/// Guest address of the slot for the guest's thread pointer, the system
+/// register `tpidr_el0`.
+pub const CTX_TP: u64 = CTX + 8 * 35;
+/// Guest address of the SIMD and floating-point registers `v0` to `v31`,
+/// 16 bytes each.
+pub const CTX_V: u64 = CTX + 0x200;
+
+/// Guest address of the slot for SIMD register `v`.
+pub const fn vslot(v: u32) -> u64 {
+    CTX_V + 16 * v as u64
+}
 
 /// Guest address of the slot for guest register `r`.
 pub const fn slot(r: u32) -> u64 {
@@ -126,6 +143,79 @@ fn with_fld(w: u32, lo: u32, len: u32, v: u32) -> u32 {
 fn sign_extend(v: u32, bits: u32) -> i64 {
     let shift = 64 - bits;
     ((v as i64) << shift) >> shift
+}
+
+/// What a load or store instruction does with its register.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Store,
+    /// Load, with the upper bits of the register cleared.
+    Load,
+    /// Load, with the sign extended to 64 or to 32 bits.
+    LoadSigned {
+        to64: bool,
+    },
+    /// A hint that memory will be used. Nothing to do.
+    Prefetch,
+}
+
+/// The kind of a load or store of general-purpose registers, from the
+/// fields `size` and `opc` of its encoding.
+fn kind(size: u32, opc: u32) -> Option<Kind> {
+    match (opc, size) {
+        (0, _) => Some(Kind::Store),
+        (1, _) => Some(Kind::Load),
+        (2, 3) => Some(Kind::Prefetch),
+        (2, _) => Some(Kind::LoadSigned { to64: true }),
+        (3, 0 | 1) => Some(Kind::LoadSigned { to64: false }),
+        _ => None,
+    }
+}
+
+/// How many bytes a load or store of a SIMD register moves, as a power of
+/// two: 0 to 4, or more for an encoding that does not exist.
+fn vscale(w: u32) -> u32 {
+    if fld(w, 23, 1) == 1 {
+        if fld(w, 30, 2) == 0 { 4 } else { 5 }
+    } else {
+        fld(w, 30, 2)
+    }
+}
+
+/// The 64-bit pattern that `movi` or `mvni` with these fields puts into
+/// each half of a SIMD register, or `None` for the forms not known here.
+fn simd_imm(op: u32, cmode: u32, imm8: u64) -> Option<u64> {
+    let replicate = |v: u64, bits: u32| {
+        let mut r = 0;
+        let mut i = 0;
+        while i < 64 {
+            r |= (v & ((1u64 << bits) - 1)) << i;
+            i += bits;
+        }
+        r
+    };
+    let value = match cmode {
+        // 32-bit elements, the byte shifted left by 0, 8, 16 or 24
+        0 | 2 | 4 | 6 => replicate(imm8 << (8 * (cmode / 2)), 32),
+        // 16-bit elements, the byte shifted left by 0 or 8
+        8 | 10 => replicate(imm8 << (8 * ((cmode - 8) / 2)), 16),
+        // 32-bit elements, the byte shifted left with ones shifted in
+        12 => replicate(imm8 << 8 | 0xFF, 32),
+        13 => replicate(imm8 << 16 | 0xFFFF, 32),
+        // bytes, or with op one byte of ones or zeros for each bit
+        14 if op == 0 => return Some(replicate(imm8, 8)),
+        14 => {
+            let mut r = 0;
+            for bit in 0..8 {
+                if imm8 >> bit & 1 == 1 {
+                    r |= 0xFFu64 << (8 * bit);
+                }
+            }
+            return Some(r);
+        }
+        _ => return None,
+    };
+    Some(if op == 1 { !value } else { value })
 }
 
 /// What a register field of value 31 means in an instruction.
@@ -271,17 +361,69 @@ impl Out {
 
     /// A load or store of `1 << size` bytes between guest register `rt` (31
     /// is the zero register) and the memory at `[xb, #off]`, where `b` is
-    /// `x25` or `x26` and `off` a multiple of the size. Loads zero-extend.
-    /// Uses `x16` for a register that lives in memory.
-    fn access(&mut self, is_load: bool, size: u32, rt: u32, b: u32, off: u32) {
+    /// `x25` or `x26` and `off` a multiple of the size. Uses `x16` for a
+    /// register that lives in memory.
+    fn access(&mut self, kind: Kind, size: u32, rt: u32, b: u32, off: u32) {
         let word = 0x3900_0000 | size << 30 | (off >> size) << 10 | b << 5;
+        match kind {
+            Kind::Store => {
+                let t = self.read31(rt, R31::Zr, T0);
+                self.emit(word | t);
+            }
+            Kind::Load | Kind::LoadSigned { .. } => {
+                let t = self.dest(rt, R31::Zr);
+                self.emit(word | 1 << 22 | t);
+                if let Kind::LoadSigned { to64 } = kind {
+                    // The whitelist has loads that zero-extend. Sign-extend
+                    // afterwards: sxtb, sxth, sxtw xt, wt.
+                    let top = (8 << size) - 1;
+                    let sbfm: u32 = if to64 { 0x9340_0000 } else { 0x1300_0000 };
+                    if t != 31 {
+                        self.emit(sbfm | top << 10 | t << 5 | t);
+                    }
+                }
+                self.finish(rt, R31::Zr);
+            }
+            Kind::Prefetch => {}
+        }
+    }
+
+    /// A load or store of `1 << scale` bytes (1 to 16) between SIMD register
+    /// `v` and the memory at `[x26, #off]`. A load clears the rest of the
+    /// register. The SIMD registers live in the context block, so this is a
+    /// copy through `x16`.
+    fn vaccess(&mut self, is_load: bool, scale: u32, v: u32, off: u32) {
+        let size = scale.min(3);
+        let word = 0x3900_0000 | size << 30 | RA << 5 | T0;
+        let at = |off: u32| (off >> size) << 10;
         if is_load {
-            let t = self.dest(rt, R31::Zr);
-            self.emit(word | 1 << 22 | t);
-            self.finish(rt, R31::Zr);
+            self.emit(word | 1 << 22 | at(off));
+            self.store_ctx(T0, vslot(v));
+            if scale == 4 {
+                self.emit(word | 1 << 22 | at(off + 8));
+                self.store_ctx(T0, vslot(v) + 8);
+            } else {
+                self.store_ctx(31, vslot(v) + 8);
+            }
         } else {
-            let t = self.read31(rt, R31::Zr, T0);
-            self.emit(word | t);
+            self.load_ctx(T0, vslot(v));
+            self.emit(word | at(off));
+            if scale == 4 {
+                self.load_ctx(T0, vslot(v) + 8);
+                self.emit(word | at(off + 8));
+            }
+        }
+    }
+
+    /// Give SIMD register `v` the 128-bit value `hi:lo`.
+    fn vset(&mut self, v: u32, lo: u64, hi: u64) {
+        for (half, value) in [(0, lo), (8, hi)] {
+            if value == 0 {
+                self.store_ctx(31, vslot(v) + half);
+            } else {
+                self.mov_imm(T0, value);
+                self.store_ctx(T0, vslot(v) + half);
+            }
         }
     }
 
@@ -371,6 +513,32 @@ pub fn translate(
     }
     o.exit_to(pc);
     o.words
+}
+
+/// Does the translator know the guest instruction word `w`? For tools that
+/// look at a program before running it.
+pub fn supported(w: u32) -> bool {
+    let entries = Entries {
+        syscall: 0x1000,
+        resolve: 0x1004,
+        unsupported: 0x1008,
+    };
+    let mut o = Out {
+        words: Vec::new(),
+        at: 0x2000,
+        entries,
+    };
+    let goes_on = instruction(&mut o, 0x40_0000, w);
+    let to_unsupported = {
+        let mut probe = Out {
+            words: Vec::new(),
+            at: 0x2000 + 4 * o.words.len().saturating_sub(1) as u64,
+            entries,
+        };
+        probe.b(entries.unsupported);
+        probe.words[0]
+    };
+    goes_on || o.words.last() != Some(&to_unsupported)
 }
 
 fn unsupported(o: &mut Out, pc: u64) {
@@ -496,79 +664,116 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
             return true;
         }
     }
-    // ldr, str (any size, zero-extending) xt, [xn, #off]
-    if w & 0x3F00_0000 == 0x3900_0000 && fld(w, 22, 2) <= 1 {
-        let is_load = fld(w, 22, 2) == 1;
-        let rt = rd;
-        let t = if is_load {
-            o.dest(rt, R31::Zr)
-        } else {
-            o.read31(rt, R31::Zr, T0)
-        };
-        let base = if rn == 31 {
-            RS
-        } else {
-            let b = o.read(rn, T1);
-            // add x26, x28, wb, uxtw
-            o.emit(0x8B20_4000 | b << 16 | RB << 5 | RA);
-            RA
-        };
-        o.emit(with_fld(with_fld(w, 5, 5, base), 0, 5, t));
-        if is_load {
-            o.finish(rt, R31::Zr);
-        }
+    // add, sub xd|sp, xn|sp, wm|xm, extend #amount and adds, subs
+    if w & 0x1FE0_0000 == 0x0B20_0000 && fld(w, 10, 3) <= 4 {
+        let sets_flags = fld(w, 29, 1) == 1;
+        let d31 = if sets_flags { R31::Zr } else { R31::Sp };
+        let n = o.read31(rn, R31::Sp, T0);
+        let m = o.read31(rm, R31::Zr, T1);
+        let d = o.dest(rd, d31);
+        o.emit(with_fld(with_fld(with_fld(w, 16, 5, m), 5, 5, n), 0, 5, d));
+        o.finish(rd, d31);
         return true;
     }
-    // ldr, str (any size, zero-extending) xt, [xn, #simm9] with or without
-    // writing the address back: ldur/stur, [xn, #imm]!, [xn], #imm
-    if w & 0x3F20_0000 == 0x3800_0000 && fld(w, 22, 2) <= 1 && fld(w, 10, 2) != 2 {
-        let is_load = fld(w, 22, 2) == 1;
-        let size = fld(w, 30, 2);
-        let imm = sign_extend(fld(w, 12, 9), 9);
-        let (pre, post) = (fld(w, 10, 2) == 3, fld(w, 10, 2) == 1);
-        let b = o.base(rn, T1);
-        if post {
-            o.guard(b);
-            o.access(is_load, size, rd, RA, 0);
-            // The access may have used x16; x17 still holds the base if
-            // the base was put there.
-            o.add_imm(T1, b, imm);
-            o.set_base(rn, T1);
-        } else {
-            o.add_imm(T1, b, imm);
-            o.guard(T1);
-            if pre {
-                o.set_base(rn, T1);
-            }
-            o.access(is_load, size, rd, RA, 0);
-        }
+    // adc, adcs, sbc, sbcs xd, xn, xm
+    if w & 0x1FE0_FC00 == 0x1A00_0000 && arith(o, w, &[5, 16], R31::Zr) {
         return true;
     }
-    // ldr, str (any size, zero-extending) xt, [xn, xm {, lsl #s}] and
-    // [xn, wm, uxtw {#s}]
-    if w & 0x3F20_0C00 == 0x3820_0800
-        && fld(w, 22, 2) <= 1
-        && (fld(w, 13, 3) == 3 || fld(w, 13, 3) == 2)
+    // ccmp, ccmn xn, xm|#imm, #nzcv, cond. The field at bit 0 holds flags,
+    // not a register, and stays as it is.
+    if w & 0x3FE0_0410 == 0x3A40_0000 {
+        let sources: &[u32] = if fld(w, 11, 1) == 1 { &[5] } else { &[5, 16] };
+        if arith(o, w, sources, R31::Zr) {
+            return true;
+        }
+    }
+    // extr xd, xn, xm, #lsb
+    if w & 0x7F80_0000 == 0x1380_0000
+        && fld(w, 31, 1) == fld(w, 22, 1)
+        && fld(w, 21, 1) == 0
+        && (is64 || fld(w, 10, 6) < 32)
+        && arith(o, w, &[5, 16], R31::Zr)
     {
-        let is_load = fld(w, 22, 2) == 1;
-        let size = fld(w, 30, 2);
-        let shift = if fld(w, 12, 1) == 1 { size } else { 0 };
-        let b = o.base(rn, T1);
-        let m = o.read31(rm, R31::Zr, T0);
-        if fld(w, 13, 3) == 3 {
-            // add x17, xb, xm, lsl #shift
-            o.emit(0x8B00_0000 | m << 16 | shift << 10 | b << 5 | T1);
-        } else {
-            // add x17, xb, wm, uxtw #shift
-            o.emit(0x8B20_4000 | m << 16 | shift << 10 | b << 5 | T1);
-        }
-        o.guard(T1);
-        o.access(is_load, size, rd, RA, 0);
         return true;
+    }
+    // rbit, rev16, rev32, rev, clz, cls xd, xn
+    if w & 0x7FFF_0000 == 0x5AC0_0000 {
+        let op = fld(w, 10, 6);
+        if (op <= 2 || (op == 3 && is64) || op == 4 || op == 5) && arith(o, w, &[5], R31::Zr) {
+            return true;
+        }
+    }
+    // udiv, sdiv, lslv, lsrv, asrv, rorv xd, xn, xm
+    if w & 0x7FE0_0000 == 0x1AC0_0000 {
+        let op = fld(w, 10, 6);
+        if (op == 2 || op == 3 || (8..=11).contains(&op)) && arith(o, w, &[5, 16], R31::Zr) {
+            return true;
+        }
+    }
+    // Loads and stores of one general-purpose register, of any size:
+    // xt, [xn, #off] with an unsigned offset
+    if w & 0x3F00_0000 == 0x3900_0000 {
+        if let Some(k) = kind(fld(w, 30, 2), fld(w, 22, 2)) {
+            let size = fld(w, 30, 2);
+            let off = fld(w, 10, 12) << size;
+            if rn == 31 {
+                o.access(k, size, rd, RS, off);
+            } else {
+                let b = o.read(rn, T1);
+                o.guard(b);
+                o.access(k, size, rd, RA, off);
+            }
+            return true;
+        }
+    }
+    // xt, [xn, #simm9] with or without writing the address back:
+    // ldur/stur, [xn, #imm]!, [xn], #imm
+    if w & 0x3F20_0000 == 0x3800_0000 && fld(w, 10, 2) != 2 {
+        if let Some(k) = kind(fld(w, 30, 2), fld(w, 22, 2)) {
+            let size = fld(w, 30, 2);
+            let imm = sign_extend(fld(w, 12, 9), 9);
+            let (pre, post) = (fld(w, 10, 2) == 3, fld(w, 10, 2) == 1);
+            let b = o.base(rn, T1);
+            if post {
+                o.guard(b);
+                o.access(k, size, rd, RA, 0);
+                // The access may have used x16; x17 still holds the base if
+                // the base was put there.
+                o.add_imm(T1, b, imm);
+                o.set_base(rn, T1);
+            } else {
+                o.add_imm(T1, b, imm);
+                o.guard(T1);
+                if pre {
+                    o.set_base(rn, T1);
+                }
+                o.access(k, size, rd, RA, 0);
+            }
+            return true;
+        }
+    }
+    // xt, [xn, xm|wm {, extend {#s}}]
+    if w & 0x3F20_0C00 == 0x3820_0800 && fld(w, 14, 1) == 1 {
+        if let Some(k) = kind(fld(w, 30, 2), fld(w, 22, 2)) {
+            let size = fld(w, 30, 2);
+            let shift = if fld(w, 12, 1) == 1 { size } else { 0 };
+            let b = o.base(rn, T1);
+            let m = o.read31(rm, R31::Zr, T0);
+            // add x17, xb, xm|wm, extend #shift, with the extension of the
+            // load or store
+            o.emit(0x8B20_0000 | m << 16 | fld(w, 13, 3) << 13 | shift << 10 | b << 5 | T1);
+            o.guard(T1);
+            o.access(k, size, rd, RA, 0);
+            return true;
+        }
     }
     // ldp, stp xt, xt2, [xn, #imm] with or without writing the address back
     if w & 0x7E00_0000 == 0x2800_0000 && fld(w, 30, 1) == 0 && fld(w, 23, 2) != 0 {
-        let is_load = fld(w, 22, 1) == 1;
+        let k = if fld(w, 22, 1) == 1 {
+            Kind::Load
+        } else {
+            Kind::Store
+        };
         let size = 2 + fld(w, 31, 1);
         let imm = sign_extend(fld(w, 15, 7), 7) << size;
         let (pre, post) = (fld(w, 23, 2) == 3, fld(w, 23, 2) == 1);
@@ -584,13 +789,294 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
                 o.set_base(rn, T1);
             }
         }
-        o.access(is_load, size, rd, RA, 0);
-        o.access(is_load, size, rt2, RA, step);
+        o.access(k, size, rd, RA, 0);
+        o.access(k, size, rt2, RA, step);
         if post {
             let b = o.base(rn, T1);
             o.add_imm(T1, b, imm);
             o.set_base(rn, T1);
         }
+        return true;
+    }
+    // Loads of a word that lies near the code: ldr xt|wt, label and
+    // ldrsw xt, label
+    if w & 0x3F00_0000 == 0x1800_0000 && fld(w, 30, 2) != 3 {
+        let from = pc.wrapping_add((sign_extend(fld(w, 5, 19), 19) * 4) as u64);
+        let (k, size) = match fld(w, 30, 2) {
+            0 => (Kind::Load, 2),
+            1 => (Kind::Load, 3),
+            _ => (Kind::LoadSigned { to64: true }, 2),
+        };
+        o.mov_imm(T1, from);
+        o.guard(T1);
+        o.access(k, size, rd, RA, 0);
+        return true;
+    }
+    // The SIMD and floating-point registers live in the context block. The
+    // instructions that only move them are emulated with copies.
+    //
+    // Loads and stores of one SIMD register, of 1 to 16 bytes:
+    // vt, [xn, #off] with an unsigned offset
+    if w & 0x3F00_0000 == 0x3D00_0000 {
+        let (is_load, scale) = (fld(w, 22, 1) == 1, vscale(w));
+        if scale <= 4 {
+            let b = o.base(rn, T1);
+            o.add_imm(T1, b, (fld(w, 10, 12) << scale) as i64);
+            o.guard(T1);
+            o.vaccess(is_load, scale, rd, 0);
+            return true;
+        }
+    }
+    // vt, [xn, #simm9] with or without writing the address back
+    if w & 0x3F20_0000 == 0x3C00_0000 && fld(w, 10, 2) != 2 && vscale(w) <= 4 {
+        let (is_load, scale) = (fld(w, 22, 1) == 1, vscale(w));
+        let imm = sign_extend(fld(w, 12, 9), 9);
+        let (pre, post) = (fld(w, 10, 2) == 3, fld(w, 10, 2) == 1);
+        let b = o.base(rn, T1);
+        if post {
+            o.guard(b);
+            o.vaccess(is_load, scale, rd, 0);
+            let b = o.base(rn, T1);
+            o.add_imm(T1, b, imm);
+            o.set_base(rn, T1);
+        } else {
+            o.add_imm(T1, b, imm);
+            o.guard(T1);
+            if pre {
+                o.set_base(rn, T1);
+            }
+            o.vaccess(is_load, scale, rd, 0);
+        }
+        return true;
+    }
+    // vt, [xn, xm|wm {, extend {#s}}]
+    if w & 0x3F20_0C00 == 0x3C20_0800 && fld(w, 14, 1) == 1 && vscale(w) <= 4 {
+        let (is_load, scale) = (fld(w, 22, 1) == 1, vscale(w));
+        let shift = if fld(w, 12, 1) == 1 { scale } else { 0 };
+        let b = o.base(rn, T1);
+        let m = o.read31(rm, R31::Zr, T0);
+        o.emit(0x8B20_0000 | m << 16 | fld(w, 13, 3) << 13 | shift << 10 | b << 5 | T1);
+        o.guard(T1);
+        o.vaccess(is_load, scale, rd, 0);
+        return true;
+    }
+    // ldp, stp vt, vt2, [xn, #imm] with or without writing the address back
+    if w & 0x3E00_0000 == 0x2C00_0000 && fld(w, 30, 2) != 3 && fld(w, 23, 2) != 0 {
+        let is_load = fld(w, 22, 1) == 1;
+        let scale = 2 + fld(w, 30, 2);
+        let imm = sign_extend(fld(w, 15, 7), 7) << scale;
+        let (pre, post) = (fld(w, 23, 2) == 3, fld(w, 23, 2) == 1);
+        let rt2 = fld(w, 10, 5);
+        let b = o.base(rn, T1);
+        if post {
+            o.guard(b);
+        } else {
+            o.add_imm(T1, b, imm);
+            o.guard(T1);
+            if pre {
+                o.set_base(rn, T1);
+            }
+        }
+        o.vaccess(is_load, scale, rd, 0);
+        o.vaccess(is_load, scale, rt2, 1 << scale);
+        if post {
+            let b = o.base(rn, T1);
+            o.add_imm(T1, b, imm);
+            o.set_base(rn, T1);
+        }
+        return true;
+    }
+    // ldr vt, label
+    if w & 0x3F00_0000 == 0x1C00_0000 && fld(w, 30, 2) != 3 {
+        let from = pc.wrapping_add((sign_extend(fld(w, 5, 19), 19) * 4) as u64);
+        o.mov_imm(T1, from);
+        o.guard(T1);
+        o.vaccess(true, 2 + fld(w, 30, 2), rd, 0);
+        return true;
+    }
+    // movi, mvni vd, #imm: a constant in every element
+    if w & 0x9FF8_0C00 == 0x0F00_0400 {
+        let imm8 = fld(w, 16, 3) << 5 | fld(w, 5, 5);
+        if let Some(lo) = simd_imm(fld(w, 29, 1), fld(w, 12, 4), imm8 as u64) {
+            let hi = if fld(w, 30, 1) == 1 { lo } else { 0 };
+            o.vset(rd, lo, hi);
+            return true;
+        }
+    }
+    // and, bic, orr, orn, eor vd, vn, vm, which includes mov vd, vn
+    if w & 0x9F20_FC00 == 0x0E20_1C00 && !(fld(w, 29, 1) == 1 && fld(w, 22, 2) != 0) {
+        let whole = fld(w, 30, 1) == 1;
+        // The 64-bit operation on general-purpose registers with the same
+        // meaning: and, bic, orr, orn, eor x16, x16, x17.
+        let op: u32 = match (fld(w, 29, 1), fld(w, 22, 2)) {
+            (0, 0) => 0x8A00_0000,
+            (0, 1) => 0x8A20_0000,
+            (0, 2) => 0xAA00_0000,
+            (0, _) => 0xAA20_0000,
+            _ => 0xCA00_0000,
+        };
+        for half in [0, 8] {
+            if half == 8 && !whole {
+                o.store_ctx(31, vslot(rd) + 8);
+            } else {
+                o.load_ctx(T0, vslot(rn) + half);
+                o.load_ctx(T1, vslot(rm) + half);
+                o.emit(op | T1 << 16 | T0 << 5 | T0);
+                o.store_ctx(T0, vslot(rd) + half);
+            }
+        }
+        return true;
+    }
+    // dup vd, wn|xn: a general-purpose register in every element
+    if w & 0xBFE0_FC00 == 0x0E00_0C00 && fld(w, 16, 4) != 0 {
+        let scale = fld(w, 16, 4).trailing_zeros();
+        let n = o.read31(rn, R31::Zr, T0);
+        if scale < 3 {
+            // and x16, xn, #(element mask), then multiply by 0x0101..01
+            let bits = 8 << scale;
+            o.emit(0x9240_0000 | (bits - 1) << 10 | n << 5 | T0);
+            let ones = u64::MAX / ((1u64 << bits) - 1);
+            o.mov_imm(T1, ones);
+            // mul x16, x16, x17
+            o.emit(0x9B00_7C00 | T1 << 16 | T0 << 5 | T0);
+        } else if n != T0 {
+            // mov x16, xn
+            o.emit(0xAA00_03E0 | n << 16 | T0);
+        }
+        o.store_ctx(T0, vslot(rd));
+        if fld(w, 30, 1) == 1 {
+            o.store_ctx(T0, vslot(rd) + 8);
+        } else {
+            o.store_ctx(31, vslot(rd) + 8);
+        }
+        return true;
+    }
+    // umov wd|xd, vn.T[i] (mov): one element to a general-purpose register
+    if w & 0xBFE0_FC00 == 0x0E00_3C00 && fld(w, 16, 4) != 0 {
+        let scale = fld(w, 16, 5).trailing_zeros();
+        let index = fld(w, 16, 5) >> (scale + 1);
+        // The element lies in one of the two halves of the register.
+        let byte = index << scale;
+        let (half, lsb, width) = ((byte / 8) as u64, (byte % 8) * 8, 8 << scale);
+        let d = o.dest(rd, R31::Zr);
+        if width == 64 {
+            o.load_ctx(d, vslot(rn) + 8 * half);
+        } else {
+            o.load_ctx(T0, vslot(rn) + 8 * half);
+            // ubfx xd, x16, #lsb, #width
+            o.emit(0xD340_0000 | lsb << 16 | (lsb + width - 1) << 10 | T0 << 5 | d);
+        }
+        o.finish(rd, R31::Zr);
+        return true;
+    }
+    // ins vd.T[i], wn|xn (mov): a general-purpose register to one element
+    if w & 0xFFE0_FC00 == 0x4E00_1C00 && fld(w, 16, 4) != 0 {
+        let scale = fld(w, 16, 5).trailing_zeros();
+        let index = fld(w, 16, 5) >> (scale + 1);
+        let byte = index << scale;
+        let (half, lsb, width) = ((byte / 8) as u64, (byte % 8) * 8, 8 << scale);
+        let n = o.read31(rn, R31::Zr, T1);
+        if width == 64 {
+            o.store_ctx(n, vslot(rd) + 8 * half);
+        } else {
+            o.load_ctx(T0, vslot(rd) + 8 * half);
+            // bfi x16, xn, #lsb, #width
+            o.emit(0xB340_0000 | ((64 - lsb) % 64) << 16 | (width - 1) << 10 | n << 5 | T0);
+            o.store_ctx(T0, vslot(rd) + 8 * half);
+        }
+        return true;
+    }
+    // fmov dd|sd, #imm: a floating-point constant
+    if w & 0xFF20_1FE0 == 0x1E20_1000 && fld(w, 22, 2) <= 1 {
+        let imm8 = fld(w, 13, 8) as u64;
+        let sign = imm8 >> 7;
+        let b6 = (imm8 >> 6) & 1;
+        let low = imm8 & 0x3F;
+        let bits = if fld(w, 22, 2) == 1 {
+            // double: sign, not(b6), b6 eight times, the low six bits
+            sign << 63 | (b6 ^ 1) << 62 | (if b6 == 1 { 0xFF } else { 0 }) << 54 | low << 48
+        } else {
+            // single: sign, not(b6), b6 five times, the low six bits
+            sign << 31 | (b6 ^ 1) << 30 | (if b6 == 1 { 0x1F } else { 0 }) << 25 | low << 19
+        };
+        o.vset(rd, bits, 0);
+        return true;
+    }
+    // fmov between a general-purpose and a floating-point register, 64-bit
+    // or 32-bit: fmov xd, dn; fmov dd, xn; fmov wd, sn; fmov sd, wn
+    if w & 0x7F3E_FC00 == 0x1E26_0000 && (fld(w, 31, 1) == fld(w, 22, 1)) && fld(w, 23, 1) == 0 {
+        let is64 = fld(w, 31, 1) == 1;
+        if fld(w, 16, 1) == 0 {
+            // to the general-purpose register
+            let d = o.dest(rd, R31::Zr);
+            if is64 {
+                o.load_ctx(d, vslot(rn));
+            } else {
+                o.load_ctx(T0, vslot(rn));
+                // mov wd, w16 clears the upper half
+                o.emit(0x2A00_03E0 | T0 << 16 | d);
+            }
+            o.finish(rd, R31::Zr);
+        } else {
+            let n = o.read31(rn, R31::Zr, T0);
+            if is64 {
+                o.store_ctx(n, vslot(rd));
+            } else {
+                // mov w16, wn clears the upper half
+                o.emit(0x2A00_03E0 | n << 16 | T0);
+                o.store_ctx(T0, vslot(rd));
+            }
+            o.store_ctx(31, vslot(rd) + 8);
+        }
+        return true;
+    }
+    // Exclusive loads and stores, as plain ones. This is right while the
+    // guest has one thread.
+    // ldxr, ldaxr xt, [xn]
+    if w & 0x3F7F_7C00 == 0x085F_7C00 {
+        let size = fld(w, 30, 2);
+        let b = o.base(rn, T1);
+        o.guard(b);
+        o.access(Kind::Load, size, rd, RA, 0);
+        return true;
+    }
+    // stxr, stlxr ws, xt, [xn]
+    if w & 0x3F60_7C00 == 0x0800_7C00 {
+        let size = fld(w, 30, 2);
+        let b = o.base(rn, T1);
+        o.guard(b);
+        o.access(Kind::Store, size, rd, RA, 0);
+        // The store went through: ws := 0.
+        let ws = rm;
+        if ws != 31 {
+            let d = o.dest(ws, R31::Zr);
+            o.mov_imm(d, 0);
+            o.finish(ws, R31::Zr);
+        }
+        return true;
+    }
+    // Barriers and hints: nothing to do with one thread.
+    if w & 0xFFFF_F01F == 0xD503_301F || w & 0xFFFF_F01F == 0xD503_201F {
+        return true;
+    }
+    // mrs xt, tpidr_el0 and msr tpidr_el0, xt: the guest's thread pointer
+    // is a slot of the context block.
+    if w & 0xFFDF_FFE0 == 0xD51B_D040 {
+        if fld(w, 21, 1) == 1 {
+            let d = o.dest(rd, R31::Zr);
+            o.load_ctx(d, CTX_TP);
+            o.finish(rd, R31::Zr);
+        } else {
+            let t = o.read31(rd, R31::Zr, T0);
+            o.store_ctx(t, CTX_TP);
+        }
+        return true;
+    }
+    // mrs xt, dczid_el0: zeroing memory by the block is not allowed here.
+    if w & 0xFFFF_FFE0 == 0xD53B_00E0 {
+        let d = o.dest(rd, R31::Zr);
+        o.mov_imm(d, 0x10);
+        o.finish(rd, R31::Zr);
         return true;
     }
     // adr, adrp xd, label
@@ -613,6 +1099,18 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
             o.mov_imm(T0, pc.wrapping_add(4));
             o.store_ctx(T0, slot(30));
         }
+        o.exit_to(target);
+        return false;
+    }
+    // tbz, tbnz xt, #bit, label
+    if w & 0x7E00_0000 == 0x3600_0000 {
+        let target = pc.wrapping_add((sign_extend(fld(w, 5, 14), 14) * 4) as u64);
+        let t = o.read31(rd, R31::Zr, T0);
+        let at_branch = o.words.len();
+        o.emit(0);
+        o.exit_to(pc.wrapping_add(4));
+        let taken = (o.words.len() - at_branch) as u32;
+        o.words[at_branch] = with_fld(with_fld(w, 0, 5, t), 5, 14, taken);
         o.exit_to(target);
         return false;
     }

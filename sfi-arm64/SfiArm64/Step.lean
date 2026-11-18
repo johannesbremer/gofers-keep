@@ -337,6 +337,36 @@ theorem alu_regStep (prog : Program) (s : State) {c : Nat} {d a b : Sfi.Reg} {j 
     exact ⟨_, rfl, rfl, rfl, rfl⟩
   | dataProc3 rw _ op _ _ _ ra =>
     exact ⟨_, rfl, rfl, rfl, rfl⟩
+  | addSubExt rw _ op _ _ _ ext amt =>
+    simp only [Program.evalInst, Arm64.execInstWithSvc, Arm64.execAddSubExt]
+    generalize Arm64.evalAddSub _ _ _ _ _ = r
+    obtain ⟨res, o⟩ := r
+    exact flags_regStep s rw d res o
+  | addSubCarry rw _ op _ _ _ =>
+    simp only [Program.evalInst, Arm64.execInstWithSvc, Arm64.execAddSubCarry]
+    generalize Arm64.evalAddSub _ _ _ _ _ = r
+    obtain ⟨res, o⟩ := r
+    exact flags_regStep s rw d res o
+  | condCompareImm rw _ isSub _ imm nzcv cond =>
+    simp only [Program.evalInst, Arm64.execInstWithSvc, Arm64.execCondCompare]
+    split
+    · generalize Arm64.evalAddSub _ _ _ _ _ = r
+      obtain ⟨res, o⟩ := r
+      cases o <;> exact ⟨0#64, rfl, rfl, rfl, rfl⟩
+    · exact ⟨0#64, rfl, rfl, rfl, rfl⟩
+  | condCompareReg rw _ isSub _ m nzcv cond =>
+    simp only [Program.evalInst, Arm64.execInstWithSvc, Arm64.execCondCompare]
+    split
+    · generalize Arm64.evalAddSub _ _ _ _ _ = r
+      obtain ⟨res, o⟩ := r
+      cases o <;> exact ⟨0#64, rfl, rfl, rfl, rfl⟩
+    · exact ⟨0#64, rfl, rfl, rfl, rfl⟩
+  | extr rw _ _ _ _ lsb =>
+    exact ⟨_, rfl, rfl, rfl, rfl⟩
+  | dataProc1 rw _ op _ _ =>
+    exact ⟨_, rfl, rfl, rfl, rfl⟩
+  | dataProc2 rw _ op _ _ _ =>
+    exact ⟨_, rfl, rfl, rfl, rfl⟩
 
 /-- A store that the machine lets through, at an address from an accepted
 addressing mode. -/
@@ -524,6 +554,43 @@ theorem exec_safe {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : I
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
     obtain ⟨v, hstep⟩ := alu_regStep prog s (.dataProc3 rw c op d a b ra)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
+  | addSubExt rw c op d n m ext amt =>
+    simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (.addSubExt rw c op d n m ext amt)
+    exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
+  | addSubCarry rw c op d a b =>
+    simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (.addSubCarry rw c op d a b)
+    exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
+  | condCompareImm rw c isSub n imm nzcv cond =>
+    simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (.condCompareImm rw c isSub n imm nzcv cond)
+    exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
+  | condCompareReg rw c isSub n m nzcv cond =>
+    simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (.condCompareReg rw c isSub n m nzcv cond)
+    exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
+  | extr rw c d a b lsb =>
+    simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (.extr rw c d a b lsb)
+    exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
+  | dataProc1 rw c op d n =>
+    simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (.dataProc1 rw c op d n)
+    exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
+  | dataProc2 rw c op d a b =>
+    simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (.dataProc2 rw c op d a b)
+    exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
+  | tbz rw c nz t bit off =>
+    simp only [accepts, Bool.and_eq_true, decide_eq_true_eq] at hacc
+    have hev : ∃ cond : Bool, prog.evalInst (.tbz rw nz (xreg t) bit (BitVec.ofInt 64 off)) s =
+        if cond then s.setPC (s.pc + BitVec.ofInt 64 off) else s.advancePC := ⟨_, rfl⟩
+    obtain ⟨cond, hev⟩ := hev
+    rw [hev]
+    split
+    · exact regStep_safe h (RegStep.none rfl rfl rfl rfl) (pc_target hL hacc.1) (writeOk_xzr L _)
+    · exact regStep_safe h (RegStep.none rfl rfl rfl rfl) (pc_next hL hacc.2) (writeOk_xzr L _)
   | b off =>
     simp only [accepts, decide_eq_true_eq] at hacc
     exact regStep_safe h (RegStep.none rfl rfl rfl rfl) (pc_target hL hacc) (writeOk_xzr L _)

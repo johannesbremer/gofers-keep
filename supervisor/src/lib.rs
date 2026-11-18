@@ -149,9 +149,56 @@ impl Supervisor {
         const EBADF: u64 = 9;
         const EFAULT: u64 = 14;
         const ENOSYS: u64 = 38;
+        const ENOTTY: u64 = 25;
         let reg = |r: u32| gate.read(slot(r)).ok_or(Stop::Denied);
         let (nr, a0, a1, a2) = (reg(8)?, reg(0)?, reg(1)?, reg(2)?);
         let result = match nr {
+            // writev(fd, iov, iovcnt): one write per piece, until one comes
+            // up short
+            66 => {
+                if a0 != 1 && a0 != 2 {
+                    EBADF.wrapping_neg()
+                } else {
+                    let mut total: u64 = 0;
+                    let mut result = None;
+                    for i in 0..a2.min(1024) {
+                        let entry = a1.wrapping_add(16 * i);
+                        let piece = gate.read(entry).zip(gate.read(entry.wrapping_add(8)));
+                        let Some((base, len)) = piece else {
+                            result = Some(EFAULT.wrapping_neg());
+                            break;
+                        };
+                        let len = len.min(1 << 30);
+                        match gate.output(a0 as u32, base, len) {
+                            Some(n) if n <= len => {
+                                total += n;
+                                if n < len {
+                                    break;
+                                }
+                            }
+                            // An error from the host, or no memory there.
+                            Some(e) => {
+                                result = Some(e);
+                                break;
+                            }
+                            None => {
+                                result = Some(EFAULT.wrapping_neg());
+                                break;
+                            }
+                        }
+                    }
+                    // Like Linux: what was written counts, if anything was.
+                    match result {
+                        Some(e) if total == 0 => e,
+                        _ => total,
+                    }
+                }
+            }
+            // set_tid_address(tidptr): the thread's id. There is one thread.
+            96 => 1,
+            // ioctl: standard output is not a terminal, as far as the
+            // guest can tell.
+            29 => ENOTTY.wrapping_neg(),
             // write(fd, buf, count), to standard output and standard error
             64 => {
                 if a0 != 1 && a0 != 2 {

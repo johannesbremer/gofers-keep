@@ -113,6 +113,44 @@ example : decode 0xf343fd4a#32 = none := by decide
 -- Refused: a high multiplication with a fourth register, which no CPU has
 example : decode 0x9b420020#32 = none := by decide
 
+-- The rest of the integer arithmetic, and the test of one bit.
+-- tbz w0, #31, .
+example : decode 0x36f80000#32 = some (.bcond 0x36f80000 0) := by decide
+-- tbnz x3, #40, .-4
+example : decode 0xb747ffe3#32 = some (.bcond 0xb747ffe3 (-4)) := by decide
+-- add x0, x2, w1, sxtw #3
+example : decode 0x8b21cc40#32 = some (.alu 0x8b21cc40 0 2 1) := by decide
+-- cmp x24, w3, sxtw
+example : decode 0xeb23c31f#32 = some (.alu 0xeb23c31f XZR 24 3) := by decide
+-- adc x1, x1, x6
+example : decode 0x9a060021#32 = some (.alu 0x9a060021 1 1 6) := by decide
+-- ccmp w1, #0, #4, ne
+example : decode 0x7a401824#32 = some (.alu 0x7a401824 XZR 1 1) := by decide
+-- ccmn x1, x2, #1, gt
+example : decode 0xba42c021#32 = some (.alu 0xba42c021 XZR 1 1) := by decide
+-- extr x1, x1, x2, #61
+example : decode 0x93c2f421#32 = some (.alu 0x93c2f421 1 1 2) := by decide
+-- clz x5, x5
+example : decode 0xdac010a5#32 = some (.alu 0xdac010a5 5 5 5) := by decide
+-- rev w0, w1
+example : decode 0x5ac00820#32 = some (.alu 0x5ac00820 0 1 1) := by decide
+-- udiv w14, w12, w3
+example : decode 0x1ac3098e#32 = some (.alu 0x1ac3098e 14 12 3) := by decide
+-- lsl w0, w9, w0
+example : decode 0x1ac02120#32 = some (.alu 0x1ac02120 0 9 0) := by decide
+-- asr x16, x17, x14
+example : decode 0x9ace2a30#32 = some (.alu 0x9ace2a30 16 17 14) := by decide
+-- Refused: sub sp, sp, x0
+example : decode 0xcb2063ff#32 = none := by decide
+-- Refused: an add with an extended register shifted by 5, which no CPU has
+example : decode 0x8b21d440#32 = none := by decide
+-- Refused: crc32b w0, w1, w2
+example : decode 0x1ac24020#32 = none := by decide
+-- Refused: a 32-bit `rev` of 64 bits, which no CPU has
+example : decode 0x5ac00c20#32 = none := by decide
+-- Refused: an `extr` whose two width bits disagree
+example : decode 0x9382f421#32 = none := by decide
+
 -- Refused: svc #0
 example : decode 0xd4000001#32 = none := by decide
 -- Refused: add x0, sp, #8

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build the guest programs: static arm64 Linux executables.
-# Run inside `nix develop`, which sets GUEST_CC and GUEST_LD.
+# Run inside `nix develop`, which sets GUEST_CC, GUEST_LD and the paths of
+# the C library.
 #
 #   guest/build.sh [OUTPUT-DIRECTORY]     default: guest/out
 set -eu
@@ -16,5 +17,18 @@ for src in "$here"/*.S "$here"/*.c; do
     esac
     "$GUEST_CC" --target=aarch64-unknown-linux-gnu $flags -c "$src" -o "$out/$name.o"
     "$GUEST_LD" -static --image-base=0x400000 -z max-page-size=16384 -o "$out/$name" "$out/$name.o"
+    rm "$out/$name.o"
+done
+
+# C with a C library: musl, linked statically.
+resource=$("$GUEST_CC" -print-resource-dir)
+for src in "$here"/musl/*.c; do
+    name=$(basename "$src" .c)
+    "$GUEST_CC" --target=aarch64-unknown-linux-musl -O1 -nostdinc \
+        -isystem "$GUEST_MUSL_DEV/include" -isystem "$resource/include" \
+        -c "$src" -o "$out/$name.o"
+    "$GUEST_LD" -static --image-base=0x400000 -z max-page-size=16384 -o "$out/$name" \
+        "$GUEST_MUSL/lib/crt1.o" "$GUEST_MUSL/lib/crti.o" "$out/$name.o" \
+        "$GUEST_MUSL/lib/libc.a" "$GUEST_RT" "$GUEST_MUSL/lib/crtn.o"
     rm "$out/$name.o"
 done

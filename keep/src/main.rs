@@ -2,11 +2,36 @@ use keep::{Keep, Stop};
 use std::process::exit;
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    // `keep --scan PROGRAM` lists the instruction words in the program's
+    // code that the translator does not know, one per line with its
+    // address. Not all of them are instructions: code has data in between.
+    if args.len() == 3 && args[1] == "--scan" {
+        let file = std::fs::read(&args[2]).unwrap_or_else(|e| {
+            eprintln!("keep: {}: {e}", args[2]);
+            exit(2);
+        });
+        let image = keep::elf::parse(&file, 0, u64::MAX).unwrap_or_else(|e| {
+            eprintln!("keep: {}: {e}", args[2]);
+            exit(2);
+        });
+        for s in image.segments.iter().filter(|s| s.exec) {
+            for (i, b) in s.data.chunks_exact(4).enumerate() {
+                let w = u32::from_le_bytes(b.try_into().unwrap());
+                if !translator::supported(w) {
+                    println!("{:x} {w:08x}", s.addr + 4 * i as u64);
+                }
+            }
+        }
+        exit(0);
+    }
     if args.len() != 2 {
-        eprintln!("usage: keep PROGRAM\n\nRuns a static arm64 Linux program in the sandbox.");
+        eprintln!(
+            "usage: keep PROGRAM\n       keep --scan PROGRAM\n\nRuns a static arm64 Linux program in the sandbox."
+        );
         exit(2);
     }
+    args.truncate(2);
     let file = std::fs::read(&args[1]).unwrap_or_else(|e| {
         eprintln!("keep: {}: {e}", args[1]);
         exit(2);

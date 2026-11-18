@@ -17,7 +17,7 @@ impl XorShift {
 }
 
 /// Encodings the translator handles: (bits that are fixed, their values).
-const PATTERNS: [(u32, u32); 26] = [
+const PATTERNS: [(u32, u32); 50] = [
     (0x9F80_0000, 0x9280_0000), // movn, movz, movk
     (0x9F80_0000, 0x9100_0000), // add, sub #imm
     (0x9F20_0000, 0x8B00_0000), // add, sub shifted register
@@ -27,6 +27,30 @@ const PATTERNS: [(u32, u32); 26] = [
     (0x1F80_0000, 0x1300_0000), // bit-field moves
     (0x3FE0_0800, 0x1A80_0000), // conditional select
     (0x7F00_0000, 0x1B00_0000), // multiply
+    (0x7E00_0000, 0x3600_0000), // tbz, tbnz
+    (0x1FE0_0000, 0x0B20_0000), // add, sub extended register
+    (0x1FE0_FC00, 0x1A00_0000), // adc, sbc
+    (0x3FE0_0410, 0x3A40_0000), // ccmp, ccmn
+    (0x7F80_0000, 0x1380_0000), // extr
+    (0x7FFF_0000, 0x5AC0_0000), // rbit, rev, clz, cls
+    (0x7FE0_0000, 0x1AC0_0000), // udiv, sdiv, shifts by a register
+    (0x3F7F_7C00, 0x085F_7C00), // ldxr, ldaxr
+    (0x3F60_7C00, 0x0800_7C00), // stxr, stlxr
+    (0xFFDF_FFE0, 0xD51B_D040), // mrs, msr tpidr_el0
+    (0xFFFF_FFE0, 0xD53B_00E0), // mrs dczid_el0
+    (0x3F00_0000, 0x1800_0000), // ldr from a word near the code
+    (0x3F00_0000, 0x3D00_0000), // SIMD ldr, str with an unsigned offset
+    (0x3F20_0000, 0x3C00_0000), // SIMD ldr, str with a signed offset
+    (0x3F20_0C00, 0x3C20_0800), // SIMD ldr, str with a register offset
+    (0x3E00_0000, 0x2C00_0000), // SIMD ldp, stp
+    (0x3F00_0000, 0x1C00_0000), // SIMD ldr from a word near the code
+    (0x9FF8_0C00, 0x0F00_0400), // movi, mvni
+    (0x9F20_FC00, 0x0E20_1C00), // SIMD and, orr, eor
+    (0xBFE0_FC00, 0x0E00_0C00), // dup
+    (0xBFE0_FC00, 0x0E00_3C00), // umov
+    (0xFFE0_FC00, 0x4E00_1C00), // ins from a general-purpose register
+    (0xFF20_1FE0, 0x1E20_1000), // fmov #imm
+    (0x7F3E_FC00, 0x1E26_0000), // fmov between general and floating point
     (0x3F20_0000, 0x3800_0000), // ldr, str with a signed offset, with and without write-back
     (0x3F20_0C00, 0x3820_0800), // ldr, str with a register offset
     (0x7E00_0000, 0x2800_0000), // ldp, stp

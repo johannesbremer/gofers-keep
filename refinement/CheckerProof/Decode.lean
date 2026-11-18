@@ -47,6 +47,28 @@ theorem load_store_spec (w : U32) (m : checker.Mode) :
     simp [opc_post, h0, h1]
 
 set_option maxHeartbeats 2000000 in
+/-- `decode_rest` does not panic and decodes as the rules do. -/
+@[step]
+theorem decode_rest_spec (w : U32) :
+    checker.decode_rest w ⦃ r => r.map absInstr = Sfi.decodeRest w.bv ⦄ := by
+  unfold checker.decode_rest
+  step*
+  all_goals
+    unfold Sfi.decodeRest
+    simp_all [UScalar.eq_equiv, bv_and_eq_iff, bv_eq_iff, absInstr, absMode, checker.XZR, Sfi.XZR]
+
+set_option maxHeartbeats 2000000 in
+/-- `decode_more` does not panic and decodes as the rules do. -/
+@[step]
+theorem decode_more_spec (w : U32) :
+    checker.decode_more w ⦃ r => r.map absInstr = Sfi.decodeMore w.bv ⦄ := by
+  unfold checker.decode_more
+  step*
+  all_goals
+    unfold Sfi.decodeMore
+    simp_all [UScalar.eq_equiv, bv_and_eq_iff, bv_eq_iff, absInstr, absMode]
+
+set_option maxHeartbeats 2000000 in
 /-- `decode` does not panic and decodes as the rules do. -/
 theorem decode_spec (w : U32) :
     checker.decode w ⦃ r => r.map absInstr = Sfi.decode w.bv ⦄ := by
