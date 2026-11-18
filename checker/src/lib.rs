@@ -129,9 +129,14 @@ fn reg_zr(w: u32, lo: u32) -> u32 {
 /// A branch offset in bytes: a signed field of `len` bits counting
 /// instructions. Needs `1 <= len < 32`.
 fn br_off(w: u32, lo: u32, len: u32) -> i64 {
-    let x = fld(w, lo, len) as i64;
-    let half = 1i64 << (len - 1);
-    if x >= half { (x - 2 * half) * 4 } else { x * 4 }
+    let x = fld(w, lo, len);
+    // The value of the field's top bit.
+    let half = 1u32 << (len - 1);
+    if x >= half {
+        ((x as i64) - 2 * (half as i64)) * 4
+    } else {
+        (x as i64) * 4
+    }
 }
 
 /// A load or store: `opc` 0 stores, 1 loads zero-extending, others are

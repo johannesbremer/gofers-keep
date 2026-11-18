@@ -1,5 +1,5 @@
 name = "refinement"
-defaultTargets = ["Nucleus", "Refinement"]
+defaultTargets = ["Nucleus", "Refinement", "Checker", "CheckerProof"]
 
 # Aeneas's Lean library: the meaning of the Rust the core is written in.
 # Same commit as the Aeneas in flake.nix.
@@ -14,9 +14,23 @@ subDir = "backends/lean"
 name = "hostabi"
 path = "../lean"
 
+# The sandbox rules and the checker on instruction words.
+[[require]]
+name = "sfi"
+path = "../sfi"
+
 # The Rust core, translated by Aeneas. Generated; do not edit.
 [[lean_lib]]
 name = "Nucleus"
+
+# The Rust checker, translated by Aeneas. Generated; do not edit.
+[[lean_lib]]
+name = "Checker"
+
+# Proofs that the translated checker decides as the Lean rules.
+[[lean_lib]]
+name = "CheckerProof"
+globs = ["CheckerProof.+"]
 
 # Proofs that the translated core behaves as the model.
 [[lean_lib]]
