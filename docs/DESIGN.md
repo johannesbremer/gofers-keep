@@ -473,8 +473,18 @@ machine at hand.
    - The guest is told the CPU has no newer atomic instructions and no
      AES, so the runtime takes its portable paths.
 
+   - **Signals that are sent are delivered** when their thread next has
+     its turn, with Linux's frame on the thread's stack. Go preempts with
+     them. All of it is in the untrusted supervisor.
+
    Open:
-   - Signals: delivery to guest threads. Go uses them to preempt goroutines.
+   - Faults as signals. A fault in sandboxed code ends the program today.
+     To hand it to the guest, the fault handler has to come back into the
+     sandbox with the guest's registers as they were at the faulting
+     instruction, which is in the middle of a translated block. Go needs
+     it for nil-pointer panics, and gVisor's Sentry for its copies from
+     application memory. This touches the trusted fault path and the
+     whole-run theorem's fault move.
    - Real time and real randomness, through the gate.
    - Files and the network.
    - Speed: every block ends in the nucleus, and every floating-point

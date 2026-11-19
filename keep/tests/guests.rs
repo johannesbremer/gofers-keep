@@ -142,6 +142,38 @@ fn atomic_updates_are_not_lost() {
     );
 }
 
+/// Signals in a C program: a handler runs and returns with the registers
+/// as they were; a blocked signal arrives when it is unblocked, on the
+/// alternate stack; an ignored one does nothing; one without a handler
+/// ends the program, with the status a shell reports for it.
+#[test]
+fn signals_are_delivered() {
+    let expected = "handler ran for signal 10 (10 in its info), on the ordinary stack: 1\n\
+        after it: 3 42\n\
+        while blocked: 0\n\
+        after unblocking: 12, on the alternate stack: 1\n\
+        an ignored signal does nothing\n";
+    assert_eq!(
+        run("signal"),
+        (Some(128 + 10), expected.into(), String::new())
+    );
+}
+
+/// A goroutine spins without calling a function. The Go runtime takes the
+/// processor back from it with a signal; without delivery the program
+/// would never end.
+#[test]
+fn go_preempts_a_spinning_goroutine() {
+    assert_eq!(
+        run("gopreempt"),
+        (
+            Some(0),
+            "the main goroutine ran again while another one spins\n".into(),
+            String::new()
+        )
+    );
+}
+
 /// The guest's threads take the same turns on every run: two runs make
 /// the same system calls with the same arguments and results, in the same
 /// order.

@@ -389,6 +389,17 @@ fn to_int(x: f64, mode: u32, unsigned: bool, wide: bool) -> u64 {
 /// Scalar floating-point instructions. `None` for one this does not know.
 fn scalar<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
     let (rd, rn, rm) = (fld(w, 0, 5), fld(w, 5, 5), fld(w, 16, 5));
+    // fmov between a general register and the upper half of a SIMD
+    // register: how the two halves of a 128-bit number travel.
+    if w & 0xFFFE_FC00 == 0x9EAE_0000 {
+        return if fld(w, 16, 1) == 0 {
+            let v = (cpu.v(rn)? >> 64) as u64;
+            cpu.set_x(rd, R31::Zr, v)
+        } else {
+            let (x, old) = (cpu.x(rn, R31::Zr)?, cpu.v(rd)?);
+            cpu.set_v(rd, (x as u128) << 64 | old as u64 as u128)
+        };
+    }
     // Single or double precision; half precision is not emulated.
     let double = match fld(w, 22, 2) {
         0 => false,

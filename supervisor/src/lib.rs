@@ -27,6 +27,7 @@ pub mod elf;
 pub mod emulate;
 pub mod loader;
 pub mod memory;
+pub mod signals;
 pub mod threads;
 
 use alloc::collections::BTreeMap;
@@ -123,6 +124,9 @@ enum Outcome {
     ExitThread(i32),
     /// The program is over.
     Exit(i32),
+    /// The thread goes on at this guest address, with the registers that
+    /// are in the context block: nothing is returned.
+    Jump(u64),
 }
 
 impl Supervisor {
@@ -295,9 +299,11 @@ impl Supervisor {
 
     /// Emulate the guest's system call. Its registers are in the context
     /// block, and the result goes into the slot of `x0`. `pc` is where the
-    /// guest goes on afterwards.
-    fn syscall<H: Host>(&mut self, gate: &mut Gate<H>, pc: u64) -> Result<(), Stop> {
+    /// guest goes on afterwards, unless the call says otherwise: the result
+    /// is where it does.
+    fn syscall<H: Host>(&mut self, gate: &mut Gate<H>, pc: u64) -> Result<u64, Stop> {
         const ENOENT: u64 = 2;
+        const ESRCH: u64 = 3;
         const EBADF: u64 = 9;
         const EAGAIN: u64 = 11;
         const EFAULT: u64 = 14;
@@ -510,8 +516,38 @@ impl Supervisor {
             }
             // sched_yield
             124 => Outcome::Yield,
-            // kill, tkill, tgkill: signals are not delivered yet
-            129..=131 => Outcome::Value(0),
+            // kill(pid, signal): to this program, which is process 1.
+            // tkill(tid, signal), tgkill(pid, tid, signal): to one thread.
+            // The signal is delivered when the thread next has its turn.
+            129..=131 => {
+                let (to, signal) = match nr {
+                    129 => (None, a1),
+                    130 => (Some(a0), a1),
+                    _ => (Some(a1), a2),
+                };
+                if signal > 64 {
+                    err(EINVAL)
+                } else if self.threads.signal(to, signal) {
+                    Outcome::Value(0)
+                } else {
+                    err(ESRCH)
+                }
+            }
+            // rt_sigreturn: back from a signal handler, with the registers
+            // in the frame on the stack
+            139 => {
+                let mut registers = threads::save(gate).ok_or(Stop::Denied)?;
+                match signals::restore(gate, &mut registers) {
+                    Some((to, mask)) => {
+                        threads::load(gate, &registers).ok_or(Stop::Denied)?;
+                        self.threads.current().sigmask = mask;
+                        Outcome::Jump(to)
+                    }
+                    // No frame where the stack pointer is: as Linux does,
+                    // the program ends with a fault.
+                    None => Outcome::Exit(128 + 11),
+                }
+            }
             // sigaltstack(new, old): three words each
             132 => {
                 let old = self.threads.current().altstack;
@@ -656,12 +692,59 @@ impl Supervisor {
                 0
             }
             Outcome::Exit(code) => return Err(Stop::Exit(code)),
+            Outcome::Jump(_) => 0,
         };
         if let Some(trace) = &mut self.trace {
             trace.push((nr, [a0, a1, a2, a3], result));
         }
-        if !matches!(outcome, Outcome::Wait(_)) && !gate.write(slot(0), result) {
-            return Err(Stop::Denied);
+        match outcome {
+            Outcome::Jump(to) => return Ok(to),
+            Outcome::Wait(_) => {}
+            _ => {
+                if !gate.write(slot(0), result) {
+                    return Err(Stop::Denied);
+                }
+            }
+        }
+        Ok(pc)
+    }
+
+    /// Deliver the signals that were sent to the current thread and that
+    /// it does not block. Its registers are in the context block.
+    fn deliver_signals<H: Host>(&mut self, gate: &mut Gate<H>) -> Result<(), Stop> {
+        while let Some(signal) = self.threads.take_signal() {
+            let action = self.actions[signal as usize];
+            match action[0] {
+                // No handler: most signals end the program, a few are
+                // nothing to it (a child's end, urgent data, a change of
+                // the window, a continue).
+                0 if matches!(signal, 17 | 18 | 23 | 28) => {}
+                0 => return Err(Stop::Exit(128 + signal as i32)),
+                // To be ignored.
+                1 => {}
+                _ => {
+                    let mut registers = threads::save(gate).ok_or(Stop::Denied)?;
+                    let t = self.threads.current();
+                    let delivered = signals::deliver(
+                        gate,
+                        &mut registers,
+                        t.pc,
+                        signal,
+                        &action,
+                        t.sigmask,
+                        &t.altstack,
+                        loader::SIGRETURN,
+                    );
+                    // A stack without room for the frame ends the program.
+                    let Some((handler, mask)) = delivered else {
+                        return Err(Stop::Exit(128 + 11));
+                    };
+                    threads::load(gate, &registers).ok_or(Stop::Denied)?;
+                    let t = self.threads.current();
+                    t.pc = handler;
+                    t.sigmask = mask;
+                }
+            }
         }
         Ok(())
     }
@@ -674,7 +757,7 @@ impl Supervisor {
         let kind = gate.read(CTX_KIND).ok_or(Stop::Denied)?;
         let mut pc = gate.read(CTX_PC).ok_or(Stop::Denied)?;
         match kind {
-            0 => self.syscall(gate, pc)?,
+            0 => pc = self.syscall(gate, pc)?,
             1 => {}
             // An instruction to emulate here, on the guest's registers in
             // the context block. The guest goes on behind it.
@@ -696,6 +779,7 @@ impl Supervisor {
         // Which thread has the next turn is the scheduler's choice.
         self.threads.current().pc = pc;
         self.threads.schedule(gate)?;
+        self.deliver_signals(gate)?;
         let pc = self.threads.current().pc;
         self.continue_at(gate, pc)
     }

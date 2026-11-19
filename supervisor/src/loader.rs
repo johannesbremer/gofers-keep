@@ -16,6 +16,11 @@ use translator::CTX;
 const STACK_TOP: u64 = 0xF000_0000;
 const STACK_SIZE: u64 = 1 << 20;
 
+/// Guest address of two instructions that call `rt_sigreturn`: where a
+/// signal handler returns to, unless the guest named a place of its own.
+/// Linux has them in a page it maps into every program.
+pub const SIGRETURN: u64 = CTX + 0x800;
+
 /// A program in the tenant's region, ready to start.
 pub struct Loaded {
     /// Guest address of the program's first instruction.
@@ -96,6 +101,11 @@ pub fn load<H: Host>(
     };
     // The context block, the program, the stack.
     pages.map(gate, CTX, page).ok_or_else(no_memory)?;
+    // mov x8, #139; svc #0
+    let sigreturn: [u32; 2] = [0xD280_1168, 0xD400_0001];
+    for (i, w) in sigreturn.iter().enumerate() {
+        put(gate, SIGRETURN + 4 * i as u64, &w.to_le_bytes()).ok_or_else(no_memory)?;
+    }
     let image = elf::parse(file, CTX + page, STACK_TOP - STACK_SIZE)?;
     let mut end = CTX + page;
     for s in &image.segments {

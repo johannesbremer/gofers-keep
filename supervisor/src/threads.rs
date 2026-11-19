@@ -47,7 +47,7 @@ pub fn save<H: Host>(gate: &Gate<H>) -> Option<Registers> {
     Some(r)
 }
 
-fn load<H: Host>(gate: &mut Gate<H>, r: &Registers) -> Option<()> {
+pub fn load<H: Host>(gate: &mut Gate<H>, r: &Registers) -> Option<()> {
     for (i, w) in r.iter().enumerate() {
         gate.write(place(i), *w).then_some(())?;
     }
@@ -95,6 +95,8 @@ pub struct Thread {
     pub sigmask: u64,
     /// Its alternate signal stack: address, flags, size.
     pub altstack: [u64; 3],
+    /// The signals that were sent to it and not delivered yet.
+    pub pending: u64,
 }
 
 /// How far time moves with each entry into the nucleus, in nanoseconds.
@@ -105,6 +107,7 @@ const SLICE: u32 = 2000;
 /// exclusive load without its store.
 const PATIENCE: u32 = 64;
 
+const EINTR: u64 = 4;
 const ETIMEDOUT: u64 = 110;
 
 pub struct Threads {
@@ -130,6 +133,7 @@ impl Threads {
                 clear_tid: 0,
                 sigmask: 0,
                 altstack: [0, 2, 0],
+                pending: 0,
             }],
             current: 0,
             clock: 0,
@@ -157,8 +161,49 @@ impl Threads {
             clear_tid,
             sigmask,
             altstack: [0, 2, 0],
+            pending: 0,
         });
         tid
+    }
+
+    /// Send `signal` to the thread `tid`, or to the first thread if `tid`
+    /// is `None`. It is delivered when the thread next has its turn; a
+    /// thread that waits, and does not block the signal, stops waiting, and
+    /// its system call says that it was interrupted. Returns whether there
+    /// is such a thread.
+    pub fn signal(&mut self, tid: Option<u64>, signal: u64) -> bool {
+        let Some(t) = self
+            .threads
+            .iter_mut()
+            .find(|t| !t.dead && tid.is_none_or(|id| t.tid == id))
+        else {
+            return false;
+        };
+        if signal == 0 || signal > 64 {
+            return signal == 0;
+        }
+        let bit = 1 << (signal - 1);
+        t.pending |= bit;
+        if t.wait.is_some() && t.sigmask & bit == 0 {
+            t.wait = None;
+            if let Some(r) = &mut t.saved {
+                r[0] = EINTR.wrapping_neg();
+            }
+        }
+        true
+    }
+
+    /// A signal that was sent to the current thread and that it does not
+    /// block, if there is one. It is no longer pending.
+    pub fn take_signal(&mut self) -> Option<u64> {
+        let t = self.current();
+        let ready = t.pending & !t.sigmask;
+        if ready == 0 {
+            return None;
+        }
+        let signal = ready.trailing_zeros() as u64 + 1;
+        t.pending &= !(1 << (signal - 1));
+        Some(signal)
     }
 
     /// The current thread waits. What its system call returns is decided

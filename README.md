@@ -72,7 +72,7 @@ is older still and not connected to the core.
 | `tools/run_mutants.py` | Weakens one assumption of the whole-run theorem at a time, or lets the model of a run do more (23 mutants), and expects the proof to fail | All 23 fail |
 | `translator/` | Rewrites guest arm64 code, a block at a time, into code the checker accepts, and makes the stubs that move the guest's registers, stack pointer and flags to the tenant's own memory and back around each entry into the nucleus. Floating-point and SIMD instructions it sends to the supervisor. Untrusted; Rust without `unsafe` and without the standard library | `cargo test` passes: for 200k random guest blocks, and for the stubs, the checker accepts every emitted word |
 | `supervisor/` | Loads the program (ELF reader, initial stack), finds or translates the block for a guest address, emulates the guest's system calls and its floating-point and SIMD instructions, and runs the guest's threads one at a time on the sandbox's one host thread, with a clock of its own. Untrusted; Rust without `unsafe` and without the standard library, acts only through the gate | `cargo test` passes (the address space; floating point against the machine's own, 600k cases); also tested through `keep/` |
-| `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. What is trusted and not proven is here: the host layer (the host's system calls for memory and output, as the gate asks), the handler the entry code calls, the call of the prologue, and the fault handler. No machine code is written here any more | `cargo test` passes in the debug and the optimised build: fifteen tests with guest programs pass, and the gate's setup and `install` are tried on real memory |
+| `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. What is trusted and not proven is here: the host layer (the host's system calls for memory and output, as the gate asks), the handler the entry code calls, the call of the prologue, and the fault handler. No machine code is written here any more | `cargo test` passes in the debug and the optimised build: seventeen tests with guest programs pass, and the gate's setup and `install` are tried on real memory |
 | `sfi-arm64/SfiArm64/EntryCode.lean` | The instruction words of the nucleus's page: the entry code (10), the way out (13), the prologue (11) and the start code (8), and the word of the entry slot | Proven equal to the Rust constants the setup writes (`page_words`, `slot_word`) |
 | `sfi-arm64/SfiArm64/Entry.lean` | The entry code and the start code run on the engine's arm64 semantics: from the entry slot to the call of the handler (`entry_call`), from its return back into the sandbox (`entry_return`), that an entry into the nucleus and back keeps the invariant if the handler does its part (`entry_inv`), and what the start code does to the registers (`start_run`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
 | `sfi-arm64/SfiArm64/Exit.lean` | The rest of the machine code run on the engine: the prologue saves the host's registers and the start code follows (`enter_run`); the way out loads them and returns to the host (`exit_run`); a handler that returned 0 leads to the way out (`leave_run`). Each also says that the machine stays on the nucleus's page meanwhile | Checked by Lean, same three axioms (the build fails otherwise) |
@@ -363,6 +363,8 @@ What the guest programs in `guest/` show:
 | `wild`, `odd` | Jump to an address without memory, and into the middle of an instruction. Both stop the program |
 | `gohello` | Go: `println`. The Go runtime starts: its heap, its signal handlers, two more threads, floating point and SIMD in its start-up code |
 | `gotest` | Go: eight goroutines over a channel, four on one mutex, fifty rounds of garbage for the collector, a map, sorting, formatted floating point, a fused multiply-add, a timer. The output is what the program prints natively, and two runs make the same system calls in the same order |
+| `signal` | C with musl: a handler runs and returns with the registers as they were; a blocked signal arrives when it is unblocked, on the alternate stack; an ignored one does nothing; one without a handler ends the program |
+| `gopreempt` | Go: a goroutine spins without calling a function, and the runtime takes the processor back from it with a signal |
 | `goatomic` | Go: eight goroutines add to one counter and swap another, 160,000 times in all. No update is lost |
 | `unsupported` | Reads a system register that says which CPU this is. The translator does not know the instruction; the checker would refuse it anyway |
 
@@ -450,14 +452,20 @@ What the run does not have yet:
   steps, and jumps ahead when every thread waits for it. `getrandom`
   gives the same bytes on every run. Both are right for repeatable tests
   and wrong for real use; the real ones have to come through the gate.
-- **Signals.** The guest can install handlers and block signals. None is
-  delivered yet, so Go cannot preempt a goroutine that loops without a
-  function call.
+- **Faults as signals.** A signal that is sent (`kill`, `tkill`, `tgkill`)
+  is delivered: when its thread next has its turn, the supervisor builds
+  the frame Linux builds on arm64 on the thread's stack and continues in
+  the handler, and `rt_sigreturn` continues with what the frame then
+  holds. That is how Go preempts a goroutine. A fault in sandboxed code is
+  not turned into a signal: it still ends the program. So a nil pointer in
+  a Go program kills it instead of raising a panic, and code that recovers
+  from faults on purpose, as gVisor's copies from application memory do,
+  cannot run yet.
 - **Most of Linux.** The supervisor emulates what the Go runtime and a C
   library need to start and to run in memory: output, `exit`, memory
   (`brk`, `mmap` without a file, `munmap`, `mprotect`), threads (`clone`,
   `futex`, `nanosleep`, `sched_yield`), time, a poller with an event
-  counter (`epoll`, `eventfd`), and signal bookkeeping. There are no files
+  counter (`epoll`, `eventfd`), and signals. There are no files
   and no network. Memory the guest has is readable and writable whatever
   protection it asked for; only `PROT_NONE` is kept, as address space
   without memory.

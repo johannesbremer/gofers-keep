@@ -1131,6 +1131,18 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         }
         return true;
     }
+    // mrs xt, fpcr|fpsr and msr fpcr|fpsr, xt: the control and status of
+    // floating point. Floating point is emulated with the default
+    // rounding and without status flags: they read as 0, and a write does
+    // nothing.
+    if w & 0xFFDF_FFC0 == 0xD51B_4400 {
+        if fld(w, 21, 1) == 1 {
+            let d = o.dest(rd, R31::Zr);
+            o.mov_imm(d, 0);
+            o.finish(rd, R31::Zr);
+        }
+        return true;
+    }
     // mrs xt, dczid_el0: zeroing memory by the block is not allowed here.
     if w & 0xFFFF_FFE0 == 0xD53B_00E0 {
         let d = o.dest(rd, R31::Zr);
