@@ -407,6 +407,10 @@ No piece of code that decides something about the sandbox is unproven any
 more. What is left to trust is listed in the rows marked "Assumed": the host
 layer and three short pieces of Rust in `keep/`, the Rust compiler with
 Aeneas, macOS, and the model of the CPU.
+`refinement/CheckerProof/Example.lean` gives a host layer written in Lean
+that meets `SetupOk` and `HostOk`, so the two assumptions about the host
+layer do not contradict each other. That the real host layer meets them is
+not shown.
 
 Where the theorem's model of a run is narrower than the real process:
 
