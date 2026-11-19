@@ -203,6 +203,22 @@ fn go_recovers_from_a_nil_pointer() {
     assert_eq!(run("gonil"), (Some(0), expected.into(), String::new()));
 }
 
+/// A program gets the arguments and the environment it is started with.
+#[test]
+fn arguments_and_environment_reach_the_program() {
+    let out = Command::new(env!("CARGO_BIN_EXE_keep"))
+        .args(["--env", "GREETING=hello"])
+        .arg(guests().join("goargs"))
+        .args(["one", "two words", "--three"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "3 arguments: [one two words --three]\nGREETING is hello\n"
+    );
+}
+
 /// The guest's threads take the same turns on every run: two runs make
 /// the same system calls with the same arguments and results, in the same
 /// order.
@@ -273,5 +289,5 @@ fn a_jump_into_an_instruction_stops_the_program() {
 fn an_unknown_instruction_stops_the_program() {
     let (code, _, err) = run("unsupported");
     assert_eq!(code, Some(132));
-    assert!(err.contains("instruction 0xd5380000 at 0x"), "{err}");
+    assert!(err.contains("instruction 0xd5382040 at 0x"), "{err}");
 }

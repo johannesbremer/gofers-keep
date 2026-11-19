@@ -22,6 +22,11 @@ const ENOMEM: u64 = 12;
 const EEXIST: u64 = 17;
 const EINVAL: u64 = 22;
 
+/// The size of the address space, as far as the guest can find out. This
+/// is the smallest size Linux has on arm64, and gVisor expects one of
+/// Linux's. Memory is to be had in the first 4 GiB of it only.
+const ADDRESS_SPACE: u64 = 1 << 39;
+
 const MAP_PRIVATE: u64 = 0x02;
 const MAP_FIXED: u64 = 0x10;
 const MAP_ANONYMOUS: u64 = 0x20;
@@ -179,6 +184,12 @@ impl Memory {
         };
         let n = n as usize;
         let lo = if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0 {
+            // Linux says of an address that is not a page's: not valid, if
+            // it lies in the address space, and no memory, if beyond it.
+            // gVisor finds the size of the address space that way.
+            if addr % self.page != 0 && addr.checked_add(len).is_some_and(|e| e <= ADDRESS_SPACE) {
+                return err(EINVAL);
+            }
             let Some((lo, hi)) = self.range(addr, len) else {
                 return err(ENOMEM);
             };

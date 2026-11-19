@@ -86,8 +86,8 @@
             GUEST_MUSL_DEV = "${guestPkgs.musl.dev}";
             GUEST_RT = "${guestPkgs.llvmPackages.compiler-rt}/lib/linux/libclang_rt.builtins-aarch64.a";
             # Go, for guest programs with the Go runtime. It builds for
-            # arm64 Linux by itself.
-            GUEST_GO = "${pkgs.go}/bin/go";
+            # arm64 Linux by itself. The version gVisor's source asks for.
+            GUEST_GO = "${pkgs.go_1_27}/bin/go";
           };
         });
     };

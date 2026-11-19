@@ -9,6 +9,7 @@ use crate::elf;
 use crate::memory::Memory;
 use alloc::collections::BTreeSet;
 use alloc::string::String;
+use alloc::vec::Vec;
 use checker::gate::{Gate, Host};
 use translator::CTX;
 
@@ -86,13 +87,18 @@ pub(crate) fn put<H: Host>(gate: &mut Gate<H>, g: u64, bytes: &[u8]) -> Option<(
     gate.write(start, u64::from_le_bytes(b)).then_some(())
 }
 
-/// Load the program `file`, to be started with the one argument `arg0`.
-/// `page` is the host's page size.
+/// Load the program `file`, to be started with the arguments `args` (the
+/// first is the program's name) and the environment `env` (`NAME=VALUE`).
+/// `page` is the host's page size, in which memory can be mapped.
+/// `guest_page` is the page size the guest is told: a multiple of the
+/// host's. The guest's own requests for memory come in pages of that size.
 pub fn load<H: Host>(
     gate: &mut Gate<H>,
     file: &[u8],
-    arg0: &str,
+    args: &[&str],
+    env: &[&str],
     page: u64,
+    guest_page: u64,
 ) -> Result<Loaded, String> {
     let no_memory = || String::from("no memory for the program in the tenant's region");
     let mut pages = Pages {
@@ -116,41 +122,55 @@ pub fn load<H: Host>(
     pages
         .map(gate, STACK_TOP - STACK_SIZE, STACK_SIZE)
         .ok_or_else(no_memory)?;
-    let stack = initial_stack(gate, arg0, page)
+    let stack = initial_stack(gate, args, env, guest_page)
         .ok_or_else(|| String::from("the initial stack does not fit"))?;
     Ok(Loaded {
         entry: image.entry,
         stack,
         // The guest's memory grows between the program and the stack, with
         // a page that stays empty below the stack.
-        memory: Memory::new(page, end, STACK_TOP - STACK_SIZE - page),
+        memory: Memory::new(guest_page, end, STACK_TOP - STACK_SIZE - guest_page),
     })
 }
 
 /// What Linux puts on a new program's stack: argument count, argument and
 /// environment pointers, and the auxiliary vector. Returns the guest stack
 /// pointer.
-fn initial_stack<H: Host>(gate: &mut Gate<H>, arg0: &str, page: u64) -> Option<u64> {
+fn initial_stack<H: Host>(
+    gate: &mut Gate<H>,
+    args: &[&str],
+    env: &[&str],
+    page: u64,
+) -> Option<u64> {
     let mut top = STACK_TOP;
     // 16 bytes for AT_RANDOM. They are not random yet.
     top -= 16;
     let random = top;
     put(gate, random, &[0x5a; 16])?;
-    top = top.checked_sub(arg0.len() as u64 + 1)?;
-    let name = top;
-    put(gate, name, arg0.as_bytes())?;
-    put(gate, name + arg0.len() as u64, &[0])?;
-    let words: [u64; 10] = [
-        1,    // argc
-        name, // argv[0]
-        0,    // end of argv
-        0,    // end of envp
-        6,    // AT_PAGESZ
-        page, 25, // AT_RANDOM
-        random, 0, // AT_NULL
-        0,
-    ];
+    // The strings, each with a zero byte behind it, and then the words
+    // that point at them.
+    let mut string = |gate: &mut Gate<H>, s: &str| -> Option<u64> {
+        top = top.checked_sub(s.len() as u64 + 1)?;
+        put(gate, top, s.as_bytes())?;
+        put(gate, top + s.len() as u64, &[0])?;
+        Some(top)
+    };
+    let mut words = Vec::new();
+    words.push(args.len() as u64);
+    for a in args {
+        words.push(string(gate, a)?);
+    }
+    words.push(0);
+    for e in env {
+        words.push(string(gate, e)?);
+    }
+    words.push(0);
+    // The auxiliary vector: AT_PAGESZ, AT_RANDOM, AT_NULL.
+    words.extend([6, page, 25, random, 0, 0]);
     let sp = top.checked_sub(8 * words.len() as u64)? / 16 * 16;
+    if sp < STACK_TOP - STACK_SIZE {
+        return None;
+    }
     for (i, w) in words.iter().enumerate() {
         gate.write(sp + 8 * i as u64, *w).then_some(())?;
     }

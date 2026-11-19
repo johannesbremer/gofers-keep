@@ -144,7 +144,12 @@ fn a_fixed_address_has_to_be_in_the_arena() {
         assert_eq!(m.mmap(&mut g, addr, PAGE, RW, fixed), ENOMEM);
         assert!(!has(&g, addr));
     }
-    assert_eq!(m.mmap(&mut g, ARENA + 8, PAGE, RW, fixed), ENOMEM);
+    // An address that is not a page's: not valid, as Linux says inside
+    // the address space, and no memory beyond the 2^39 bytes the guest is
+    // told of. gVisor asks this to find the size.
+    assert_eq!(m.mmap(&mut g, ARENA + 8, PAGE, RW, fixed), EINVAL);
+    assert_eq!(m.mmap(&mut g, (1 << 39) - PAGE - 1, 512, 0, fixed), EINVAL);
+    assert_eq!(m.mmap(&mut g, (1 << 48) - PAGE - 1, 512, 0, fixed), ENOMEM);
     // Without replacing what is there.
     let noreplace = ANON | 0x10_0000;
     assert_eq!(

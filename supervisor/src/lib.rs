@@ -91,6 +91,9 @@ pub struct Supervisor {
     /// The guest's system calls, if they are to be noted: number, the first
     /// four arguments, result.
     pub trace: Option<alloc::vec::Vec<(u64, [u64; 4], u64)>>,
+    /// The paths the guest asked for and that are not there, if system
+    /// calls are noted.
+    pub missing: alloc::vec::Vec<alloc::string::String>,
     /// The guest's threads, and its time.
     threads: Threads,
     /// What the guest asked to be done on each signal: handler, flags,
@@ -132,7 +135,24 @@ enum File {
     Poller(BTreeMap<u64, u64>),
     /// A counter (`eventfd`): a write adds to it, a read takes it all.
     Counter(u64),
+    /// A file of the built-in table, and how far it has been read.
+    Text(&'static [u8], u64),
+    /// The end of a pipe that is read from, with the bytes that are in the
+    /// pipe; and the end that is written to, with the descriptor of the
+    /// other end.
+    PipeOut(alloc::vec::Vec<u8>),
+    PipeIn(u64),
 }
+
+/// The files there are. A program reads a few entries of `/proc` and `/sys`
+/// when it starts; these are the answers of a small, plain Linux machine.
+/// They are part of the supervisor: no file of the host is behind them.
+const FILES: [(&str, &[u8]); 2] = [
+    // The lowest address a program may map.
+    ("/proc/sys/vm/mmap_min_addr", b"65536\n"),
+    // How eagerly the kernel hands out memory it may not have: as asked.
+    ("/proc/sys/vm/overcommit_memory", b"0\n"),
+];
 
 impl Outcome {
     /// `v` in place of 0, for a call that worked.
@@ -188,6 +208,7 @@ impl Supervisor {
             fault: None,
             memory,
             trace: None,
+            missing: alloc::vec::Vec::new(),
             threads: Threads::new(),
             actions: alloc::vec![[0; 4]; 65],
             random: 0x9E37_79B9_7F4A_7C15,
@@ -372,6 +393,47 @@ impl Supervisor {
         Some(sec.saturating_mul(1_000_000_000).saturating_add(nsec))
     }
 
+    /// The string at guest address `addr`, up to its zero byte.
+    fn string<H: Host>(gate: &Gate<H>, addr: u64) -> Option<alloc::vec::Vec<u8>> {
+        let mut s = alloc::vec::Vec::new();
+        for i in 0..4096 {
+            let a = addr.checked_add(i)?;
+            // The gate reads eight bytes: at the end of memory, take the
+            // byte from the eight that end there.
+            let b = match gate.read(a) {
+                Some(v) => v as u8,
+                None => (gate.read(a.checked_sub(7)?)? >> 56) as u8,
+            };
+            if b == 0 {
+                return Some(s);
+            }
+            s.push(b);
+        }
+        None
+    }
+
+    /// The contents of the built-in file `path`, if there is one. If not,
+    /// the path is noted.
+    fn lookup(&mut self, path: &[u8]) -> Option<&'static [u8]> {
+        let found = FILES.iter().find(|(name, _)| name.as_bytes() == path);
+        if found.is_none() && self.trace.is_some() {
+            self.missing
+                .push(alloc::string::String::from_utf8_lossy(path).into_owned());
+        }
+        found.map(|(_, data)| *data)
+    }
+
+    /// Write what `stat` says of a built-in file of `size` bytes at guest
+    /// address `addr`: an ordinary file that everyone may read.
+    fn stat<H: Host>(gate: &mut Gate<H>, addr: u64, size: u64) -> bool {
+        let mut b = [0u8; 128];
+        b[16..20].copy_from_slice(&0o100444u32.to_le_bytes());
+        b[20..24].copy_from_slice(&1u32.to_le_bytes());
+        b[48..56].copy_from_slice(&size.to_le_bytes());
+        b[56..60].copy_from_slice(&4096u32.to_le_bytes());
+        loader::put(gate, addr, &b).is_some()
+    }
+
     /// A new descriptor for `file`.
     fn open(&mut self, file: File) -> u64 {
         let fd = (3..)
@@ -422,6 +484,9 @@ impl Supervisor {
         const ENOENT: u64 = 2;
         const ESRCH: u64 = 3;
         const EBADF: u64 = 9;
+        const EACCES: u64 = 13;
+        const ESPIPE: u64 = 29;
+        const EPIPE: u64 = 32;
         const EAGAIN: u64 = 11;
         const EFAULT: u64 = 14;
         const EINVAL: u64 = 22;
@@ -536,8 +601,72 @@ impl Supervisor {
                 }),
                 _ => err(EBADF),
             },
-            // openat: there are no files yet.
-            56 => err(ENOENT),
+            // openat(dir, path, flags): a file of the built-in table, to
+            // read. There are no others.
+            56 => match Self::string(gate, a1) {
+                None => err(EFAULT),
+                Some(path) => match self.lookup(&path) {
+                    Some(_) if a2 & 3 != 0 => err(EACCES),
+                    Some(data) => Outcome::Value(self.open(File::Text(data, 0))),
+                    None => err(ENOENT),
+                },
+            },
+            // pipe2(fds, flags): two descriptors, written at `fds` as two
+            // 32-bit numbers. A read from an empty pipe does not wait.
+            59 => {
+                let out = self.open(File::PipeOut(alloc::vec::Vec::new()));
+                let into = self.open(File::PipeIn(out));
+                ok_or_fault(gate.write(a0, out | into << 32))
+            }
+            // lseek(fd, offset, whence) in a built-in file
+            62 => match self.files.get_mut(&a0) {
+                Some(File::Text(data, at)) => {
+                    let to = match a2 {
+                        0 => Some(a1),
+                        1 => at.checked_add_signed(a1 as i64),
+                        2 => (data.len() as u64).checked_add_signed(a1 as i64),
+                        _ => None,
+                    };
+                    match to {
+                        Some(to) => {
+                            *at = to;
+                            Outcome::Value(to)
+                        }
+                        None => err(EINVAL),
+                    }
+                }
+                Some(_) => err(ESPIPE),
+                None => err(EBADF),
+            },
+            // pread64(fd, buf, count, offset) from a built-in file
+            67 => match self.files.get(&a0) {
+                Some(File::Text(data, _)) => {
+                    let from = (a3 as usize).min(data.len());
+                    let piece = &data[from..data.len().min(from.saturating_add(a2 as usize))];
+                    match loader::put(gate, a1, piece) {
+                        Some(()) => Outcome::Value(piece.len() as u64),
+                        None => err(EFAULT),
+                    }
+                }
+                Some(_) => err(ESPIPE),
+                None => err(EBADF),
+            },
+            // newfstatat(dir, path, stat, flags) and fstat(fd, stat), for
+            // built-in files
+            79 => match Self::string(gate, a1) {
+                None => err(EFAULT),
+                Some(path) => match self.lookup(&path) {
+                    Some(data) => ok_or_fault(Self::stat(gate, a2, data.len() as u64)),
+                    None => err(ENOENT),
+                },
+            },
+            80 => match self.files.get(&a0) {
+                Some(File::Text(data, _)) => {
+                    let size = data.len() as u64;
+                    ok_or_fault(Self::stat(gate, a1, size))
+                }
+                _ => err(EBADF),
+            },
             // close
             57 => match self.files.remove(&a0) {
                 Some(_) => Outcome::Value(0),
@@ -546,6 +675,28 @@ impl Supervisor {
             // read(fd, buf, count): a counter gives its eight bytes and
             // starts again at 0
             63 => match self.files.get_mut(&a0) {
+                Some(File::Text(data, at)) => {
+                    let from = (*at as usize).min(data.len());
+                    let piece = &data[from..data.len().min(from.saturating_add(a2 as usize))];
+                    match loader::put(gate, a1, piece) {
+                        Some(()) => {
+                            *at += piece.len() as u64;
+                            Outcome::Value(piece.len() as u64)
+                        }
+                        None => err(EFAULT),
+                    }
+                }
+                Some(File::PipeOut(bytes)) if bytes.is_empty() => err(EAGAIN),
+                Some(File::PipeOut(bytes)) => {
+                    let n = bytes.len().min(a2 as usize);
+                    match loader::put(gate, a1, &bytes[..n]) {
+                        Some(()) => {
+                            bytes.drain(..n);
+                            Outcome::Value(n as u64)
+                        }
+                        None => err(EFAULT),
+                    }
+                }
                 Some(File::Counter(0)) => err(EAGAIN),
                 Some(File::Counter(n)) if a2 >= 8 => {
                     let value = core::mem::take(n);
@@ -557,7 +708,32 @@ impl Supervisor {
             // write(fd, buf, count), to standard output and standard
             // error, or eight bytes to add to a counter
             64 => {
-                if let Some(File::Counter(n)) = self.files.get_mut(&a0) {
+                if let Some(File::PipeIn(out)) = self.files.get(&a0) {
+                    let out = *out;
+                    // The bytes to write, one at a time through the gate.
+                    let mut data = alloc::vec::Vec::new();
+                    let mut ok = true;
+                    for i in 0..a2.min(65536) {
+                        let at = a1.wrapping_add(i);
+                        match gate
+                            .read(at)
+                            .map(|v| v as u8)
+                            .or_else(|| Some((gate.read(at.checked_sub(7)?)? >> 56) as u8))
+                        {
+                            Some(b) => data.push(b),
+                            None => ok = false,
+                        }
+                    }
+                    match self.files.get_mut(&out) {
+                        Some(File::PipeOut(bytes)) if ok => {
+                            bytes.extend_from_slice(&data);
+                            Outcome::Value(data.len() as u64)
+                        }
+                        Some(_) => err(EFAULT),
+                        // Nobody reads any more.
+                        None => err(EPIPE),
+                    }
+                } else if let Some(File::Counter(n)) = self.files.get_mut(&a0) {
                     match gate.read(a1) {
                         Some(add) if a2 >= 8 => {
                             *n = n.saturating_add(add);
@@ -881,7 +1057,15 @@ impl Supervisor {
             // the context block. The guest goes on behind it.
             3 => {
                 let word = Self::read_u32(gate, pc);
-                if word.and_then(|w| emulate::emulate(gate, w)).is_none() {
+                let done = match word {
+                    // mrs xt, cntpct_el0|cntvct_el0: the guest's time
+                    Some(w) if w & 0xFFFF_FFA0 == 0xD53B_E020 => {
+                        w & 31 == 31 || gate.write(slot(w & 31), self.threads.clock)
+                    }
+                    Some(w) => emulate::emulate(gate, w).is_some(),
+                    None => false,
+                };
+                if !done {
                     return Err(Stop::Unsupported { pc, word });
                 }
                 pc = pc.wrapping_add(4);

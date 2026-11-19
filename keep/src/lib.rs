@@ -38,6 +38,11 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 pub use supervisor::Stop;
 use supervisor::{Fault, Supervisor};
 
+/// The page size the guest is told. The host's is 16 KiB, which Linux on
+/// arm64 does not have and gVisor does not accept; 64 KiB is a multiple of
+/// it that both know.
+const GUEST_PAGE: u64 = 65536;
+
 /// One sandbox with one program in it.
 pub struct Keep {
     gate: Gate<HostLayer>,
@@ -64,15 +69,17 @@ pub struct Keep {
 static RUNNING: AtomicPtr<Keep> = AtomicPtr::new(core::ptr::null_mut());
 
 impl Keep {
-    /// Set up a sandbox and load the program `file` into it.
-    pub fn load(file: &[u8], arg0: &str) -> Result<Keep, String> {
+    /// Set up a sandbox and load the program `file` into it, to be started
+    /// with the arguments `args` (the first is the program's name) and the
+    /// environment `env` (`NAME=VALUE`).
+    pub fn load(file: &[u8], args: &[&str], env: &[&str]) -> Result<Keep, String> {
         // The gate reserves and checks the memory and writes the nucleus's
         // machine code. Everything after this line acts through the gate.
         let mut gate = Gate::setup(HostLayer::new(), handler as *const () as u64).ok_or(
             "the host has no memory for the sandbox, or put it where no layout is possible",
         )?;
         let layout = gate.layout();
-        let program = supervisor::load(&mut gate, file, arg0, PAGE)?;
+        let program = supervisor::load(&mut gate, file, args, env, PAGE, GUEST_PAGE)?;
         let supervisor = Supervisor::new(&layout, &mut gate, program.memory)
             .map_err(|stop| format!("{stop:?}"))?;
         // The supervisor proposes where a faulted thread goes on, and the
@@ -105,6 +112,11 @@ impl Keep {
     /// arguments, result.
     pub fn traced(&self) -> &[(u64, [u64; 4], u64)] {
         self.supervisor.trace.as_deref().unwrap_or(&[])
+    }
+
+    /// The paths the program asked for since `trace` and did not find.
+    pub fn missing(&self) -> &[String] {
+        &self.supervisor.missing
     }
 
     /// The gate of this sandbox.

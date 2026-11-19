@@ -25,19 +25,28 @@ fn main() {
         }
         exit(0);
     }
-    if args.len() != 2 {
+    // keep [--env NAME=VALUE]... PROGRAM [ARGUMENT]...
+    let mut env: Vec<String> = Vec::new();
+    let mut at = 1;
+    while at + 1 < args.len() && args[at] == "--env" {
+        env.push(args[at + 1].clone());
+        at += 2;
+    }
+    if at >= args.len() || args[at].starts_with("--") {
         eprintln!(
-            "usage: keep PROGRAM\n       keep --scan PROGRAM\n\nRuns a static arm64 Linux program in the sandbox."
+            "usage: keep [--env NAME=VALUE]... PROGRAM [ARGUMENT]...\n       keep --scan PROGRAM\n\nRuns a static arm64 Linux program in the sandbox."
         );
         exit(2);
     }
-    args.truncate(2);
-    let file = std::fs::read(&args[1]).unwrap_or_else(|e| {
-        eprintln!("keep: {}: {e}", args[1]);
+    let args = args.split_off(at);
+    let file = std::fs::read(&args[0]).unwrap_or_else(|e| {
+        eprintln!("keep: {}: {e}", args[0]);
         exit(2);
     });
-    let mut keep = Keep::load(&file, &args[1]).unwrap_or_else(|e| {
-        eprintln!("keep: {}: {e}", args[1]);
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let env_refs: Vec<&str> = env.iter().map(String::as_str).collect();
+    let mut keep = Keep::load(&file, &arg_refs, &env_refs).unwrap_or_else(|e| {
+        eprintln!("keep: {}: {e}", args[0]);
         exit(2);
     });
     // `KEEP_TRACE=1` lists the program's system calls when it has stopped.
@@ -52,6 +61,9 @@ fn main() {
                 "keep: syscall {nr}({:#x}, {:#x}, {:#x}, {:#x}) = {:#x}",
                 a[0], a[1], a[2], a[3], result
             );
+        }
+        for path in keep.missing() {
+            eprintln!("keep: no file {path}");
         }
     }
     // Exit statuses for a program that did not exit by itself follow what a

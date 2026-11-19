@@ -490,6 +490,40 @@ machine at hand.
      of the registers the sandbox relies on. Go's nil-pointer panics work
      with this.
 
+   - **The gVisor Sentry starts.** The Sentry of gVisor (its `go` branch,
+     compiled with the Go of the Nix shell, 48 MB) loads into the 4 GiB
+     region and gets through its start-up: the Go runtime and the
+     initialisation of all its packages. `sentry --version` and
+     `sentry help boot` run. What it needed on the way, each a small change
+     in the untrusted parts:
+     - It asks how large the host's address space is, and accepts 2^39,
+       2^48 or 2^52 bytes. The guest is told 2^39; memory is to be had in
+       the first 4 GiB only. This is an answer to the probe, not a
+       solution: the platforms that use the number are the host-specific
+       ones, which a platform for the nucleus replaces.
+     - It accepts host pages of 4 KiB and 64 KiB, and macOS has 16 KiB.
+       The guest is told 64 KiB, a multiple of the host's.
+     - It reads registers that describe the CPU, which Linux answers for a
+       program, and the timer's counter.
+     - It reads `/proc/sys/vm/mmap_min_addr` and makes a pipe. The
+       supervisor has a small built-in table of such files.
+     - Arguments and an environment for the program.
+
+   What starting a container needs beyond that (`sentry boot`), none of it
+   there yet:
+   - A platform: the part of the Sentry that runs application code. The
+     ones gVisor has (systrap, KVM, ptrace) use host facilities that do
+     not exist here. A platform for the nucleus runs the application in
+     another region and comes back for its system calls and faults. This
+     is new Go code inside gVisor and a new entry into the nucleus.
+   - The container's description and file system. The Sentry gets its
+     configuration, a control socket and its file systems as descriptors
+     from the process that starts it, and files from a second process (the
+     gofer). Here they have to come from the supervisor or through the
+     gate.
+   - Files of `/proc` it looked for and did without: `cpuinfo`,
+     `self/auxv`, `self/cgroup`, `self/status`.
+
    Open:
    - Real time and real randomness, through the gate.
    - Files and the network.

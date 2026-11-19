@@ -1161,6 +1161,30 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         }
         return true;
     }
+    // mrs xt, <a register that describes the CPU>: Linux answers these for
+    // a program, and shows only what a program may rely on. Here: none of
+    // the optional features, as the guest is told elsewhere too.
+    if w & 0xFFFF_F800 == 0xD538_0000 {
+        let d = o.dest(rd, R31::Zr);
+        o.mov_imm(d, 0);
+        o.finish(rd, R31::Zr);
+        return true;
+    }
+    // mrs xt, cntfrq_el0: the timer counts nanoseconds.
+    if w & 0xFFFF_FFE0 == 0xD53B_E000 {
+        let d = o.dest(rd, R31::Zr);
+        o.mov_imm(d, 1_000_000_000);
+        o.finish(rd, R31::Zr);
+        return true;
+    }
+    // mrs xt, cntpct_el0|cntvct_el0: the timer's count is the guest's
+    // time, which the supervisor keeps.
+    if w & 0xFFFF_FFA0 == 0xD53B_E020 {
+        o.mov_imm(T0, pc);
+        o.store_ctx(T0, CTX_PC);
+        o.b(o.entries.emulate);
+        return false;
+    }
     // mrs xt, dczid_el0: zeroing memory by the block is not allowed here.
     if w & 0xFFFF_FFE0 == 0xD53B_00E0 {
         let d = o.dest(rd, R31::Zr);
