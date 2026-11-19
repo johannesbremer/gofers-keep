@@ -46,6 +46,9 @@ pub const SLOT: u32 = 0x17FF_F000;
 /// faulted in sandboxed code continues here.
 pub const EXIT_OFFSET: u64 = 40;
 
+/// Where the handler's address lies on the nucleus's page, in bytes.
+pub const HANDLER_OFFSET: u64 = 96;
+
 /// Where the prologue starts on the nucleus's page, in bytes. The host
 /// calls it as a function of five arguments, the values of [`Start`].
 pub const ENTER_OFFSET: u64 = 104;
@@ -87,8 +90,8 @@ pub const PAGE: [u32; 45] = [
     0x6D49_3FEE, // ldp  d14, d15, [sp, #144]
     0x9102_83FF, // add  sp, sp, #160
     0xD65F_03C0, // ret
-    // Padding, and at byte 96 the address of the handler, which `setup`
-    // fills in.
+    // Padding, and at byte 96 the eight bytes for the address of the
+    // handler, which `setup` writes.
     0,
     0,
     0,
@@ -129,6 +132,10 @@ pub trait Host {
     /// Write `words` at host address `addr` and make the CPU see them. The
     /// gate calls this once, for the nucleus's page.
     fn write_page(&mut self, addr: u64, words: &[u32; 45]);
+    /// Write the eight bytes of `value` at host address `addr` of the code
+    /// memory. The gate calls this once, for the handler's address on the
+    /// nucleus's page.
+    fn write_addr(&mut self, addr: u64, value: u64);
     /// Write the instruction word `word` at host address `addr` and make
     /// the CPU see it. The gate calls this only for addresses of the code
     /// cache.
@@ -214,10 +221,8 @@ impl<H: Host> Gate<H> {
         let Some(l) = placed(base, page) else {
             return None;
         };
-        let mut words = PAGE;
-        words[24] = handler as u32;
-        words[25] = (handler >> 32) as u32;
-        host.write_page(page, &words);
+        host.write_page(page, &PAGE);
+        host.write_addr(page + HANDLER_OFFSET, handler);
         host.write_code(l.code_base, SLOT);
         Some(Gate { layout: l, host })
     }

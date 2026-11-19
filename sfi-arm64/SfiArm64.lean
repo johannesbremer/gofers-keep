@@ -70,4 +70,5 @@ import SfiArm64.Install
 import SfiArm64.Example
 import SfiArm64.Entry
 import SfiArm64.Exit
+import SfiArm64.Setup
 import SfiArm64.Axioms

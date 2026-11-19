@@ -22,6 +22,7 @@ impl Host for Yes {
         Some(CODE - PAGE_SIZE)
     }
     fn write_page(&mut self, _addr: u64, _words: &[u32; 45]) {}
+    fn write_addr(&mut self, _addr: u64, _value: u64) {}
     fn write_code(&mut self, _addr: u64, _word: u32) {}
     fn read(&self, addr: u64) -> Option<u64> {
         Some(addr)
@@ -52,6 +53,7 @@ impl Host for Only {
         Some(CODE - PAGE_SIZE)
     }
     fn write_page(&mut self, _addr: u64, _words: &[u32; 45]) {}
+    fn write_addr(&mut self, _addr: u64, _value: u64) {}
     fn write_code(&mut self, _addr: u64, _word: u32) {}
     fn read(&self, _addr: u64) -> Option<u64> {
         None
@@ -80,6 +82,7 @@ struct Asked {
     region: Vec<u64>,
     code: Vec<u64>,
     page: Vec<(u64, Vec<u32>)>,
+    addr: Vec<(u64, u64)>,
     words: Vec<(u64, u32)>,
 }
 
@@ -102,6 +105,9 @@ impl Host for Places {
     }
     fn write_page(&mut self, addr: u64, words: &[u32; 45]) {
         self.asked.borrow_mut().page.push((addr, words.to_vec()));
+    }
+    fn write_addr(&mut self, addr: u64, value: u64) {
+        self.asked.borrow_mut().addr.push((addr, value));
     }
     fn write_code(&mut self, addr: u64, word: u32) {
         self.asked.borrow_mut().words.push((addr, word));
@@ -142,11 +148,9 @@ fn setup_reserves_checks_and_writes_the_nucleus_page() {
     let asked = asked.borrow();
     assert_eq!(asked.region, [DATA_SIZE + GUARD]);
     assert_eq!(asked.code, [PAGE_SIZE + CODE_SIZE]);
-    // The page, with the handler's address at byte 96, and the entry slot.
-    let mut page = PAGE.to_vec();
-    page[24] = 0x5566_7788;
-    page[25] = 0x1122_3344;
-    assert_eq!(asked.page, [(CODE - PAGE_SIZE, page)]);
+    // The page, the handler's address at byte 96 of it, and the entry slot.
+    assert_eq!(asked.page, [(CODE - PAGE_SIZE, PAGE.to_vec())]);
+    assert_eq!(asked.addr, [(CODE - PAGE_SIZE + 96, 0x1122_3344_5566_7788)]);
     assert_eq!(asked.words, [(CODE, SLOT)]);
 }
 
@@ -155,7 +159,8 @@ fn setup_refuses_memory_in_the_wrong_place() {
     let refused = |region, code| {
         let (g, asked) = setup(region, code);
         // Nothing is written anywhere.
-        g.is_none() && asked.borrow().page.is_empty() && asked.borrow().words.is_empty()
+        let asked = asked.borrow();
+        g.is_none() && asked.page.is_empty() && asked.addr.is_empty() && asked.words.is_empty()
     };
     // No memory.
     assert!(refused(None, Some(CODE - PAGE_SIZE)));

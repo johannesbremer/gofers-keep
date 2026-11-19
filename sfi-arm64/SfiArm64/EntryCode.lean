@@ -89,11 +89,11 @@ def prologueCode : List (BitVec 32) := [
 ]
 
 /-- The nucleus's page of code, as words from its start: the entry code,
-the way out, a word of padding, the handler's address in two words, the
-prologue and the start code. The page lies right before the code cache. -/
-def pageWords (handler : BitVec 64) : List (BitVec 32) :=
-  entryCode ++ exitCode ++ [0#32, handler.extractLsb' 0 32, handler.extractLsb' 32 32] ++
-    prologueCode ++ startCode
+the way out, a word of padding, two words that the handler's address is
+written over, the prologue and the start code. The page lies right before
+the code cache. -/
+def pageWords : List (BitVec 32) :=
+  entryCode ++ exitCode ++ [0#32, 0#32, 0#32] ++ prologueCode ++ startCode
 
 /-- Where the way out starts, in bytes from the start of the page. -/
 def exitOffset : Nat := 40

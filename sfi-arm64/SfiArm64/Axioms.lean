@@ -8,6 +8,7 @@ import SfiArm64.Install
 import SfiArm64.Example
 import SfiArm64.Entry
 import SfiArm64.Exit
+import SfiArm64.Setup
 
 /-- info: 'SfiArm64.decode_agree' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
@@ -84,6 +85,14 @@ import SfiArm64.Exit
 /-- info: 'SfiArm64.leave_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms SfiArm64.leave_run
+
+/-- info: 'SfiArm64.pageMem_of_write' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.pageMem_of_write
+
+/-- info: 'SfiArm64.ready_of_setup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.ready_of_setup
 
 /-- info: 'SfiArm64.decode_logicalImm_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

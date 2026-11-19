@@ -136,6 +136,11 @@ impl Host for HostLayer {
         unsafe { write_jit(addr, &bytes) };
     }
 
+    fn write_addr(&mut self, addr: u64, value: u64) {
+        // The gate passes an address on the page it wrote before.
+        unsafe { write_jit(addr, &value.to_le_bytes()) };
+    }
+
     fn write_code(&mut self, addr: u64, word: u32) {
         // The gate has checked that `addr` is an address of the code cache.
         unsafe { write_jit(addr, &word.to_le_bytes()) };
