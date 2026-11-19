@@ -58,8 +58,8 @@ is older still and not connected to the core.
 | `refinement/CheckerProof/Arm64.lean` | The two results joined (`rust_run_safe`): confinement on the engine's arm64 semantics for runs in which the nucleus writes a word into the code cache only after the Rust checker returned `true` for it | Checked by Lean in one session with both proofs, no `sorry`, same three axioms (the build fails otherwise) |
 | `checker/src/gate.rs` | The gate: the only way to write to the code cache (`install`, which asks the checker), to the tenant's region (`read`, `write`, `output`), to give the tenant memory and take it away (`map`, `unmap`), and to choose where sandboxed code starts and goes on (`start`, `resume`). Untrusted code holds a gate and has nothing else | `cargo test` passes |
 | `refinement/CheckerProof/Gate.lean` | Proof that whatever is called on the gate, in any order and with any arguments, the invariant of the sandbox proof holds afterwards (`calls_keep`, `start_inv`, `resume_inv`). The host layer behind the gate is an assumption (`HostOk`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
-| `translator/` | Rewrites guest arm64 code, a block at a time, into code the checker accepts. Untrusted; safe Rust without `unsafe` | `cargo test` passes: for 200k random guest blocks the checker accepts every emitted word |
-| `supervisor/` | Finds or translates the block for a guest address and emulates the guest's system calls: output, `exit`, and memory (`brk`, `mmap`, `munmap`, `mprotect`). Untrusted; safe Rust without `unsafe`, acts only through the gate | `cargo test` passes; also tested through `keep/` |
+| `translator/` | Rewrites guest arm64 code, a block at a time, into code the checker accepts. Untrusted; Rust without `unsafe` and without the standard library | `cargo test` passes: for 200k random guest blocks the checker accepts every emitted word |
+| `supervisor/` | Finds or translates the block for a guest address and emulates the guest's system calls: output, `exit`, and memory (`brk`, `mmap`, `munmap`, `mprotect`). Untrusted; Rust without `unsafe` and without the standard library, acts only through the gate | `cargo test` passes; also tested through `keep/` |
 | `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. Holds the entry and start code in assembly (proven in `sfi-arm64/`) and what is trusted and not proven: the host layer (region, code cache), the handler's few lines, the way out of the sandbox, and the fault handler | `cargo test` passes: ten guest programs, the gate refusing ten kinds of bad words, and the entry and start code against the words of the proofs |
 | `sfi-arm64/SfiArm64/EntryCode.lean` | The instruction words of the entry code (10) and the start code (8), the word of the entry slot, and where the handler's address lies | Tests of `keep/` check that the binary and the code cache have exactly these |
 | `sfi-arm64/SfiArm64/Entry.lean` | The entry code and the start code run on the engine's arm64 semantics: from the entry slot to the call of the handler (`entry_call`), from its return back into the sandbox (`entry_return`), that an entry into the nucleus and back keeps the invariant if the handler does its part (`entry_inv`), and what the start code does to the registers (`start_run`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
@@ -91,6 +91,7 @@ nix develop                             # Lean, Rust, Charon, Aeneas, and the gu
 cd keep && cargo test                   # build the guest programs and run them in the sandbox
 cd keep && cargo test --release         # the same with the optimised build
 cd supervisor && cargo test             # the guest's address space: brk, mmap, munmap, mprotect
+tools/no_std_check.sh                   # checker, translator and supervisor build where there is no standard library
 guest/build.sh && keep/target/debug/keep guest/out/hello
 
 cd translator && cargo test             # the translator emits only what the checker accepts
@@ -355,7 +356,7 @@ says who supplies each thing it assumes.
 | The start code is called with the gate's `start` values as arguments, on a stack with room below | A call in `keep/`, compiled, and the 11 instructions before the start code that save the host's registers | Assumed (the Rust compiler and the linker), tested in the debug and the optimised build |
 | The memory is mapped as the layout says when the sandbox starts | The host layer in `keep/` | No, tested |
 | A fault ends the run | The fault handler in `keep/` | No, tested |
-| Untrusted code can do nothing but call the gate | Rust: no `unsafe` in translator and supervisor, private fields | Assumed (the Rust compiler) |
+| Untrusted code can do nothing but call the gate | Rust: no `unsafe` and no standard library in translator and supervisor (so no files, network, clock or threads to call), private fields | Assumed (the Rust compiler); `tools/no_std_check.sh` builds them for a target without a standard library |
 | The CPU behaves as the engine's model; the host's calls do what they say | Hardware and macOS | Assumed by design |
 
 So what is proven today is that no instruction which passed the checker can

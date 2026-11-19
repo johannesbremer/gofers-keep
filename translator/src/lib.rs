@@ -64,8 +64,17 @@
 //! `x26`, and writes a changed base register back itself. Anything else ends the
 //! block with a jump to the nucleus's entry point for unsupported
 //! instructions.
+//!
+//! The crate has no `unsafe` and no standard library (`no_std`): it cannot
+//! reach files, the network, the clock or threads, and what it returns
+//! depends on nothing but its arguments.
 
+#![no_std]
 #![forbid(unsafe_code)]
+
+extern crate alloc;
+
+use alloc::vec::Vec;
 
 /// Guest address of the context block. It holds the guest registers that
 /// have no host register, and the guest address to continue at.

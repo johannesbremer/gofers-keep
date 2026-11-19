@@ -256,11 +256,38 @@ Mathlib. Only `aarch64-darwin` is set up so far.
   builds.
 - **Lean's kernel.**
 
+Two rules keep the untrusted crates (`translator/`, `supervisor/`) both
+harmless and repeatable. They have no `unsafe`, and they have no standard
+library. With the first they cannot touch memory behind the gate. With the
+second they have nothing to call but the gate: no files, no network, no
+clock, no randomness, no threads. So what they do depends only on the calls
+made on them and the gate's answers. Time, randomness and every other input
+from outside have to come through the host layer behind the gate, where a
+test can supply them. New dependencies of these crates have to keep to the
+same rules; `tools/no_std_check.sh` fails when one does not.
+
 Side channels are outside the theorem. Tenants in separate host processes
 is the mitigation, not a proof.
 
 ## Open questions
 
+- **Guest threads.** There is one thread today. How guest threads map to
+  host threads decides two things at once, so it is to be decided on
+  purpose when threads come, not by the first implementation that works.
+  - *One host thread per tenant.* The supervisor schedules the guest's
+    threads and switches only at entries into the nucleus. The proofs'
+    machine, one thread of execution with the nucleus acting between its
+    steps, stays the machine that runs. Runs are deterministic: with the
+    schedule chosen from a seed, the same seed gives the same run, which is
+    what deterministic simulation testing needs. Exclusive loads and stores
+    need care only at a switch. The cost: no parallelism inside a tenant,
+    and a guest thread that loops without leaving its block must be
+    interrupted some other way.
+  - *Guest threads on host threads, in parallel.* Fast, and what gVisor
+    does. Runs are not repeatable any more. The proofs have to cover code
+    that is installed while other threads run, registers kept in memory per
+    thread, and exclusive instructions for real.
+  The first is the default unless measurements say otherwise.
 - **Region size.** The guard instruction confines an address to 4 GiB.
   Programs that need more address space than that (large Java heaps,
   databases) do not fit, and whether the Sentry's Go runtime is content with

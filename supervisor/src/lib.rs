@@ -4,22 +4,31 @@
 //!
 //! The supervisor is untrusted. It has no `unsafe` and acts on the system
 //! only through the [`Gate`] it is handed: `install` for the code cache,
-//! `read`, `write`, `output`, `map` and `unmap` for the tenant's region. Where sandboxed
-//! code goes on is its proposal; the gate's `resume` decides. A bug here
-//! breaks the guest program and nothing else.
+//! `read`, `write`, `output`, `map` and `unmap` for the tenant's region.
+//! Where sandboxed code goes on is its proposal; the gate's `resume`
+//! decides. A bug here breaks the guest program and nothing else.
+//!
+//! The crate has no standard library (`no_std`), so the gate is not only
+//! the one way it is meant to reach the system but the one way it can:
+//! there are no files, no network, no clock and no threads to call. For
+//! the same reason what it does depends on nothing but the calls made on
+//! it and the gate's answers, so a run can be repeated exactly.
 //!
 //! The guest's registers are not handed to the supervisor. Translated code
 //! saves them into the context block in the tenant's region before it
 //! enters the nucleus, and the supervisor reads and writes them there.
 
+#![no_std]
 #![forbid(unsafe_code)]
+
+extern crate alloc;
 
 pub mod memory;
 
+use alloc::collections::BTreeMap;
 use checker::gate::{Gate, Host};
 use checker::{DATA_SIZE, Layout};
 pub use memory::Memory;
-use std::collections::HashMap;
 use translator::{CTX_KIND, CTX_NEXT, CTX_PC, Entries, slot};
 
 /// Why sandboxed code stopped.
@@ -58,7 +67,7 @@ pub struct Supervisor {
     next: u64,
     /// Guest address of a block's first instruction to its address in the
     /// code cache.
-    blocks: HashMap<u64, u64>,
+    blocks: BTreeMap<u64, u64>,
     /// The guest's address space.
     memory: Memory,
 }
@@ -83,7 +92,7 @@ impl Supervisor {
             },
             restore: 0,
             next: slot + 4,
-            blocks: HashMap::new(),
+            blocks: BTreeMap::new(),
             memory,
         };
         let at = s.next;

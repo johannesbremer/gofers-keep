@@ -14,6 +14,8 @@
 //! whatever it asked for, except that memory mapped with `PROT_NONE` is
 //! address space only until `mprotect` asks for access.
 
+use alloc::vec;
+use alloc::vec::Vec;
 use checker::gate::{Gate, Host};
 
 const ENOMEM: u64 = 12;
