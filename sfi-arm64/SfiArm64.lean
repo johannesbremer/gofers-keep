@@ -55,6 +55,14 @@
   0 to the way out. All of these also say that the machine stays on the
   nucleus's page while it runs them (`StepsAt`).
 
+  `Setup.lean` is the memory setup on the machine's memory: after the
+  region and the code memory are reserved and the page's words, the
+  handler's address and the entry slot are written, memory is as the run
+  theorems assume (`ready_of_setup`, `PageMem.page`).
+  `refinement/CheckerProof/Setup.lean` proves that the Rust `Gate::setup`
+  does exactly this, and `refinement/CheckerProof/WholeRun.lean` puts all
+  of it into one theorem about a whole run (`keep_run`).
+
   What is not covered is listed in the README.
 
   Check with `lake build` inside `nix develop`; see `lakefile.lean` for

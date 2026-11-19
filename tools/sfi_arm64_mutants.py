@@ -9,8 +9,9 @@ on that rule.
 
 One group is about the nucleus's entry code (Entry.lean): another
 instruction in its place, or less assumed of the handler and the frame.
-The last group is about what the nucleus may do to memory between two steps
-of the tenant (Run.lean).
+One group is about what the nucleus may do to memory between two steps of
+the tenant (Run.lean). The last is about the prologue, the way out and the
+memory setup (EntryCode.lean, Exit.lean, Setup.lean).
 
 The work is done on a copy in a temporary directory. The copy shares the
 fetched engine (sfi-arm64/.lake/packages), so the engine is not fetched or
@@ -33,7 +34,9 @@ LAYOUT = "sfi-arm64/SfiArm64/Layout.lean"
 ENTRY = "sfi-arm64/SfiArm64/Entry.lean"
 ENTRY_CODE = "sfi-arm64/SfiArm64/EntryCode.lean"
 RUN = "sfi-arm64/SfiArm64/Run.lean"
-FILES = [RULES, WORD, LAYOUT, ENTRY, ENTRY_CODE, RUN]
+EXIT = "sfi-arm64/SfiArm64/Exit.lean"
+SETUP = "sfi-arm64/SfiArm64/Setup.lean"
+FILES = [RULES, WORD, LAYOUT, ENTRY, ENTRY_CODE, RUN, EXIT, SETUP]
 
 RESERVED = "r == RT || r == RS || r == RA || r == RC || r == RB || r == LR || r == X18 || r == SP"
 ADD_RULE = """    (if d == RA || d == RS then b == RB && sh == 0
@@ -221,8 +224,8 @@ MUTANTS = [
     ("start code: the code base from the wrong argument",
      "0xAA0303FB#32, -- mov  x27, x3", "0xAA0403FB#32, -- mov  x27, x4"),
     ("start code: jumps through x0, not through the guarded register",
-     "0xD61F0300#32  -- br   x24\n]\n\n/-- The entry slot",
-     "0xD61F0000#32  -- br   x0\n]\n\n/-- The entry slot"),
+     "0xD61F0300#32  -- br   x24\n]\n\n/-- The way out of the sandbox",
+     "0xD61F0000#32  -- br   x0\n]\n\n/-- The way out of the sandbox"),
     ("entry slot: jumps somewhere else",
      "def slotOffset : BitVec 64 := 0xFFFFFFFFFFFFC000#64",
      "def slotOffset : BitVec 64 := 0xFFFFFFFFFFFFC004#64"),
@@ -267,6 +270,32 @@ MUTANTS = [
     ("layout: the code cache may overlap the region",
      "  apart : L.base + dataSize + L.guard ≤ L.codeBase ∨ L.codeBase + codeSize ≤ L.base\n",
      "  apart : True\n"),
+    # The prologue, the way out, the memory setup.
+    ("way out: loads x29 and x30 from the slots of x27 and x28",
+     "0xA9457BFD#32, -- ldp  x29, x30, [sp, #80]", "0xA9447BFD#32, -- ldp  x29, x30, [sp, #64]"),
+    ("way out: takes sp back by 144 bytes only",
+     "0x910283FF#32, -- add  sp, sp, #160", "0x910243FF#32, -- add  sp, sp, #144"),
+    ("way out: returns through x29",
+     "0xD65F03C0#32  -- ret", "0xD65F03A0#32  -- ret x29"),
+    ("prologue: saves x19 and x20 in place of x21 and x22",
+     "0xA9015BF5#32, -- stp  x21, x22, [sp, #16]", "0xA90153F3#32, -- stp  x19, x20, [sp, #16]"),
+    ("prologue: a frame of 144 bytes",
+     "0xD10283FF#32, -- sub  sp, sp, #160", "0xD10243FF#32, -- sub  sp, sp, #144"),
+    ("stack: the 176 bytes need not be writable",
+     "rw : ∀ i, i < n → m.perm (B + BitVec.ofNat 64 i) = some Perm.rw",
+     "rw : ∀ i, i < n → m.perm (B + BitVec.ofNat 64 i) = some Perm.ro"),
+    ("page: may be writable",
+     "perm : ∀ i, i < 180 → m.perm (E + BitVec.ofNat 64 i) = some Perm.rx",
+     "perm : ∀ i, i < 180 → m.perm (E + BitVec.ofNat 64 i) = some Perm.rw"),
+    ("setup: reserved code memory need not be empty",
+     "m2.perm x = some Perm.rx ∧ m2.isLazyFree x = false ∧ m2.read8 x = 0#8)",
+     "m2.perm x = some Perm.rx ∧ m2.isLazyFree x = false ∧ True)"),
+    ("setup: the nucleus's page may lie in the region",
+     "(hapart : L.base + dataSize + L.guard ≤ page ∨ L.codeBase + codeSize ≤ L.base)",
+     "(hapart : True)"),
+    ("setup: the region's memory may be accessible",
+     "(m1.perm x).r = false ∧ (m1.perm x).w = false ∧ (m1.perm x).x = false)",
+     "True)"),
 ]
 
 

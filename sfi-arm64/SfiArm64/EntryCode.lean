@@ -1,24 +1,25 @@
 /-
-  The nucleus's entry code and start code, as the assembler emits them.
+  The nucleus's own machine code: the entry code, the way out, the prologue
+  and the start code.
 
-  These are the words of `keep/src/tramp.rs`. Tests of `keep/`
-  (`tests/entry_code.rs`) read this file and compare the words with the
-  bytes in the binary and in the code cache, so that the proofs about them
-  are about the code that runs.
+  These are the 45 words of the Rust constant `PAGE` in
+  `checker/src/gate.rs`, which the memory setup writes onto the page before
+  the code cache. `refinement/CheckerProof/Setup.lean` proves that the Rust
+  constant and the lists here hold the same words (`page_words`), so the
+  proofs about them are about the code that runs.
 
   Sandboxed code reaches the first word of the entry code through the entry
   slot. `sp` points at 16 bytes of the nucleus's stack, where the entry code
-  keeps the flags during the call of the handler. The handler's address is
-  a word on the same page as the entry code, `handlerOffset` bytes from its
-  start.
+  keeps the flags during the call of the handler; the host's registers are
+  saved in the 160 bytes above. The handler's address is a word on the same
+  page, `handlerOffset` bytes from its start.
 -/
 import Arm64.Trusted.ISA.Decode
 
 namespace SfiArm64
 
-/-- From `keep_blob_start` up to the jump back into the sandbox. One word
-per line: the test that compares them with the binary reads the lines
-between the brackets. -/
+/-- The entry code, at the start of the page: from the entry slot's branch
+to the jump back into the sandbox. -/
 def entryCode : List (BitVec 32) := [
   0xD53B4211#32, -- mrs  x17, nzcv
   0xF90003F1#32, -- str  x17, [sp]
@@ -36,9 +37,8 @@ def entryCode : List (BitVec 32) := [
 code. -/
 def handlerOffset : Nat := 96
 
-/-- The start code: the last instructions of `keep_enter`, from
-`keep_start`. They put the five arguments into the registers the sandbox
-relies on and jump to the first. -/
+/-- The start code, right behind the prologue. It puts the five arguments
+into the registers the sandbox relies on and jumps to the first. -/
 def startCode : List (BitVec 32) := [
   0xD10043FF#32, -- sub  sp, sp, #16
   0xAA0003F8#32, -- mov  x24, x0

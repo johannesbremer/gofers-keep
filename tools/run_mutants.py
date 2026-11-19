@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Mutation tests for the theorem about a whole run (refinement/CheckerProof/).
+
+Each mutant weakens one assumption of the theorem, or lets the model of a
+run do more than it says: the handler keeps less, the host layer changes
+more, a move is possible where it should not be. The proofs must then fail.
+A mutant that still checks means the theorem did not need that assumption.
+
+The mutants are applied in place, because refinement/ needs its fetched
+libraries. The original files are restored afterwards, also on failure.
+Nothing in refinement/ may be edited or built while this runs.
+
+Usage, inside `nix develop`: tools/run_mutants.py [PART-OF-A-NAME ...]
+Exit status is 0 if the original builds and every mutant fails.
+"""
+import pathlib
+import re
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+DIR = ROOT / "refinement" / "CheckerProof"
+RUN = DIR / "WholeRun.lean"
+SETUP = DIR / "Setup.lean"
+GATE = DIR / "Gate.lean"
+
+# (name, file, text to replace, replacement). The text must occur exactly
+# once in the file.
+MUTANTS = [
+    ("world: the nucleus's stack may lie in the tenant's region or the code cache", RUN,
+     "  outF : Outside W.L W.F 176\n", "  outF : Outside W.L W.F 16\n"),
+    ("world: only the entry code need lie outside region and code cache", RUN,
+     "  outE : Outside W.L W.E 180\n", "  outE : Outside W.L W.E 40\n"),
+    ("world: the handler may lie in the code cache", RUN,
+     "  handler : ¬ inCode W.L W.Hd.toNat ∧ ¬ Within W.E 180 W.Hd\n",
+     "  handler : True ∧ ¬ Within W.E 180 W.Hd\n"),
+    ("world: the host's return address may lie on the nucleus's page", RUN,
+     "¬ Within W.E 180 (W.vals 11) ∧ W.vals 11 ≠ W.Hd", "True ∧ W.vals 11 ≠ W.Hd"),
+    ("handler: need not keep x28 (region base)", RUN,
+     "  rb : greg r Sfi.RB = greg c Sfi.RB\n", "  rb : greg r Sfi.RB = greg r Sfi.RB\n"),
+    ("handler: need not keep x27 (code base)", RUN,
+     "  rc : greg r Sfi.RC = greg c Sfi.RC\n", "  rc : greg r Sfi.RC = greg r Sfi.RC\n"),
+    ("handler: need not keep x25 (guest stack pointer)", RUN,
+     "  rs : greg r Sfi.RS = greg c Sfi.RS\n", "  rs : greg r Sfi.RS = greg r Sfi.RS\n"),
+    ("handler: need not keep sp", RUN, "  sp : r.sp = c.sp\n", "  sp : r.sp = r.sp\n"),
+    ("handler: need not return to its caller", RUN,
+     "  pc : r.pc = greg c 30\n", "  pc : r.pc = r.pc\n"),
+    ("handler: may change memory behind the gate's back", RUN,
+     "  after : r.mem = W.mem g'.host\n", "  after : r.mem = r.mem\n"),
+    ("handler: may return an address the gate did not give", RUN,
+     "(hres : Gate.resume W.inst g' target = ok (some a)) (hx0 : greg r 0 = a.bv) : Move W c r",
+     "(hres : Gate.resume W.inst g' target = ok (some a)) (hx0 : greg r 0 = greg r 0) : "
+     "Move W c r"),
+    ("run: the host overwrites x18 at any time", RUN,
+     "| host {s : State} (hin : inCode W.L s.pc.toNat) (v : BitVec 64) :",
+     "| host {s : State} (hin : True) (v : BitVec 64) :"),
+    ("run: the machine steps anywhere", RUN,
+     "| step {s s' : State} (hat : Within W.E 180 s.pc ∨ inCode W.L s.pc.toNat)",
+     "| step {s s' : State} (hat : True)"),
+    ("run: a stopped thread continues behind the first instruction of the way out", RUN,
+     "Move W s { s with pc := W.E + 40#64, status := .Running }",
+     "Move W s { s with pc := W.E + 44#64, status := .Running }"),
+    ("start: the host passes another value for the region base", RUN,
+     "greg s0 3 = r.rc.bv → greg s0 4 = r.rb.bv →", "greg s0 3 = r.rc.bv → greg s0 4 = greg s0 4 →"),
+    ("start: 160 bytes of stack below sp", RUN,
+     "        StackAt F 176 s0.mem → Outside L F 176 →",
+     "        StackAt F 160 s0.mem → Outside L F 176 →"),
+    ("start: the prologue is called at another address", RUN,
+     "s0.pc = (worldOf inst mem L prog handler F s0).E + 104#64 → s0.sp = F + 176#64 →",
+     "s0.pc = (worldOf inst mem L prog handler F s0).E + 108#64 → s0.sp = F + 176#64 →"),
+    ("host: reserved region memory may be accessible", SETUP,
+     "      ((mem h').perm x).r = false ∧ ((mem h').perm x).w = false ∧ "
+     "((mem h').perm x).x = false\n  reserve_code :",
+     "      True\n  reserve_code :"),
+    ("host: reserved code memory need not be empty", SETUP,
+     "        (mem h').perm x = some Perm.rx ∧ (mem h').isLazyFree x = false ∧\n"
+     "          (mem h').read8 x = 0#8) ∧\n"
+     "      (∀ x : BitVec 64, ¬ (a.val ≤ x.toNat ∧ x.toNat < a.val + n.val) →\n"
+     "        (mem h').cells x = (mem h).cells x)\n  write_page :",
+     "        (mem h').perm x = some Perm.rx ∧ (mem h').isLazyFree x = false ∧\n"
+     "          True) ∧\n"
+     "      (∀ x : BitVec 64, ¬ (a.val ≤ x.toNat ∧ x.toNat < a.val + n.val) →\n"
+     "        (mem h').cells x = (mem h).cells x)\n  write_page :"),
+    ("host: reserving code memory may change other memory", SETUP,
+     "          (mem h').read8 x = 0#8) ∧\n"
+     "      (∀ x : BitVec 64, ¬ (a.val ≤ x.toNat ∧ x.toNat < a.val + n.val) →\n"
+     "        (mem h').cells x = (mem h).cells x)\n  write_page :",
+     "          (mem h').read8 x = 0#8) ∧\n      True\n  write_page :"),
+    ("host: writing the page may write other words", SETUP,
+     "∃ h', inst.write_page h a ws = ok h' ∧ mem h' = writeWords (mem h) a.bv "
+     "(ws.val.map (·.bv))\n  write_addr",
+     "∃ h', inst.write_page h a ws = ok h' ∧ True\n  write_addr"),
+    ("host: mapping may change memory outside the region", GATE,
+     "    ∃ b h', inst.map h a len = ok (b, h') ∧\n"
+     "      (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)",
+     "    ∃ b h', inst.map h a len = ok (b, h') ∧\n      True"),
+    ("host: writing code may write another word", GATE,
+     "    ∃ h', inst.write_code h a w = ok h' ∧ mem h' = (mem h).write32 a.bv w.bv\n  read :",
+     "    ∃ h', inst.write_code h a w = ok h' ∧ True\n  read :"),
+]
+
+
+def build() -> tuple[bool, str]:
+    r = subprocess.run(["lake", "build", "CheckerProof"], cwd=ROOT / "refinement",
+                       capture_output=True, text=True)
+    if r.returncode == 0:
+        return True, ""
+    m = re.search(r"error: (CheckerProof/\w+\.lean):(\d+)", r.stdout + r.stderr)
+    return False, f"{m.group(1)}:{m.group(2)}" if m else "?"
+
+
+def main() -> int:
+    files = sorted({f for _, f, _, _ in MUTANTS})
+    saved = {f: f.read_text() for f in files}
+    bad = 0
+    ran = 0
+    try:
+        ok, where = build()
+        if not ok:
+            print(f"original does not build ({where})")
+            return 1
+        only = sys.argv[1:]
+        for name, f, old, new in MUTANTS:
+            if only and not any(o in name for o in only):
+                continue
+            ran += 1
+            src = saved[f]
+            if src.count(old) != 1:
+                print(f"STALE     {name}: text occurs {src.count(old)} times")
+                bad += 1
+                continue
+            f.write_text(src.replace(old, new))
+            ok, where = build()
+            f.write_text(src)
+            if ok:
+                print(f"SURVIVED  {name}")
+                bad += 1
+            else:
+                print(f"killed    {name}  ({where})")
+            sys.stdout.flush()
+    finally:
+        for f, text in saved.items():
+            f.write_text(text)
+    print(f"{ran - bad} of {ran} mutants killed")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

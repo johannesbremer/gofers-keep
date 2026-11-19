@@ -173,8 +173,7 @@ theorem Code.store {prog : Program} {ws : List (BitVec 32)} {A : BitVec 64} {m :
 /-! ## The entry code and the stack in memory -/
 
 /-- The proofs below read the handler's address 96 bytes from the start of
-the entry code. The test that compares `EntryCode.lean` with the binary
-checks `handlerOffset`. -/
+the entry code. The Rust setup writes it there (`HANDLER_OFFSET`). -/
 theorem handlerOffset_eq : handlerOffset = 96 := rfl
 
 /-- The entry code lies at `E`, and `handlerOffset` bytes further the address

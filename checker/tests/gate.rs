@@ -155,6 +155,13 @@ fn setup_reserves_checks_and_writes_the_nucleus_page() {
 }
 
 #[test]
+fn the_entry_slot_branches_one_page_back() {
+    // `b` with a 26-bit offset in words: opcode 000101, then the offset.
+    let words_back = -((PAGE_SIZE / 4) as i64);
+    assert_eq!(SLOT, 0x1400_0000 | (words_back as u32 & 0x03FF_FFFF));
+}
+
+#[test]
 fn setup_refuses_memory_in_the_wrong_place() {
     let refused = |region, code| {
         let (g, asked) = setup(region, code);
