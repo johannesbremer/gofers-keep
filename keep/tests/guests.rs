@@ -90,6 +90,18 @@ fn the_c_library_computes_what_it_should() {
     assert_eq!(run("mtest"), (Some(0), expected.into(), String::new()));
 }
 
+/// `malloc`, `realloc`, `calloc` and `free`, through `brk` and `mmap`. The
+/// numbers were computed outside the sandbox.
+#[test]
+fn the_c_library_gets_memory_from_the_system() {
+    let expected = "list: 50005000\n\
+        grown to 1048576 bytes: 9dd29076f2080000\n\
+        large: 0 bytes not zero, the last one now 42\n\
+        again: the last one is 0\n\
+        5 GiB: refused\n";
+    assert_eq!(run("malloc"), (Some(0), expected.into(), String::new()));
+}
+
 #[test]
 fn registers_stack_and_flags_are_kept() {
     assert_eq!(run("regs"), (Some(0), ".".into(), String::new()));

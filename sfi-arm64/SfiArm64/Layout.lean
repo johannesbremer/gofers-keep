@@ -18,11 +18,14 @@ open Arm64 (State Memory Perm Program)
 machine counts modulo `2 ^ 64`. The tenant's region with its guard zone, and
 the code cache, must not run past the end of the address space. The code
 cache must not start at address 0: `Sfi.target` gives 0 for a branch to
-before address 0, where the machine wraps around. -/
+before address 0, where the machine wraps around. And the code cache must
+not overlap the region or its guard zone (`apart`): the rules name the two
+by different registers and never ask where they lie. -/
 structure Fits (L : Layout) : Prop where
   data : L.base + dataSize + L.guard ≤ 2 ^ 64
   code : L.codeBase + codeSize ≤ 2 ^ 64
   codePos : 0 < L.codeBase
+  apart : L.base + dataSize + L.guard ≤ L.codeBase ∨ L.codeBase + codeSize ≤ L.base
 
 /-- `a` is the address of a byte in the code cache. -/
 def inCode (L : Layout) (a : Nat) : Prop :=
@@ -46,6 +49,28 @@ structure MemOk (L : Layout) (m : Memory) : Prop where
 theorem MemOk.of_perm {L : Layout} {m m' : Memory} (h : MemOk L m)
     (hp : ∀ a, m'.perm a = m.perm a) : MemOk L m' :=
   ⟨fun a ha => by rw [hp a]; exact h.guard a ha, fun a ha => (hp a).trans (h.code a ha)⟩
+
+/-- A byte's permission is part of its cell. -/
+theorem perm_of_cells {m m' : Memory} {a : BitVec 64} (h : m'.cells a = m.cells a) :
+    m'.perm a = m.perm a := by
+  simp only [Memory.perm, h]
+
+/-- The code cache does not overlap the tenant's region. -/
+theorem code_not_region {L : Layout} (hL : Fits L) {a : Nat} (ha : inCode L a) :
+    ¬ validAddr L a := by
+  have h := hL.apart
+  simp only [inCode, validAddr, dataSize, codeSize] at *
+  omega
+
+/-- The layout asks nothing of the tenant's region: whatever happens to the
+permissions there, the layout's permissions stay. -/
+theorem MemOk.of_outside {L : Layout} (hL : Fits L) {m m' : Memory} (h : MemOk L m)
+    (hp : ∀ a : BitVec 64, ¬ validAddr L a.toNat → m'.perm a = m.perm a) : MemOk L m' := by
+  refine ⟨fun a ha => ?_, fun a ha => ?_⟩
+  · rw [hp a (by simp only [inGuardZone, validAddr] at *; omega)]
+    exact h.guard a ha
+  · rw [hp a (code_not_region hL ha)]
+    exact h.code a ha
 
 /-! ## The invariant -/
 
@@ -194,5 +219,17 @@ theorem inCode_add {L : Layout} (hL : Fits L) {a : BitVec 64} (ha : validPc L a.
     omega
   simp only [inCode, codeSize] at *
   omega
+
+/-- A change of memory that leaves everything outside the tenant's region
+alone leaves the code cache as it was. -/
+theorem CodeOk.of_outside {L : Layout} (hL : Fits L) {prog : Program} {m m' : Memory}
+    (hc : CodeOk prog L m)
+    (hcells : ∀ a : BitVec 64, ¬ validAddr L a.toNat → m'.cells a = m.cells a) :
+    CodeOk prog L m' := by
+  intro a ha hx
+  have : m'.read32 a = m.read32 a :=
+    read32_congr fun i hi => hcells _ (code_not_region hL (inCode_add hL ha hi))
+  rw [this]
+  exact hc a ha hx
 
 end SfiArm64

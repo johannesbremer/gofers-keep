@@ -110,8 +110,8 @@ impl Cache {
 pub struct HostLayer {
     pub region: Region,
     pub cache: Cache,
-    /// Committed guest memory, as page ranges of guest addresses.
-    mapped: Vec<(u64, u64)>,
+    /// Which pages of the region the guest has: one bit for each page.
+    mapped: Vec<u64>,
 }
 
 impl HostLayer {
@@ -124,14 +124,28 @@ impl HostLayer {
         Ok(HostLayer {
             region,
             cache,
-            mapped: Vec::new(),
+            mapped: vec![0; (DATA_SIZE / PAGE / 64) as usize],
         })
     }
 
-    /// Give the guest memory at guest addresses `g..g + len`.
+    /// Note that the guest has the pages at guest addresses `lo..hi`, or
+    /// has them no longer. Both are multiples of the page size.
+    fn mark(&mut self, lo: u64, hi: u64, has: bool) {
+        for page in lo / PAGE..hi / PAGE {
+            let (word, bit) = ((page / 64) as usize, 1u64 << (page % 64));
+            if has {
+                self.mapped[word] |= bit;
+            } else {
+                self.mapped[word] &= !bit;
+            }
+        }
+    }
+
+    /// Give the guest memory at guest addresses `g..g + len`. For the
+    /// loader.
     pub fn commit(&mut self, g: u64, len: u64) -> io::Result<()> {
-        let range = self.region.commit(g, len)?;
-        self.mapped.push(range);
+        let (lo, hi) = self.region.commit(g, len)?;
+        self.mark(lo, hi, true);
         Ok(())
     }
 
@@ -139,9 +153,35 @@ impl HostLayer {
     fn committed(&self, addr: u64, len: u64) -> bool {
         let g = addr.wrapping_sub(self.region.base);
         match g.checked_add(len) {
-            Some(end) => self.mapped.iter().any(|(lo, hi)| *lo <= g && end <= *hi),
-            None => false,
+            Some(end) if end <= DATA_SIZE => (g / PAGE..end.div_ceil(PAGE))
+                .all(|page| self.mapped[(page / 64) as usize] & (1 << (page % 64)) != 0),
+            _ => false,
         }
+    }
+
+    /// Map fresh memory with protection `prot` over the `len` bytes at host
+    /// address `addr`, which the caller knows to lie in the region. Only
+    /// whole pages, and never executable.
+    fn remap(&mut self, addr: u64, len: u64, prot: i32) -> bool {
+        if len == 0 || addr % PAGE != 0 || len % PAGE != 0 {
+            return false;
+        }
+        let p = unsafe {
+            libc::mmap(
+                addr as *mut libc::c_void,
+                len as usize,
+                prot,
+                libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED,
+                -1,
+                0,
+            )
+        };
+        if p == libc::MAP_FAILED {
+            return false;
+        }
+        let g = addr - self.region.base;
+        self.mark(g, g + len, prot != libc::PROT_NONE);
+        true
     }
 
     /// Copy `bytes` to guest address `g`. For the loader.
@@ -193,6 +233,17 @@ impl Host for HostLayer {
         } else {
             n as u64
         }
+    }
+
+    fn map(&mut self, addr: u64, len: u64) -> bool {
+        // The gate has checked that the range lies in the region.
+        self.remap(addr, len, libc::PROT_READ | libc::PROT_WRITE)
+    }
+
+    fn unmap(&mut self, addr: u64, len: u64) -> bool {
+        // The gate has checked that the range lies in the region. The
+        // address space stays reserved: nothing else can come to lie there.
+        self.remap(addr, len, libc::PROT_NONE)
     }
 }
 

@@ -12,15 +12,13 @@ set_option maxRecDepth 2048
 namespace CheckerProof
 
 /-- What the nucleus needs to know about where a layout lies. The proofs
-on arm64 need `fits`. The two limits keep every address below `2 ^ 47`,
-where no host ignores the top byte of an address. `apart` says that the code
-cache does not overlap the region or its guard zone; without it no memory
-could be mapped as the invariant asks. -/
+on arm64 need `fits`, which also says that the code cache does not overlap
+the region or its guard zone. The two limits keep every address below
+`2 ^ 47`, where no host ignores the top byte of an address. -/
 structure Placed (L : Sfi.Layout) : Prop where
   fits : SfiArm64.Fits L
   dataLimit : L.base + Sfi.dataSize + L.guard ≤ 2 ^ 47
   codeLimit : L.codeBase + Sfi.codeSize ≤ 2 ^ 47
-  apart : L.base + Sfi.dataSize + L.guard ≤ L.codeBase ∨ L.codeBase + Sfi.codeSize ≤ L.base
 
 /-- `layout` does not panic, and what it gives has the three numbers it was
 asked for and passed every check. -/
@@ -58,9 +56,9 @@ theorem layout_spec (base guard code_base : U64) :
   refine ⟨{ base := base.val, guard := guard.val, guardMin := h8, codeBase := code_base.val,
             codeAligned := h4 }, ?_, ?_⟩
   · exact ⟨by rw [hb], by rw [hg], by rw [hc], by rw [hc]; simp only [Sfi.codeSize]; omega⟩
-  · exact ⟨⟨by simp only [Sfi.dataSize]; omega, by simp only [Sfi.codeSize]; omega, h0⟩,
-      by simp only [Sfi.dataSize]; omega, by simp only [Sfi.codeSize]; omega,
-      by simp only [Sfi.dataSize, Sfi.codeSize]; omega⟩
+  · exact ⟨⟨by simp only [Sfi.dataSize]; omega, by simp only [Sfi.codeSize]; omega, h0,
+        by simp only [Sfi.dataSize, Sfi.codeSize]; omega⟩,
+      by simp only [Sfi.dataSize]; omega, by simp only [Sfi.codeSize]; omega⟩
 
 /-- `may_install` does not panic and says yes exactly for the addresses of
 the code cache at which the rules accept the word. -/

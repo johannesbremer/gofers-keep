@@ -244,9 +244,16 @@ Mathlib. Only `aarch64-darwin` is set up so far.
 - **The host OS.** It separates processes, and its calls behave as the
   nucleus expects: memory mapping and protection, threads, fault delivery.
   In particular, sandboxed code cannot write the code cache.
-- **The Rust compiler and Aeneas**, until machine-code proofs exist. That
-  covers the translator too: it is untrusted for what it outputs, but as
-  safe Rust it is assumed not to corrupt the process.
+- **The Rust compiler, the linker and Aeneas**, until machine-code proofs
+  exist. That covers the translator too: it is untrusted for what it
+  outputs, but as safe Rust it is assumed not to corrupt the process. The
+  linker is on this list for a reason: an optimised build once lost the
+  start code, because the macOS linker took a label inside it for the start
+  of a separate piece and dropped it. The proofs are about the code as
+  assembled, and that build ran something else (it crashed on entry). The
+  labels are now marked as part of one piece, `keep` checks at start that
+  the pieces are where they were written, and the tests run with both
+  builds.
 - **Lean's kernel.**
 
 Side channels are outside the theorem. Tenants in separate host processes
@@ -390,10 +397,22 @@ machine at hand.
      keeps all of SIMD off the whitelist for now, at a cost in speed.
    - The thread pointer (`tpidr_el0`) is a slot in the tenant's memory.
    - Exclusive loads and stores are plain ones while there is one thread.
+
+   Memory from the system (`brk`, `mmap`, `munmap`, `mprotect`) works, so
+   `malloc` does. The gate has two more methods, `map` and `unmap`. They
+   are the first that change permissions. Proven of the Rust code: they
+   reach the host layer only with a range of the tenant's region
+   (`map_spec`, `unmap_spec`), and whatever untrusted code calls, no byte
+   and no permission outside the region and the code cache changes
+   (`calls_keep`). The sandbox theorem allows the nucleus to change the
+   region in any way between two steps of the tenant (`Move.region`), so
+   the invariant does not depend on what memory the tenant has. Assumed of
+   the host layer: mapping a range of the region changes nothing outside
+   it. It maps whole pages at a fixed address over its own reservation,
+   never executable. Which addresses the guest gets is decided by the
+   untrusted supervisor.
+
    Open:
-   - Memory from the system (`mmap`, `brk`): a gate operation that maps
-     memory inside the region, with the proof that it changes permissions
-     there and nowhere else. Until then `malloc` fails.
    - Floating-point and SIMD arithmetic: emulate in the translator, or put
      on the whitelist with proofs. To decide when a program needs it.
    - Files, time and the other system calls.

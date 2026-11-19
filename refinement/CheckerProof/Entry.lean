@@ -76,12 +76,14 @@ theorem returned_of_gate {H : Type} {inst : Host H} {mem : H → Memory} {L : Sf
   rw [hres] at h
   simp only [WP.spec_ok] at h
   have hv : Sfi.validPc L a.bv.toNat := by simpa using (h a rfl).2
-  have hperm' : ∀ x, r.mem.perm x = c.mem.perm x := fun x => by rw [hrmem, hgate]; exact hperm x
-  refine ⟨hrun, hpc, hsp, hrs, hra, hrc, hrb, ?_, ?_, hx0 ▸ hv, hcm.of_perm hperm', hrmem ▸ hc'⟩
-  · refine hcode.congr hperm' fun i hi => ?_
+  have hperm' : ∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → r.mem.perm x = c.mem.perm x :=
+    fun x hx => by rw [hrmem, hgate]; exact hperm x hx
+  refine ⟨hrun, hpc, hsp, hrs, hra, hrc, hrb, ?_, ?_, hx0 ▸ hv, hcm.of_outside hp.fits hperm',
+    hrmem ▸ hc'⟩
+  · refine hcode.congr fun i hi => ?_
     rw [hrmem, hgate]
     exact hcells _ (hE i hi).1 (hE i hi).2
-  · refine hframe.congr hperm' fun i hi => ?_
+  · refine hframe.congr fun i hi => ?_
     rw [hrmem, hgate]
     exact hcells _ (hF i hi).1 (hF i hi).2
 

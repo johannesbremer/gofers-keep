@@ -35,7 +35,7 @@ use checker::gate::Gate;
 use host::{GUARD, HostLayer, PAGE};
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 pub use supervisor::Stop;
-use supervisor::Supervisor;
+use supervisor::{Memory, Supervisor};
 use translator::CTX;
 
 /// Guest address of the top of the initial stack, and its size.
@@ -67,6 +67,9 @@ impl Keep {
     /// Set up a sandbox and load the program `file` into it.
     pub fn load(file: &[u8], arg0: &str) -> Result<Keep, String> {
         let io = |what: &str, e: std::io::Error| format!("{what}: {e}");
+        if !tramp::intact() {
+            return Err("this binary's entry code is not as it was written".into());
+        }
         let mut host = HostLayer::reserve(&tramp::blob(handler))
             .map_err(|e| io("reserving the region and the code cache", e))?;
         let layout = checker::layout(host.region.base, GUARD, host.cache.code_base)
@@ -75,7 +78,9 @@ impl Keep {
         host.commit(CTX, PAGE)
             .map_err(|e| io("committing guest memory", e))?;
         let image = elf::parse(file, CTX + PAGE, STACK_TOP - STACK_SIZE)?;
+        let mut end = CTX + PAGE;
         for s in &image.segments {
+            end = end.max(s.addr + s.mem_size);
             host.commit(s.addr, s.mem_size)
                 .map_err(|e| io("committing guest memory", e))?;
             host.load(s.addr, &s.data)
@@ -87,7 +92,11 @@ impl Keep {
         let blob_exit = host.cache.entry_code + tramp::blob_exit_offset();
         // From here on the host layer is behind the gate.
         let mut gate = Gate::new(layout, host);
-        let supervisor = Supervisor::new(&layout, &mut gate).map_err(|stop| format!("{stop:?}"))?;
+        // The guest's memory grows between the program and the stack, with
+        // a page that stays empty below the stack.
+        let memory = Memory::new(PAGE, end, STACK_TOP - STACK_SIZE - PAGE);
+        let supervisor =
+            Supervisor::new(&layout, &mut gate, memory).map_err(|stop| format!("{stop:?}"))?;
         Ok(Keep {
             gate,
             supervisor,

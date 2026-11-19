@@ -24,6 +24,35 @@ impl Host for Yes {
     fn output(&mut self, _fd: u32, _addr: u64, len: u64) -> u64 {
         len
     }
+    fn map(&mut self, _addr: u64, _len: u64) -> bool {
+        true
+    }
+    fn unmap(&mut self, _addr: u64, _len: u64) -> bool {
+        true
+    }
+}
+
+/// A host layer that says yes to one range of memory only: `0x4000` bytes
+/// at guest address `0x8000`, as a host address.
+struct Only;
+
+impl Host for Only {
+    fn write_code(&mut self, _addr: u64, _word: u32) {}
+    fn read(&self, _addr: u64) -> Option<u64> {
+        None
+    }
+    fn write(&mut self, _addr: u64, _value: u64) -> bool {
+        false
+    }
+    fn output(&mut self, _fd: u32, _addr: u64, _len: u64) -> u64 {
+        0
+    }
+    fn map(&mut self, addr: u64, len: u64) -> bool {
+        addr == BASE + 0x8000 && len == 0x4000
+    }
+    fn unmap(&mut self, addr: u64, len: u64) -> bool {
+        addr == BASE + 0x8000 && len == 0x4000
+    }
 }
 
 fn gate() -> Gate<Yes> {
@@ -63,6 +92,43 @@ fn read_write_and_output_stay_in_the_region() {
     // Only standard output and standard error.
     assert_eq!(g.output(0, 0x1000, 5), None);
     assert_eq!(g.output(3, 0x1000, 5), None);
+}
+
+#[test]
+fn map_and_unmap_stay_in_the_region() {
+    let mut g = gate();
+    assert!(g.map(0, 0x4000));
+    assert!(g.map(DATA_SIZE - 0x4000, 0x4000));
+    assert!(g.map(0, DATA_SIZE));
+    assert!(g.map(DATA_SIZE, 0));
+    // Into the guard zone, past it, and around the end of the address space.
+    assert!(!g.map(DATA_SIZE - 0x4000, 0x8000));
+    assert!(!g.map(DATA_SIZE, 0x4000));
+    assert!(!g.map(DATA_SIZE + 0x4000, 0));
+    assert!(!g.map(0, DATA_SIZE + 1));
+    assert!(!g.map(0x4000, u64::MAX));
+    assert!(!g.map(u64::MAX, 0x4000));
+    // To where the code cache lies, as a guest address.
+    assert!(!g.map(CODE - BASE, 0x4000));
+
+    assert!(g.unmap(0, 0x4000));
+    assert!(g.unmap(DATA_SIZE - 0x4000, 0x4000));
+    assert!(g.unmap(0, DATA_SIZE));
+    assert!(!g.unmap(DATA_SIZE - 0x4000, 0x8000));
+    assert!(!g.unmap(DATA_SIZE, 0x4000));
+    assert!(!g.unmap(0, DATA_SIZE + 1));
+    assert!(!g.unmap(0x4000, u64::MAX));
+    assert!(!g.unmap(u64::MAX, 0x4000));
+    assert!(!g.unmap(CODE - BASE, 0x4000));
+}
+
+#[test]
+fn map_and_unmap_reach_the_host_at_the_region() {
+    let mut g = Gate::new(layout(BASE, GUARD, CODE).unwrap(), Only);
+    assert!(g.map(0x8000, 0x4000));
+    assert!(!g.map(0xC000, 0x4000));
+    assert!(g.unmap(0x8000, 0x4000));
+    assert!(!g.unmap(0x8000, 0x8000));
 }
 
 #[test]

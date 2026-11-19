@@ -4,7 +4,7 @@
 //!
 //! The supervisor is untrusted. It has no `unsafe` and acts on the system
 //! only through the [`Gate`] it is handed: `install` for the code cache,
-//! `read`, `write` and `output` for the tenant's region. Where sandboxed
+//! `read`, `write`, `output`, `map` and `unmap` for the tenant's region. Where sandboxed
 //! code goes on is its proposal; the gate's `resume` decides. A bug here
 //! breaks the guest program and nothing else.
 //!
@@ -14,8 +14,11 @@
 
 #![forbid(unsafe_code)]
 
+pub mod memory;
+
 use checker::gate::{Gate, Host};
 use checker::{DATA_SIZE, Layout};
+pub use memory::Memory;
 use std::collections::HashMap;
 use translator::{CTX_KIND, CTX_NEXT, CTX_PC, Entries, slot};
 
@@ -56,13 +59,20 @@ pub struct Supervisor {
     /// Guest address of a block's first instruction to its address in the
     /// code cache.
     blocks: HashMap<u64, u64>,
+    /// The guest's address space.
+    memory: Memory,
 }
 
 impl Supervisor {
     /// A supervisor for a sandbox whose entry slot is the first word of
     /// the code cache. Installs the stubs through which translated code
-    /// enters the nucleus and comes back.
-    pub fn new<H: Host>(layout: &Layout, gate: &mut Gate<H>) -> Result<Supervisor, Stop> {
+    /// enters the nucleus and comes back. `memory` says where the guest's
+    /// memory can grow.
+    pub fn new<H: Host>(
+        layout: &Layout,
+        gate: &mut Gate<H>,
+        memory: Memory,
+    ) -> Result<Supervisor, Stop> {
         let slot = layout.code_base;
         let mut s = Supervisor {
             code_base: layout.code_base,
@@ -74,6 +84,7 @@ impl Supervisor {
             restore: 0,
             next: slot + 4,
             blocks: HashMap::new(),
+            memory,
         };
         let at = s.next;
         s.entries.syscall = s.place(gate, &translator::save_stub(at, 0, slot))?;
@@ -145,13 +156,13 @@ impl Supervisor {
 
     /// Emulate the guest's system call. Its registers are in the context
     /// block, and the result goes into the slot of `x0`.
-    fn syscall<H: Host>(gate: &mut Gate<H>) -> Result<(), Stop> {
+    fn syscall<H: Host>(&mut self, gate: &mut Gate<H>) -> Result<(), Stop> {
         const EBADF: u64 = 9;
         const EFAULT: u64 = 14;
         const ENOSYS: u64 = 38;
         const ENOTTY: u64 = 25;
         let reg = |r: u32| gate.read(slot(r)).ok_or(Stop::Denied);
-        let (nr, a0, a1, a2) = (reg(8)?, reg(0)?, reg(1)?, reg(2)?);
+        let (nr, a0, a1, a2, a3) = (reg(8)?, reg(0)?, reg(1)?, reg(2)?, reg(3)?);
         let result = match nr {
             // writev(fd, iov, iovcnt): one write per piece, until one comes
             // up short
@@ -210,6 +221,13 @@ impl Supervisor {
             }
             // exit, exit_group
             93 | 94 => return Err(Stop::Exit(a0 as i32)),
+            // Memory: brk, munmap, mmap, mprotect. madvise is advice, and
+            // not taking it is allowed.
+            214 => self.memory.brk(gate, a0),
+            215 => self.memory.munmap(gate, a0, a1),
+            222 => self.memory.mmap(gate, a0, a1, a2, a3),
+            226 => self.memory.mprotect(gate, a0, a1, a2),
+            233 => 0,
             _ => ENOSYS.wrapping_neg(),
         };
         if !gate.write(slot(0), result) {
@@ -226,7 +244,7 @@ impl Supervisor {
         let kind = gate.read(CTX_KIND).ok_or(Stop::Denied)?;
         let pc = gate.read(CTX_PC).ok_or(Stop::Denied)?;
         match kind {
-            0 => Self::syscall(gate)?,
+            0 => self.syscall(gate)?,
             1 => {}
             _ => {
                 return Err(Stop::Unsupported {

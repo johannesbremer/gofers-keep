@@ -109,15 +109,15 @@ theorem Code.fetch {prog : Program} {ws : List (BitVec 32)} {A : BitVec 64} {m :
   simp only [Program.fetchMem, h.nohook k hk, Option.isSome_none, Bool.false_eq_true, ↓reduceIte,
     hn, hmod, ne_eq, not_true_eq_false, hexec, Bool.not_true, h.word k hk]
 
-/-- The code is still there in a memory that has the same permissions and
-the same bytes at its addresses. -/
+/-- The code is still there in a memory that has the same bytes, with their
+permissions, at its addresses. -/
 theorem Code.congr {prog : Program} {ws : List (BitVec 32)} {A : BitVec 64} {m m' : Memory}
-    (h : Code prog ws A m) (hperm : ∀ a, m'.perm a = m.perm a)
+    (h : Code prog ws A m)
     (hcells : ∀ i, i < 4 * ws.length →
       m'.cells (A + BitVec.ofNat 64 i) = m.cells (A + BitVec.ofNat 64 i)) :
     Code prog ws A m' := by
-  refine ⟨h.aligned, h.fits, fun k hk => ?_, fun i hi => by rw [hperm]; exact h.exec i hi,
-    h.nohook⟩
+  refine ⟨h.aligned, h.fits, fun k hk => ?_,
+    fun i hi => by rw [perm_of_cells (hcells i hi)]; exact h.exec i hi, h.nohook⟩
   rw [← h.word k hk]
   refine read32_congr fun i hi => ?_
   rw [BitVec.add_assoc, ← BitVec.ofNat_add]
@@ -127,7 +127,7 @@ theorem Code.congr {prog : Program} {ws : List (BitVec 32)} {A : BitVec 64} {m m
 theorem Code.store {prog : Program} {ws : List (BitVec 32)} {A : BitVec 64} {m : Memory}
     (h : Code prog ws A m) {ea : BitVec 64} (v : BitVec 64) (hw : m.canWrite ea 8 = true) :
     Code prog ws A (m.writeSized .X64 ea v) :=
-  h.congr (perm_writeSized _ _ _ _) fun i hi =>
+  h.congr fun i hi =>
     store_cells (sz := .X64) v hw (Or.inr (h.exec i hi))
 
 /-! ## The entry code and the stack in memory -/
@@ -180,10 +180,10 @@ theorem FrameAt.spAligned {F : BitVec 64} {m : Memory} (h : FrameAt F m) {s : St
 
 /-- The same bytes and permissions: the same stack. -/
 theorem FrameAt.congr {F : BitVec 64} {m m' : Memory} (h : FrameAt F m)
-    (hperm : ∀ a, m'.perm a = m.perm a)
     (hcells : ∀ i, i < 16 → m'.cells (F + BitVec.ofNat 64 i) = m.cells (F + BitVec.ofNat 64 i)) :
     FrameAt F m' := by
-  refine ⟨h.aligned, h.fits, fun i hi => by rw [hperm]; exact h.rw i hi, fun i hi => ?_⟩
+  refine ⟨h.aligned, h.fits, fun i hi => by rw [perm_of_cells (hcells i hi)]; exact h.rw i hi,
+    fun i hi => ?_⟩
   have := h.noLazy i hi
   unfold Memory.isLazyFree at *
   rwa [hcells i hi]
@@ -196,11 +196,11 @@ theorem FrameAt.store {F : BitVec 64} {m : Memory} (h : FrameAt F m) (ea v : Bit
 
 /-- The same bytes and permissions: the same entry code. -/
 theorem CodeAt.congr {prog : Program} {E Hd : BitVec 64} {m m' : Memory} (h : CodeAt prog E Hd m)
-    (hperm : ∀ a, m'.perm a = m.perm a)
     (hcells : ∀ i, i < 104 → m'.cells (E + BitVec.ofNat 64 i) = m.cells (E + BitVec.ofNat 64 i)) :
     CodeAt prog E Hd m' := by
-  refine ⟨h.code.congr hperm fun i hi => hcells i (by simp [entryCode] at hi; omega), h.fits,
-    fun i hi => by rw [hperm]; exact h.litPerm i hi, fun i hi => ?_, ?_⟩
+  refine ⟨h.code.congr fun i hi => hcells i (by simp [entryCode] at hi; omega), h.fits,
+    fun i hi => by rw [perm_of_cells (hcells (96 + i) (by omega))]; exact h.litPerm i hi,
+    fun i hi => ?_, ?_⟩
   · have := h.litNoLazy i hi
     unfold Memory.isLazyFree at *
     rwa [hcells (96 + i) (by omega)]

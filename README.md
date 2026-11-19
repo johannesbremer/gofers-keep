@@ -53,13 +53,13 @@ is older still and not connected to the core.
 | `checker/tests/model.rs` | Runs 240k instruction words (biased towards the whitelist and the reserved registers) through the checker and through the oracle, under four layouts | Passes, about 1 s |
 | `refinement/Checker/` | The Rust checker translated to Lean by Aeneas. Generated and checked in | Type-checks; no axioms added |
 | `refinement/CheckerProof/` | Proof that the translated checker never panics and decides as `Sfi.acceptsWord` | Checked by Lean, no `sorry`, same three axioms |
-| `tools/checker_mutants.py` | Puts one bug at a time into the checker, the layout constructor, `may_install` and the gate (52 mutants) and expects both the tests and the proof to fail | All 52 fail both |
+| `tools/checker_mutants.py` | Puts one bug at a time into the checker, the layout constructor, `may_install` and the gate (59 mutants) and expects both the tests and the proof to fail | All 59 fail both |
 | `sfi-arm64/` | The checker on real instruction words (`Sfi.acceptsWord`) against the Arm64 verification engine: its decoder agrees with the engine's on all 32 whitelist entries, and accepted code stays in its sandbox on the engine's arm64 semantics, over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only (the build fails otherwise) |
 | `refinement/CheckerProof/Arm64.lean` | The two results joined (`rust_run_safe`): confinement on the engine's arm64 semantics for runs in which the nucleus writes a word into the code cache only after the Rust checker returned `true` for it | Checked by Lean in one session with both proofs, no `sorry`, same three axioms (the build fails otherwise) |
-| `checker/src/gate.rs` | The gate: the only way to write to the code cache (`install`, which asks the checker), to the tenant's region (`read`, `write`, `output`), and to choose where sandboxed code starts and goes on (`start`, `resume`). Untrusted code holds a gate and has nothing else | `cargo test` passes |
+| `checker/src/gate.rs` | The gate: the only way to write to the code cache (`install`, which asks the checker), to the tenant's region (`read`, `write`, `output`), to give the tenant memory and take it away (`map`, `unmap`), and to choose where sandboxed code starts and goes on (`start`, `resume`). Untrusted code holds a gate and has nothing else | `cargo test` passes |
 | `refinement/CheckerProof/Gate.lean` | Proof that whatever is called on the gate, in any order and with any arguments, the invariant of the sandbox proof holds afterwards (`calls_keep`, `start_inv`, `resume_inv`). The host layer behind the gate is an assumption (`HostOk`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
 | `translator/` | Rewrites guest arm64 code, a block at a time, into code the checker accepts. Untrusted; safe Rust without `unsafe` | `cargo test` passes: for 200k random guest blocks the checker accepts every emitted word |
-| `supervisor/` | Finds or translates the block for a guest address and emulates the system calls `write` and `exit`. Untrusted; safe Rust without `unsafe`, acts only through the gate | Tested through `keep/` |
+| `supervisor/` | Finds or translates the block for a guest address and emulates the guest's system calls: output, `exit`, and memory (`brk`, `mmap`, `munmap`, `mprotect`). Untrusted; safe Rust without `unsafe`, acts only through the gate | `cargo test` passes; also tested through `keep/` |
 | `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. Holds the entry and start code in assembly (proven in `sfi-arm64/`) and what is trusted and not proven: the host layer (region, code cache), the handler's few lines, the way out of the sandbox, and the fault handler | `cargo test` passes: ten guest programs, the gate refusing ten kinds of bad words, and the entry and start code against the words of the proofs |
 | `sfi-arm64/SfiArm64/EntryCode.lean` | The instruction words of the entry code (10) and the start code (8), the word of the entry slot, and where the handler's address lies | Tests of `keep/` check that the binary and the code cache have exactly these |
 | `sfi-arm64/SfiArm64/Entry.lean` | The entry code and the start code run on the engine's arm64 semantics: from the entry slot to the call of the handler (`entry_call`), from its return back into the sandbox (`entry_return`), that an entry into the nucleus and back keeps the invariant if the handler does its part (`entry_inv`), and what the start code does to the registers (`start_run`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
@@ -89,6 +89,8 @@ with flakes enabled, then:
 nix develop                             # Lean, Rust, Charon, Aeneas, and the guest toolchain with musl, at pinned versions
 
 cd keep && cargo test                   # build the guest programs and run them in the sandbox
+cd keep && cargo test --release         # the same with the optimised build
+cd supervisor && cargo test             # the guest's address space: brk, mmap, munmap, mprotect
 guest/build.sh && keep/target/debug/keep guest/out/hello
 
 cd translator && cargo test             # the translator emits only what the checker accepts
@@ -239,14 +241,22 @@ holds in that state too.
 numbers and the machine counts modulo 2^64: `base + 2^32 + guard ≤ 2^64`,
 `codeBase + 2^34 ≤ 2^64`, and `0 < codeBase`. The last is needed because
 `Sfi.target` gives 0 for a branch to before address 0, where the machine
-wraps around.
+wraps around. `Fits` also says that the code cache does not overlap the
+region or its guard zone.
 
-`run_safe` is about runs of the whole system (`Run`): between any two
-steps of the tenant the nucleus may change any bytes of the code cache, as
-long as every word is accepted or zero afterwards, and the host may
-overwrite `x18`. `installWord_run` shows that writing one accepted word is
-such a change. `Frame` is `Confined` without `x18` and with the code cache
-allowed to change.
+`run_safe` is about runs of the whole system (`Run`). Between any two
+steps of the tenant:
+
+- the nucleus may change any bytes of the code cache, as long as every word
+  is accepted or zero afterwards (`installWord_run` shows that writing one
+  accepted word is such a change);
+- the nucleus may change the tenant's region in any way: give it memory,
+  take memory away, write to it. Nothing outside the region changes;
+- the host may overwrite `x18`.
+
+`Frame` says what such a run leaves alone: every byte outside the tenant's
+region and the code cache, every permission outside the tenant's region,
+and `sp`.
 
 Entering the nucleus is left out of `steps_safe` and `run_safe`: accepted
 code has no `svc`, and `NoHooks` says that no address in the code cache is
@@ -278,7 +288,11 @@ Silicon, as an ordinary process: no VM, no special rights.
    it, and a code cache of 16 GiB. The Rust function `layout` checks where
    the host put them. The region is never executable. The code cache is
    executable, and writable only by a thread that has switched itself to
-   writing (`MAP_JIT`), which no accepted instruction can do.
+   writing (`MAP_JIT`), which no accepted instruction can do. While the
+   program runs it gets more memory through the gate's `map`, and gives it
+   back through `unmap`. Both refuse every range that is not in the region.
+   Where in the region the memory goes is the untrusted supervisor's
+   business.
 2. **Loading.** The program's segments and a Linux start stack go into the
    region. The program's code is data there; it never runs.
 3. **Translating.** When execution reaches a guest address for the first
@@ -315,6 +329,7 @@ What the guest programs in `guest/` show:
 | `chello` | C, compiled with `-O1`: prints a greeting and `fib(20)` in decimal. Recursion, the stack with pairs of registers and write-back, a division by a constant, 32-bit arithmetic |
 | `mhello` | C with musl: `printf` with a number and a string. musl's start-up code, its thread pointer, buffered output, `writev` |
 | `mtest` | C with musl: formatting, `qsort`, string and memory functions, parsing numbers, hashing, signed and unsigned division. Each line of output is compared with a value computed outside the sandbox |
+| `malloc` | C with musl: 10,000 small blocks, a block that grows to 1 MiB with `realloc`, 64 MiB from `calloc` twice, and a request for 5 GiB, which is refused. `brk`, `mmap` and `munmap` |
 | `regs` | Checks the registers kept in memory, the stack pointer and the flags, each across a trip through the nucleus |
 | `fault` | Stores through the pointer `0xfffffffffffff000`. Only the low 32 bits count, so the store lands in its own region and faults there |
 | `guard` | Loads past the end of the region with the largest offset an instruction can carry, hits the guard zone and faults |
@@ -330,12 +345,14 @@ says who supplies each thing it assumes.
 | The checker decides as the rules; the layout is one the proofs apply to | `checker/` | Yes, of the Rust code |
 | Accepted words are confined when they run | The rules, on the engine's model of arm64 | Yes |
 | Words enter the code cache only through `may_install` | The gate's `install` | Yes, of the Rust code |
-| Whatever untrusted code does in the nucleus keeps the code cache, the permissions and the nucleus's memory as the invariant asks | The gate | Yes, of the Rust code (`calls_keep`) |
+| Whatever untrusted code does in the nucleus keeps the code cache, the permissions outside the tenant's region and the nucleus's memory as the invariant asks | The gate | Yes, of the Rust code (`calls_keep`) |
+| Memory is given to the tenant and taken away only in the tenant's region | The gate's `map` and `unmap` | Yes, of the Rust code (`map_spec`, `unmap_spec`) |
+| Mapping a range of the region changes nothing outside the region | The host layer: `mmap` at a fixed address, whole pages only | Assumed (`HostOk`), tested |
 | The sandbox starts with the right registers and goes on only at an address of the code cache | The gate's `start` and `resume` | Yes, of the Rust code |
 | An entry into the nucleus and back keeps the invariant | The entry slot and the 10 instructions of entry code, with the gate | Yes, of the machine code as assembled, on the engine's model (`gate_entry_inv`) |
 | The handler returns the address the gate's `resume` gave, and keeps `sp` and `x25` to `x28` as the host's calling convention says | About ten lines of Rust in `keep/`, compiled | Assumed (the Rust compiler) |
 | The first entry puts the gate's `start` values into the machine | The 8 instructions of start code, with the gate | Yes, of the machine code as assembled (`gate_start_inv`) |
-| The start code is called with the gate's `start` values as arguments, on a stack with room below | A call in `keep/`, compiled, and the 11 instructions before the start code that save the host's registers | Assumed (the Rust compiler), tested |
+| The start code is called with the gate's `start` values as arguments, on a stack with room below | A call in `keep/`, compiled, and the 11 instructions before the start code that save the host's registers | Assumed (the Rust compiler and the linker), tested in the debug and the optimised build |
 | The memory is mapped as the layout says when the sandbox starts | The host layer in `keep/` | No, tested |
 | A fault ends the run | The fault handler in `keep/` | No, tested |
 | Untrusted code can do nothing but call the gate | Rust: no `unsafe` in translator and supervisor, private fields | Assumed (the Rust compiler) |
@@ -363,8 +380,10 @@ What the run does not have yet:
 - **Threads.** One thread; the registers kept in memory are at one fixed
   place in the region.
 - **Most of Linux.** The supervisor emulates `write`, `writev`, `exit`,
-  `set_tid_address` and `ioctl` (as "not a terminal"). There is no memory
-  allocation from the system yet, so `malloc` fails, and no files.
+  `set_tid_address`, `ioctl` (as "not a terminal"), and memory: `brk`,
+  `mmap` without a file, `munmap`, `mprotect`. There are no files. Memory
+  the guest has is readable and writable whatever protection it asked for;
+  only `PROT_NONE` is kept, as address space without memory.
 - **Floating-point and SIMD arithmetic.** The SIMD registers live in the
   tenant's memory, and the translator emulates the instructions that only
   move them, which is what a C library's start-up code, `memset` and

@@ -7,8 +7,9 @@
   it calls, with whatever arguments:
   * the code cache still holds only what may be there (`calls_keep`), since
     `install` is the only method that writes to it and asks the checker;
-  * no permission changes, and no byte outside the code cache and the
-    tenant's region changes (`calls_keep`);
+  * no permission outside the tenant's region changes, and no byte outside
+    the code cache and the tenant's region changes (`calls_keep`). Inside
+    the region `map` and `unmap` change what memory the tenant has;
   * the registers `start` gives are those the sandbox relies on, and the
     address `resume` gives is an address of the code cache (`start_spec`,
     `resume_spec`).
@@ -38,7 +39,8 @@ open checker.gate (Gate Host Start)
 /-- What the proofs assume of the host layer. `mem` says which memory a
 state of the host layer stands for. Writing code writes that word and
 nothing else; writing data changes bytes of the region only; reading and
-output change no memory; no permission changes; none of them fails.
+output change no memory; mapping and unmapping change bytes and permissions
+of the region only (`cells` holds both); none of them fails.
 
 Each is assumed only for the arguments the gate is meant to pass: an
 address of the code cache, eight bytes of the region, a range of the region
@@ -55,6 +57,12 @@ structure HostOk {H : Type} (inst : Host H) (mem : H → Memory) (L : Sfi.Layout
   output : ∀ h (fd : U32) (a len : U64), fd.val = 1 ∨ fd.val = 2 → L.base ≤ a.val →
     a.val + len.val ≤ L.base + Sfi.dataSize →
     ∃ r h', inst.output h fd a len = ok (r, h') ∧ mem h' = mem h
+  map : ∀ h (a len : U64), L.base ≤ a.val → a.val + len.val ≤ L.base + Sfi.dataSize →
+    ∃ b h', inst.map h a len = ok (b, h') ∧
+      (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)
+  unmap : ∀ h (a len : U64), L.base ≤ a.val → a.val + len.val ≤ L.base + Sfi.dataSize →
+    ∃ b h', inst.unmap h a len = ok (b, h') ∧
+      (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)
 
 /-! ## Registers -/
 
@@ -166,6 +174,44 @@ theorem output_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Lay
       simp [he, hm]
     · simp
 
+/-- `map` does not panic. Outside the tenant's region it changes no byte and
+no permission. -/
+theorem map_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) {g : Gate H} (hl : LayoutRel g.layout L) (hp : Placed L)
+    (x len : U64) :
+    Gate.map inst g x len ⦃ _ g' => g'.layout = g.layout ∧
+      (∀ a : BitVec 64, ¬ Sfi.validAddr L a.toNat →
+        (mem g'.host).cells a = (mem g.host).cells a) ⦄ := by
+  unfold Gate.map
+  have hds : checker.DATA_SIZE.val = 4294967296 := by simp [checker.DATA_SIZE]
+  have hlim := hp.dataLimit
+  simp only [Sfi.dataSize, hl.base, hl.guard] at hlim
+  step*
+  obtain ⟨b, h', he, hcells⟩ := hok.map g.host i1 len (by rw [hl.base]; scalar_tac)
+    (by rw [hl.base]; simp only [Sfi.dataSize]; scalar_tac)
+  simp only [he]
+  simp
+  exact hcells
+
+/-- `unmap` does not panic. Outside the tenant's region it changes no byte
+and no permission. -/
+theorem unmap_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) {g : Gate H} (hl : LayoutRel g.layout L) (hp : Placed L)
+    (x len : U64) :
+    Gate.unmap inst g x len ⦃ _ g' => g'.layout = g.layout ∧
+      (∀ a : BitVec 64, ¬ Sfi.validAddr L a.toNat →
+        (mem g'.host).cells a = (mem g.host).cells a) ⦄ := by
+  unfold Gate.unmap
+  have hds : checker.DATA_SIZE.val = 4294967296 := by simp [checker.DATA_SIZE]
+  have hlim := hp.dataLimit
+  simp only [Sfi.dataSize, hl.base, hl.guard] at hlim
+  step*
+  obtain ⟨b, h', he, hcells⟩ := hok.unmap g.host i1 len (by rw [hl.base]; scalar_tac)
+    (by rw [hl.base]; simp only [Sfi.dataSize]; scalar_tac)
+  simp only [he]
+  simp
+  exact hcells
+
 /-! ## Any use of the gate -/
 
 /-- Any number of calls of the gate's methods that can change it, with any
@@ -179,39 +225,25 @@ inductive Calls {H : Type} (inst : Host H) : Gate H → Gate H → Prop where
       (h : Gate.write inst g x v = ok (b, g')) (hr : Calls inst g' g'') : Calls inst g g''
   | output {g g' g'' : Gate H} (fd : U32) (x len : U64) (r : Option U64)
       (h : Gate.output inst g fd x len = ok (r, g')) (hr : Calls inst g' g'') : Calls inst g g''
-
-/-- The code cache does not overlap the tenant's region. -/
-theorem code_not_region {L : Sfi.Layout} (hp : Placed L) {a : Nat} (ha : inCode L a) :
-    ¬ Sfi.validAddr L a := by
-  have h := hp.apart
-  simp only [inCode, Sfi.validAddr, Sfi.dataSize, Sfi.codeSize] at *
-  omega
-
-/-- A change of memory that leaves permissions and everything outside the
-tenant's region alone leaves the code cache as it was. -/
-theorem codeOk_of_region_write {L : Sfi.Layout} (hp : Placed L) {prog : Program} {m m' : Memory}
-    (hc : CodeOk prog L m)
-    (hcells : ∀ a : BitVec 64, ¬ Sfi.validAddr L a.toNat → m'.cells a = m.cells a) :
-    CodeOk prog L m' := by
-  intro a ha hx
-  have : m'.read32 a = m.read32 a :=
-    SfiArm64.read32_congr fun i hi =>
-      hcells _ (code_not_region hp (SfiArm64.inCode_add hp.fits ha hi))
-  rw [this]
-  exact hc a ha hx
+  | map {g g' g'' : Gate H} (x len : U64) (b : Bool)
+      (h : Gate.map inst g x len = ok (b, g')) (hr : Calls inst g' g'') : Calls inst g g''
+  | unmap {g g' g'' : Gate H} (x len : U64) (b : Bool)
+      (h : Gate.unmap inst g x len = ok (b, g')) (hr : Calls inst g' g'') : Calls inst g g''
 
 /-- Whatever is called on the gate: the layout stays, the code cache still
-holds only what may be there, no permission has changed, and no byte
-outside the code cache and the tenant's region has changed. -/
+holds only what may be there, no permission outside the tenant's region has
+changed, and no byte outside the code cache and the tenant's region has
+changed. -/
 theorem calls_keep {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
     (hok : HostOk inst mem L) (hp : Placed L) {prog : Program} {g g' : Gate H}
     (hl : LayoutRel g.layout L) (hc : CodeOk prog L (mem g.host)) (h : Calls inst g g') :
     g'.layout = g.layout ∧ CodeOk prog L (mem g'.host) ∧
-      (∀ b, (mem g'.host).perm b = (mem g.host).perm b) ∧
+      (∀ b : BitVec 64, ¬ Sfi.validAddr L b.toNat →
+        (mem g'.host).perm b = (mem g.host).perm b) ∧
       (∀ b : BitVec 64, ¬ inCode L b.toNat → ¬ Sfi.validAddr L b.toNat →
         (mem g'.host).cells b = (mem g.host).cells b) := by
   induction h with
-  | refl g => exact ⟨rfl, hc, fun _ => rfl, fun _ _ _ => rfl⟩
+  | refl g => exact ⟨rfl, hc, fun _ _ => rfl, fun _ _ _ => rfl⟩
   | install a w b h _ ih =>
     have hs := install_spec hok hl a w
     rw [h] at hs
@@ -222,8 +254,8 @@ theorem calls_keep {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
       have hw' : Sfi.acceptsWord L a.bv.toNat w.bv = true := by simpa using hw
       obtain ⟨hc1, hp1, hcell1⟩ := SfiArm64.write32_code hp.fits hc hv' hw'
       obtain ⟨i1, i2, i3, i4⟩ := ih (hlay ▸ hl) (hm ▸ hc1)
-      refine ⟨i1.trans hlay, i2, fun b => ?_, fun b hb hr => ?_⟩
-      · rw [i3 b, hm, hp1 b]
+      refine ⟨i1.trans hlay, i2, fun b hr => ?_, fun b hb hr => ?_⟩
+      · rw [i3 b hr, hm, hp1 b]
       · rw [i4 b hb hr, hm, hcell1 b hb]
     · subst heq
       exact ih hl hc
@@ -232,8 +264,8 @@ theorem calls_keep {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
     rw [h] at hs
     simp only [WP.spec_ok, WP.uncurry'_pair] at hs
     obtain ⟨hlay, hperm, hcells⟩ := hs
-    obtain ⟨i1, i2, i3, i4⟩ := ih (hlay ▸ hl) (codeOk_of_region_write hp hc hcells)
-    exact ⟨i1.trans hlay, i2, fun b => by rw [i3 b, hperm b],
+    obtain ⟨i1, i2, i3, i4⟩ := ih (hlay ▸ hl) (hc.of_outside hp.fits hcells)
+    exact ⟨i1.trans hlay, i2, fun b hr => by rw [i3 b hr, hperm b],
       fun b hb hr => by rw [i4 b hb hr, hcells b hr]⟩
   | output fd x len r h _ ih =>
     have hs := output_spec hok hl hp fd x len
@@ -241,7 +273,26 @@ theorem calls_keep {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
     simp only [WP.spec_ok, WP.uncurry'_pair] at hs
     obtain ⟨hlay, hm⟩ := hs
     obtain ⟨i1, i2, i3, i4⟩ := ih (hlay ▸ hl) (hm ▸ hc)
-    exact ⟨i1.trans hlay, i2, fun b => by rw [i3 b, hm], fun b hb hr => by rw [i4 b hb hr, hm]⟩
+    exact ⟨i1.trans hlay, i2, fun b hr => by rw [i3 b hr, hm],
+      fun b hb hr => by rw [i4 b hb hr, hm]⟩
+  | map x len b h _ ih =>
+    have hs := map_spec hok hl hp x len
+    rw [h] at hs
+    simp only [WP.spec_ok, WP.uncurry'_pair] at hs
+    obtain ⟨hlay, hcells⟩ := hs
+    obtain ⟨i1, i2, i3, i4⟩ := ih (hlay ▸ hl) (hc.of_outside hp.fits hcells)
+    exact ⟨i1.trans hlay, i2,
+      fun b hr => by rw [i3 b hr, SfiArm64.perm_of_cells (hcells b hr)],
+      fun b hb hr => by rw [i4 b hb hr, hcells b hr]⟩
+  | unmap x len b h _ ih =>
+    have hs := unmap_spec hok hl hp x len
+    rw [h] at hs
+    simp only [WP.spec_ok, WP.uncurry'_pair] at hs
+    obtain ⟨hlay, hcells⟩ := hs
+    obtain ⟨i1, i2, i3, i4⟩ := ih (hlay ▸ hl) (hc.of_outside hp.fits hcells)
+    exact ⟨i1.trans hlay, i2,
+      fun b hr => by rw [i3 b hr, SfiArm64.perm_of_cells (hcells b hr)],
+      fun b hb hr => by rw [i4 b hb hr, hcells b hr]⟩
 
 /-! ## The invariant after the gate -/
 
@@ -312,7 +363,7 @@ theorem resume_inv {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
   refine ⟨hs.rb ▸ hi.rb, hs.rc ▸ hi.rc, hs.ra ▸ hi.ra, hs.rs ▸ hi.rs, hs.rt ▸ hv, hs.lr ▸ hv,
     hs.pc ▸ hv, ?_, hmem' ▸ hc⟩
   rw [hmem']
-  exact (hmem ▸ hi.mem).of_perm hperm
+  exact (hmem ▸ hi.mem).of_outside hp.fits hperm
 
 /-- info: 'CheckerProof.resume_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

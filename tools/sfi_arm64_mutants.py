@@ -7,8 +7,10 @@ about the layout (sfi-arm64/SfiArm64/Layout.lean). The proofs in sfi-arm64/
 must then fail. A mutant that still checks means the theorems do not depend
 on that rule.
 
-The last group is about the nucleus's entry code (Entry.lean): another
+One group is about the nucleus's entry code (Entry.lean): another
 instruction in its place, or less assumed of the handler and the frame.
+The last group is about what the nucleus may do to memory between two steps
+of the tenant (Run.lean).
 
 The work is done on a copy in a temporary directory. The copy shares the
 fetched engine (sfi-arm64/.lake/packages), so the engine is not fetched or
@@ -30,7 +32,8 @@ WORD = "sfi/Sfi/Word.lean"
 LAYOUT = "sfi-arm64/SfiArm64/Layout.lean"
 ENTRY = "sfi-arm64/SfiArm64/Entry.lean"
 ENTRY_CODE = "sfi-arm64/SfiArm64/EntryCode.lean"
-FILES = [RULES, WORD, LAYOUT, ENTRY, ENTRY_CODE]
+RUN = "sfi-arm64/SfiArm64/Run.lean"
+FILES = [RULES, WORD, LAYOUT, ENTRY, ENTRY_CODE, RUN]
 
 RESERVED = "r == RT || r == RS || r == RA || r == RC || r == RB || r == LR || r == X18 || r == SP"
 ADD_RULE = """    (if d == RA || d == RS then b == RB && sh == 0
@@ -246,6 +249,24 @@ MUTANTS = [
      "litPerm : ∀ i, i < 8 → m.perm (E + BitVec.ofNat 64 (96 + i)) = some Perm.rw"),
     ("stack: sp need not be a multiple of 16",
      "aligned : F.toNat % 16 = 0", "aligned : F.toNat % 8 = 0"),
+    # What the nucleus may do to memory.
+    ("memory: mapping in the region may reach the code cache",
+     "(hcells : ∀ a : BitVec 64, ¬ validAddr L a.toNat → m.cells a = s.mem.cells a) :",
+     "(hcells : ∀ a : BitVec 64, ¬ validAddr L a.toNat → ¬ inCode L a.toNat →\n"
+     "        m.cells a = s.mem.cells a) :"),
+    ("memory: mapping in the region may reach the guard zone",
+     "(hcells : ∀ a : BitVec 64, ¬ validAddr L a.toNat → m.cells a = s.mem.cells a) :",
+     "(hcells : ∀ a : BitVec 64, ¬ validAddr L a.toNat → ¬ inGuardZone L a.toNat →\n"
+     "        m.cells a = s.mem.cells a) :"),
+    ("memory: mapping may reach anything",
+     "(hcells : ∀ a : BitVec 64, ¬ validAddr L a.toNat → m.cells a = s.mem.cells a) :",
+     "(hcells : ∀ a : BitVec 64, ¬ validAddr L a.toNat → m.cells a = m.cells a) :"),
+    ("memory: installing code may change permissions of the code cache",
+     "(hperm : ∀ a : BitVec 64, m.perm a = s.mem.perm a)",
+     "(hperm : ∀ a : BitVec 64, ¬ inCode L a.toNat → m.perm a = s.mem.perm a)"),
+    ("layout: the code cache may overlap the region",
+     "  apart : L.base + dataSize + L.guard ≤ L.codeBase ∨ L.codeBase + codeSize ≤ L.base\n",
+     "  apart : True\n"),
 ]
 
 

@@ -22,6 +22,12 @@
 use core::arch::global_asm;
 
 // Below the 16 bytes at `sp`: the host's callee-saved registers, 160 bytes.
+//
+// The labels inside the two pieces of code are `.alt_entry`: on macOS the
+// linker otherwise takes every global label for the start of a piece of its
+// own, which it may move, or drop when nothing refers to it. An optimised
+// build without this lost the start code, and `keep_enter` ran into the
+// padding behind it.
 global_asm!(
     r#"
     .text
@@ -29,6 +35,8 @@ global_asm!(
     .globl _keep_enter
     .globl _keep_start
     .globl _keep_start_end
+    .alt_entry _keep_start
+    .alt_entry _keep_start_end
 _keep_enter:
     sub     sp, sp, #160
     stp     x19, x20, [sp, #0]
@@ -61,6 +69,9 @@ _keep_start_end:
     .globl _keep_blob_exit
     .globl _keep_blob_handler
     .globl _keep_blob_end
+    .alt_entry _keep_blob_exit
+    .alt_entry _keep_blob_handler
+    .alt_entry _keep_blob_end
 _keep_blob_start:
     mrs     x17, nzcv
     str     x17, [sp]
@@ -109,6 +120,19 @@ unsafe extern "C" {
     static keep_blob_exit: u8;
     static keep_blob_handler: u8;
     static keep_blob_end: u8;
+}
+
+/// The code above is in the binary as it was written: the start code right
+/// behind the 11 instructions of `keep_enter`, and the entry code with its
+/// way out and the handler's address where the proofs and the fault handler
+/// expect them. A linker that moved or dropped a piece fails this.
+pub fn intact() -> bool {
+    let enter = keep_enter as *const () as usize;
+    (&raw const keep_start) as usize == enter + 44
+        && start_code().len() == 32
+        && blob_exit_offset() == 40
+        && blob_handler_offset() == 96
+        && blob_template().len() == 104
 }
 
 fn between(start: *const u8, end: *const u8) -> &'static [u8] {

@@ -33,6 +33,15 @@ inductive RustMove (prog : Program) (l : checker.Layout) : State → State → P
   | install {s : State} (a : U64) (w : U32)
       (hok : checker.may_install l a w = ok true) :
       RustMove prog l s { s with mem := s.mem.write32 a.bv w.bv }
+  /-- The nucleus changes the tenant's region: it gives the tenant memory
+  there or takes it away, or writes to it. Any byte of the region and its
+  permission may change, in any way. Nothing outside the region changes.
+  `calls_keep` proves that the gate's methods do no more than this. -/
+  | region {s : State} (m : Arm64.Memory)
+      (hcells : ∀ a : BitVec 64,
+        ¬ (l.base.val ≤ a.toNat ∧ a.toNat < l.base.val + Sfi.dataSize) →
+        m.cells a = s.mem.cells a) :
+      RustMove prog l s { s with mem := m }
   /-- The host overwrites `x18`, as it may at any time. -/
   | host {s : State} (v : BitVec 64) : RustMove prog l s { s with regs := s.regs.write 18#5 v }
 
@@ -49,6 +58,9 @@ theorem rustMove_run {l : checker.Layout} {L : Sfi.Layout} (hl : LayoutRel l L) 
   cases hm with
   | step hs => exact .move (.step hs) (.refl _)
   | host v => exact .move (.host v) (.refl _)
+  | region m hcells =>
+    refine .move (.region m fun a ha => hcells a ?_) (.refl _)
+    simpa only [Sfi.validAddr, hl.base] using ha
   | install a w hok =>
     have h1 := may_install_spec hl a w
     rw [hok] at h1
@@ -60,10 +72,11 @@ theorem rustMove_run {l : checker.Layout} {L : Sfi.Layout} (hl : LayoutRel l L) 
 
 /-- Safety of the whole system with the Rust checker. From a state that
 satisfies the invariant, whatever the tenant executes, whatever words the
-nucleus writes into the code cache after the Rust checker accepted them, and
+nucleus writes into the code cache after the Rust checker accepted them,
+whatever the nucleus does to the memory of the tenant's region, and
 whenever the host overwrites `x18`: the invariant holds at the end, memory
 outside the tenant's region and the code cache is as it was, no permission
-has changed, and `sp` is where it was. -/
+outside the tenant's region has changed, and `sp` is where it was. -/
 theorem rust_run_safe {l : checker.Layout} {L : Sfi.Layout} (hl : LayoutRel l L) (hL : Fits L)
     {prog : Program} (hn : NoHooks L prog) {s s' : State} (h : Inv prog L s)
     (hr : RustRun prog l s s') : Inv prog L s' ∧ Frame L s s' := by

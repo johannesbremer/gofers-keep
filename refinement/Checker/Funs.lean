@@ -22,28 +22,28 @@ set_option maxRecDepth 2048
 namespace checker
 
 /-- [checker::gate::{impl core::clone::Clone for checker::gate::Start}::clone]:
-    Source: 'src/gate.rs', lines 53:9-53:14
+    Source: 'src/gate.rs', lines 66:9-66:14
     Visibility: public -/
 def gate.Start.Insts.CoreCloneClone.clone
   (self : gate.Start) : Result gate.Start := do
   ok self
 
 /-- Trait implementation: [checker::gate::{impl core::clone::Clone for checker::gate::Start}]
-    Source: 'src/gate.rs', lines 53:9-53:14 -/
+    Source: 'src/gate.rs', lines 66:9-66:14 -/
 @[reducible]
 def gate.Start.Insts.CoreCloneClone : core.clone.Clone gate.Start := {
   clone := gate.Start.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [checker::gate::{impl core::marker::Copy for checker::gate::Start}]
-    Source: 'src/gate.rs', lines 53:16-53:20 -/
+    Source: 'src/gate.rs', lines 66:16-66:20 -/
 @[reducible]
 def gate.Start.Insts.CoreMarkerCopy : core.marker.Copy gate.Start := {
   cloneInst := gate.Start.Insts.CoreCloneClone
 }
 
 /-- [checker::gate::{checker::gate::Gate<H>}::new]:
-    Source: 'src/gate.rs', lines 69:4-71:5
+    Source: 'src/gate.rs', lines 82:4-84:5
     Visibility: public -/
 def gate.Gate.new
   {H : Type _} (HostInst : gate.Host H) (layout1 : Layout) (host : H) :
@@ -52,7 +52,7 @@ def gate.Gate.new
   ok { layout := layout1, host }
 
 /-- [checker::gate::{checker::gate::Gate<H>}::layout]:
-    Source: 'src/gate.rs', lines 74:4-76:5
+    Source: 'src/gate.rs', lines 87:4-89:5
     Visibility: public -/
 def gate.Gate.impl.layout
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) :
@@ -887,7 +887,7 @@ def may_install (l : Layout) (a : Std.U64) (w : Std.U32) : Result Bool := do
   else ok false
 
 /-- [checker::gate::{checker::gate::Gate<H>}::install]:
-    Source: 'src/gate.rs', lines 80:4-87:5
+    Source: 'src/gate.rs', lines 93:4-100:5
     Visibility: public -/
 def gate.Gate.install
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (addr : Std.U64)
@@ -902,7 +902,7 @@ def gate.Gate.install
   else ok (false, self)
 
 /-- [checker::gate::{checker::gate::Gate<H>}::read]:
-    Source: 'src/gate.rs', lines 90:4-96:5
+    Source: 'src/gate.rs', lines 103:4-109:5
     Visibility: public -/
 def gate.Gate.read
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (g : Std.U64) :
@@ -915,7 +915,7 @@ def gate.Gate.read
   else ok none
 
 /-- [checker::gate::{checker::gate::Gate<H>}::write]:
-    Source: 'src/gate.rs', lines 100:4-106:5
+    Source: 'src/gate.rs', lines 113:4-119:5
     Visibility: public -/
 def gate.Gate.write
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (g : Std.U64)
@@ -931,7 +931,7 @@ def gate.Gate.write
   else ok (false, self)
 
 /-- [checker::gate::{checker::gate::Gate<H>}::output]:
-    Source: 'src/gate.rs', lines 111:4-117:5
+    Source: 'src/gate.rs', lines 124:4-130:5
     Visibility: public -/
 def gate.Gate.output
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (fd : Std.U32)
@@ -965,8 +965,46 @@ def gate.Gate.output
       else ok (none, self)
     else ok (none, self)
 
+/-- [checker::gate::{checker::gate::Gate<H>}::map]:
+    Source: 'src/gate.rs', lines 136:4-142:5
+    Visibility: public -/
+def gate.Gate.map
+  {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (g : Std.U64)
+  (len : Std.U64) :
+  Result (Bool × (gate.Gate H))
+  := do
+  if g <= DATA_SIZE
+  then
+    let i ← DATA_SIZE - g
+    if len <= i
+    then
+      let i1 ← self.layout.base + g
+      let (b, t) ← HostInst.map self.host i1 len
+      ok (b, { self with host := t })
+    else ok (false, self)
+  else ok (false, self)
+
+/-- [checker::gate::{checker::gate::Gate<H>}::unmap]:
+    Source: 'src/gate.rs', lines 147:4-153:5
+    Visibility: public -/
+def gate.Gate.unmap
+  {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (g : Std.U64)
+  (len : Std.U64) :
+  Result (Bool × (gate.Gate H))
+  := do
+  if g <= DATA_SIZE
+  then
+    let i ← DATA_SIZE - g
+    if len <= i
+    then
+      let i1 ← self.layout.base + g
+      let (b, t) ← HostInst.unmap self.host i1 len
+      ok (b, { self with host := t })
+    else ok (false, self)
+  else ok (false, self)
+
 /-- [checker::gate::{checker::gate::Gate<H>}::start]:
-    Source: 'src/gate.rs', lines 122:4-134:5
+    Source: 'src/gate.rs', lines 158:4-170:5
     Visibility: public -/
 def gate.Gate.start
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (sp : Std.U64)
@@ -991,7 +1029,7 @@ def gate.Gate.start
   else ok none
 
 /-- [checker::gate::{checker::gate::Gate<H>}::resume]:
-    Source: 'src/gate.rs', lines 139:4-145:5
+    Source: 'src/gate.rs', lines 175:4-181:5
     Visibility: public -/
 def gate.Gate.resume
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (target : Std.U64)

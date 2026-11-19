@@ -11,7 +11,9 @@
 //!   and [`Gate::resume`] the address at which it goes on; nothing else
 //!   reaches the registers the sandbox relies on;
 //! * [`Gate::read`], [`Gate::write`] and [`Gate::output`] reach the
-//!   tenant's region and nothing else.
+//!   tenant's region and nothing else;
+//! * [`Gate::map`] and [`Gate::unmap`] give the tenant memory and take it
+//!   away, in the tenant's region and nowhere else.
 //!
 //! The fields of a `Gate` are private, and this crate and its users outside
 //! the host layer have no `unsafe`, so Rust's rules keep untrusted code to
@@ -41,6 +43,17 @@ pub trait Host {
     /// `fd` (1 or 2). The result is what Linux's `write` would return. The
     /// gate calls this only for ranges of the region.
     fn output(&mut self, fd: u32, addr: u64, len: u64) -> u64;
+    /// Put fresh memory at the `len` bytes at host address `addr`:
+    /// readable, writable, not executable, filled with zeros. What was
+    /// there before is gone. Returns whether it did; it does nothing if the
+    /// range is not whole pages. The gate calls this only for ranges of the
+    /// region.
+    fn map(&mut self, addr: u64, len: u64) -> bool;
+    /// Take away the memory at the `len` bytes at host address `addr`, so
+    /// that every access there faults. Returns whether it did; it does
+    /// nothing if the range is not whole pages. The gate calls this only
+    /// for ranges of the region.
+    fn unmap(&mut self, addr: u64, len: u64) -> bool;
 }
 
 /// The layout and the host layer, behind the gate's methods.
@@ -113,6 +126,29 @@ impl<H: Host> Gate<H> {
             Some(self.host.output(fd, self.layout.base + g, len))
         } else {
             None
+        }
+    }
+
+    /// Give the tenant fresh memory at guest addresses `g..g + len`:
+    /// readable, writable, filled with zeros. What was there before is
+    /// gone. Returns whether it did: not if the range is not the tenant's,
+    /// or not whole pages of the host.
+    pub fn map(&mut self, g: u64, len: u64) -> bool {
+        if g <= DATA_SIZE && len <= DATA_SIZE - g {
+            self.host.map(self.layout.base + g, len)
+        } else {
+            false
+        }
+    }
+
+    /// Take the memory at guest addresses `g..g + len` away from the
+    /// tenant. Returns whether it did: not if the range is not the
+    /// tenant's, or not whole pages of the host.
+    pub fn unmap(&mut self, g: u64, len: u64) -> bool {
+        if g <= DATA_SIZE && len <= DATA_SIZE - g {
+            self.host.unmap(self.layout.base + g, len)
+        } else {
+            false
         }
     }
 

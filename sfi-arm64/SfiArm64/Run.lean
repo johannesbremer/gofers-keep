@@ -105,6 +105,12 @@ inductive Move (prog : Program) (L : Layout) : State → State → Prop where
       (hperm : ∀ a : BitVec 64, m.perm a = s.mem.perm a)
       (hacc : CodeOk prog L m) :
       Move prog L s { s with mem := m }
+  /-- The nucleus changes the tenant's region: it gives the tenant memory
+  there or takes it away, or writes to it. Any byte of the region and its
+  permission may change, in any way. Nothing outside the region changes. -/
+  | region {s : State} (m : Memory)
+      (hcells : ∀ a : BitVec 64, ¬ validAddr L a.toNat → m.cells a = s.mem.cells a) :
+      Move prog L s { s with mem := m }
   /-- The host overwrites `x18`, as it may at any time. -/
   | host {s : State} (v : BitVec 64) : Move prog L s { s with regs := s.regs.write 18#5 v }
 
@@ -115,19 +121,21 @@ inductive Run (prog : Program) (L : Layout) : State → State → Prop where
 
 /-- What a run of the whole system leaves alone: every byte outside the
 tenant's region and the code cache, with its permission bits; every
-permission; and `sp`. -/
+permission outside the tenant's region, so also those of the code cache;
+and `sp`. -/
 structure Frame (L : Layout) (s s' : State) : Prop where
   cells : ∀ a : BitVec 64, ¬ validAddr L a.toNat → ¬ inCode L a.toNat →
     s'.mem.cells a = s.mem.cells a
-  perm : ∀ a : BitVec 64, s'.mem.perm a = s.mem.perm a
+  perm : ∀ a : BitVec 64, ¬ validAddr L a.toNat → s'.mem.perm a = s.mem.perm a
   sp : s'.sp = s.sp
 
-theorem Frame.refl (L : Layout) (s : State) : Frame L s s := ⟨fun _ _ _ => rfl, fun _ => rfl, rfl⟩
+theorem Frame.refl (L : Layout) (s : State) : Frame L s s :=
+  ⟨fun _ _ _ => rfl, fun _ _ => rfl, rfl⟩
 
 theorem Frame.trans {L : Layout} {s1 s2 s3 : State} (h12 : Frame L s1 s2) (h23 : Frame L s2 s3) :
     Frame L s1 s3 :=
   ⟨fun a ha hc => (h23.cells a ha hc).trans (h12.cells a ha hc),
-   fun a => (h23.perm a).trans (h12.perm a), h23.sp.trans h12.sp⟩
+   fun a ha => (h23.perm a ha).trans (h12.perm a ha), h23.sp.trans h12.sp⟩
 
 /-- Without entry points, the condition on them holds. -/
 theorem NoHooks.keep {L : Layout} {prog : Program} (hn : NoHooks L prog) : HooksKeep L prog :=
@@ -158,6 +166,9 @@ theorem move_inv {L : Layout} (hL : Fits L) {prog : Program} (hk : HooksKeep L p
   | step hs => exact step_inv hL hk h hs
   | install m hcells hperm hacc =>
     exact ⟨h.rb, h.rc, h.ra, h.rs, h.rt, h.lr, h.pc, h.mem.of_perm hperm, hacc⟩
+  | region m hcells =>
+    exact ⟨h.rb, h.rc, h.ra, h.rs, h.rt, h.lr, h.pc,
+      h.mem.of_outside hL fun a ha => perm_of_cells (hcells a ha), h.code.of_outside hL hcells⟩
   | host v => exact host_inv h v
 
 /-- A move that is not an entry into the nucleus leaves alone what `Frame`
@@ -169,9 +180,11 @@ theorem move_frame {L : Layout} (hL : Fits L) {prog : Program} {s s' : State}
   cases hm with
   | step hs =>
     obtain ⟨-, hc⟩ := step_exec_safe hL h hx hs
-    exact ⟨fun a ha _ => hc.cells a ha, hc.perm, hc.sp⟩
-  | install m hcells hperm hacc => exact ⟨fun a _ hc => hcells a hc, hperm, rfl⟩
-  | host v => exact ⟨fun _ _ _ => rfl, fun _ => rfl, rfl⟩
+    exact ⟨fun a ha _ => hc.cells a ha, fun a _ => hc.perm a, hc.sp⟩
+  | install m hcells hperm hacc => exact ⟨fun a _ hc => hcells a hc, fun a _ => hperm a, rfl⟩
+  | region m hcells =>
+    exact ⟨fun a ha _ => hcells a ha, fun a ha => perm_of_cells (hcells a ha), rfl⟩
+  | host v => exact ⟨fun _ _ _ => rfl, fun _ _ => rfl, rfl⟩
 
 /-- Safety of one move, without entry into the nucleus. -/
 theorem move_safe {L : Layout} (hL : Fits L) {prog : Program} (hn : NoHooks L prog)
@@ -180,10 +193,11 @@ theorem move_safe {L : Layout} (hL : Fits L) {prog : Program} (hn : NoHooks L pr
 
 /-- Safety over runs of the whole system. From a state that satisfies the
 invariant, whatever the tenant executes, whatever code the nucleus puts into
-the code cache in between as long as it is accepted code, and whenever the
-host overwrites `x18`: the invariant holds at the end, memory outside the
-tenant's region and the code cache is as it was, no permission has changed,
-and `sp` is where it was. -/
+the code cache in between as long as it is accepted code, whatever the
+nucleus does to the memory of the tenant's region, and whenever the host
+overwrites `x18`: the invariant holds at the end, memory outside the
+tenant's region and the code cache is as it was, no permission outside the
+tenant's region has changed, and `sp` is where it was. -/
 theorem run_safe {L : Layout} (hL : Fits L) {prog : Program} (hn : NoHooks L prog)
     {s s' : State} (h : Inv prog L s) (hr : Run prog L s s') : Inv prog L s' ∧ Frame L s s' := by
   induction hr with

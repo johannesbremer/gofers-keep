@@ -20,7 +20,7 @@ def exL : Layout :=
   { base := 68719476736, guard := 65536, guardMin := by decide,
     codeBase := 1099511627776, codeAligned := by decide }
 
-theorem exL_fits : Fits exL := ⟨by decide, by decide, by decide⟩
+theorem exL_fits : Fits exL := ⟨by decide, by decide, by decide, by decide⟩
 
 /-- Memory in which every word is `ret` (`0xD65F03C0`, little-endian), the
 region is readable and writable, the code cache readable and executable,
