@@ -124,7 +124,7 @@ its sandbox.
 
 | Guarantee | State |
 |---|---|
-| Confinement: code the checker accepts loads and stores only inside the tenant's region; an access to the guard zone or to unmapped memory of the region faults | Proven on a toy machine ([sfi/](../sfi)) and on the Arm64 engine's arm64 semantics ([sfi-arm64/](../sfi-arm64)), for a whitelist of 32 encodings. On arm64 the theorem covers what a step changes; reads are covered for loads only |
+| Confinement: code the checker accepts loads and stores only inside the tenant's region; an access to the guard zone or to unmapped memory of the region faults | Proven on a toy machine ([sfi/](../sfi)) and on the Arm64 engine's arm64 semantics ([sfi-arm64/](../sfi-arm64)), for a whitelist of 34 encodings. On arm64 the theorem covers what a step changes; reads are covered for loads only |
 | Control: accepted code runs only instructions of the code cache and leaves only through the nucleus's entry points | Same |
 | Code cache: only accepted instructions get in, at any time, in any interleaving with running tenant code | Same, for the model's `install`. That sandboxed code cannot write the cache is a host assumption |
 | Calls: the core checks every call from the sandbox, never panics, and refuses what is out of range | Proven for the current core ([refinement/](../refinement)). That its host calls touch only the tenant's own resources is not stated yet |
@@ -189,7 +189,7 @@ What that means for the existing proofs. None is deleted yet.
 | Part | Method |
 |---|---|
 | Checker rules | Lean: a toy machine in `sfi/`, and the Arm64 engine's model of the real instruction set in `sfi-arm64/` |
-| Checker code | Rust (`checker/`), translated by Aeneas and proven to decide as the Lean rules. Done for a whitelist of 32 encodings |
+| Checker code | Rust (`checker/`), translated by Aeneas and proven to decide as the Lean rules. Done for a whitelist of 34 encodings |
 | Trampolines | Machine-code proofs in the paper's style |
 | Nucleus core against its model | Proven with Aeneas, and tested on every `cargo test` |
 | Translator, shim, Sentry | Not proven. Tested |
@@ -367,7 +367,7 @@ proven end to end, on macOS on Apple Silicon first, since that is the
 machine at hand.
 
 1. **The checker for real instruction words.** Done. `checker/` takes
-   32-bit words and decides, for a whitelist of 32 encodings. The translator
+   32-bit words and decides, for a whitelist of 34 encodings. The translator
    rewrites everything, so the checker only has to accept what the
    translator emits, not everything a compiler emits. `sfi/Sfi/Word.lean`
    decodes the same words in Lean, and `refinement/CheckerProof/` proves
@@ -450,10 +450,35 @@ machine at hand.
    never executable. Which addresses the guest gets is decided by the
    untrusted supervisor.
 
+   Go programs run: the Go runtime with its threads, garbage collector and
+   timers. What that took, and what was decided on the way:
+   - **Guest threads on one host thread** (the open question above,
+     decided). The stubs around each entry into the nucleus leave the whole
+     guest thread in the tenant's memory: registers, stack pointer, flags.
+     The supervisor switches threads by copying that block. For the flags
+     the whitelist got two entries, `mrs` and `msr` of `nzcv`, with their
+     proofs; nothing else in the proven crate changed.
+   - **Time is the guest's own.** A count that moves with each entry into
+     the nucleus and jumps ahead when every thread waits. With that and the
+     one host thread, two runs of a program make the same system calls in
+     the same order (a test checks it). Real time has to come through the
+     gate later, as a mode.
+   - **Floating point and SIMD are emulated by the supervisor,** one trip
+     through the nucleus for each instruction. No new trusted code, and
+     slow. Which of them go onto the whitelist is to be decided by
+     measurement, instruction by instruction.
+   - **The 4 GiB region is enough for the Go runtime** in these programs:
+     its reservations of address space fit, because address space without
+     memory costs nothing here.
+   - The guest is told the CPU has no newer atomic instructions and no
+     AES, so the runtime takes its portable paths.
+
    Open:
-   - Floating-point and SIMD arithmetic: emulate in the translator, or put
-     on the whitelist with proofs. To decide when a program needs it.
-   - Files, time and the other system calls.
+   - Signals: delivery to guest threads. Go uses them to preempt goroutines.
+   - Real time and real randomness, through the gate.
+   - Files and the network.
+   - Speed: every block ends in the nucleus, and every floating-point
+     instruction goes there.
 5. **The entry code at machine-code level.** Done for the first entry and
    for an entry and back.
    `sfi-arm64/SfiArm64/Entry.lean` runs the entry slot and the 10

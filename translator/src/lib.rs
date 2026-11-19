@@ -98,6 +98,10 @@ pub const CTX_TP: u64 = CTX + 8 * 35;
 /// Guest address of the slot for the guest's flags, as the system register
 /// `nzcv` has them, while the guest is in the nucleus.
 pub const CTX_FLAGS: u64 = CTX + 8 * 36;
+/// Guest address of the slot that is not 0 between an exclusive load and
+/// the exclusive store that belongs to it. The supervisor does not give
+/// the turn to another thread in between.
+pub const CTX_EXCL: u64 = CTX + 8 * 37;
 /// Guest address of the SIMD and floating-point registers `v0` to `v31`,
 /// 16 bytes each.
 pub const CTX_V: u64 = CTX + 0x200;
@@ -1067,14 +1071,19 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         }
         return true;
     }
-    // Exclusive loads and stores, as plain ones. This is right while the
-    // guest has one thread.
+    // Exclusive loads and stores, as plain ones. The guest's threads run
+    // one at a time, so the pair is atomic if no other thread gets its turn
+    // in between. The load notes in the context block that a pair is open,
+    // and the store that it is closed; the supervisor looks there before
+    // it switches threads.
     // ldxr, ldaxr xt, [xn]
     if w & 0x3F7F_7C00 == 0x085F_7C00 {
         let size = fld(w, 30, 2);
         let b = o.base(rn, T1);
         o.guard(b);
         o.access(Kind::Load, size, rd, RA, 0);
+        o.mov_imm(T0, 1);
+        o.store_ctx(T0, CTX_EXCL);
         return true;
     }
     // stxr, stlxr ws, xt, [xn]
@@ -1083,6 +1092,7 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         let b = o.base(rn, T1);
         o.guard(b);
         o.access(Kind::Store, size, rd, RA, 0);
+        o.store_ctx(31, CTX_EXCL);
         // The store went through: ws := 0.
         let ws = rm;
         if ws != 31 {

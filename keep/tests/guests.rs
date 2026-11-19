@@ -127,6 +127,21 @@ fn the_go_runtime_at_work() {
     assert_eq!(run("gotest"), (Some(0), expected.into(), String::new()));
 }
 
+/// Eight goroutines add to one counter and swap another, 20,000 times
+/// each. An update lost between an exclusive load and its store would
+/// show in the sums.
+#[test]
+fn atomic_updates_are_not_lost() {
+    assert_eq!(
+        run("goatomic"),
+        (
+            Some(0),
+            "added: 160000 swapped: 480000\n".into(),
+            String::new()
+        )
+    );
+}
+
 /// The guest's threads take the same turns on every run: two runs make
 /// the same system calls with the same arguments and results, in the same
 /// order.

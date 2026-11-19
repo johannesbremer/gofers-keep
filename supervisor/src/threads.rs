@@ -16,7 +16,7 @@ use crate::Stop;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use checker::gate::{Gate, Host};
-use translator::{CTX_FLAGS, CTX_SP, CTX_TP, slot, vslot};
+use translator::{CTX_EXCL, CTX_FLAGS, CTX_SP, CTX_TP, slot, vslot};
 
 /// A thread's registers as words: `x0` to `x30`, the stack pointer, the
 /// thread pointer, the flags, and `v0` to `v31` in two words each.
@@ -101,6 +101,9 @@ pub struct Thread {
 const TICK: u64 = 500;
 /// After this many entries into the nucleus another thread gets its turn.
 const SLICE: u32 = 2000;
+/// For so many more entries a thread keeps its turn while it has an
+/// exclusive load without its store.
+const PATIENCE: u32 = 64;
 
 const ETIMEDOUT: u64 = 110;
 
@@ -255,6 +258,13 @@ impl Threads {
                     self.slice = 0;
                     self.wake_due();
                 }
+                return Ok(());
+            }
+            // Not between an exclusive load and the store that belongs to
+            // it: the pair has to stay atomic. A thread that leaves a pair
+            // open is waited for a little while only.
+            let open = gate.read(CTX_EXCL).is_some_and(|x| x != 0);
+            if open && self.slice < SLICE + PATIENCE {
                 return Ok(());
             }
         }

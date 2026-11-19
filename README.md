@@ -6,12 +6,18 @@ container cannot leave its sandbox. Each tenant runs under its own gVisor
 Sentry inside a software sandbox, and a small proven nucleus stands between
 the sandbox and the host. The design is in [docs/DESIGN.md](docs/DESIGN.md).
 
-Nothing runs a container yet. Small programs do run, in assembly and in C
-with a C library (musl, linked statically), as a compiler emits them:
+Nothing runs a container yet. Programs do run: in assembly, in C with a C
+library (musl, linked statically), and in Go, with the Go runtime's threads,
+garbage collector and timers:
 
 ```console
-$ keep/target/debug/keep guest/out/mhello     # a static arm64 Linux program, on macOS
+$ keep/target/release/keep guest/out/mhello     # static arm64 Linux programs, on macOS
 Hello from musl! 1 argument(s), the first is "guest/out/mhello".
+$ keep/target/release/keep guest/out/gotest
+sums: [500500 2001000 4501500 8002000 12502500 18003000 24503500 32004000]
+counter: 40000
+garbage: 9999500000
+...
 ```
 
 Its code is rewritten by an untrusted translator, every word of the result
@@ -49,31 +55,31 @@ is older still and not connected to the core.
 | Path | What it is | Status |
 |---|---|---|
 | `sfi/Sfi/Rules.lean`, `Machine.lean` | Toy arm64 machine (15 instruction forms), a checker that judges each instruction on its own, and the proof that checked code stays in its sandbox over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only |
-| `sfi/Sfi/Word.lean`, `WordTest.lean` | The checker on real 32-bit instruction words, for a whitelist of 32 encodings; tested against 76 words from a real assembler | Checked by Lean |
+| `sfi/Sfi/Word.lean`, `WordTest.lean` | The checker on real 32-bit instruction words, for a whitelist of 34 encodings; tested against 81 words from a real assembler | Checked by Lean |
 | `tools/sfi_mutants.py` | Drops or weakens one checker rule at a time (36 mutants) and expects the proof to fail | All 36 fail |
 | `sfi/CheckerOracle.lean` | The word-level rules compiled to a program | Built by `lake build` |
 | `checker/` | Rust checker: `accepts_word(layout, address, word)`. `no_std`, no allocation, no `unsafe` | `cargo test` passes |
 | `checker/tests/model.rs` | Runs 240k instruction words (biased towards the whitelist and the reserved registers) through the checker and through the oracle, under four layouts | Passes, about 1 s |
 | `refinement/Checker/` | The Rust checker translated to Lean by Aeneas. Generated and checked in | Type-checks; no axioms added |
 | `refinement/CheckerProof/` | Proof that the translated checker never panics and decides as `Sfi.acceptsWord` | Checked by Lean, no `sorry`, same three axioms |
-| `tools/checker_mutants.py` | Puts one bug at a time into the checker, the layout constructor, `may_install`, `in_code`, the gate and its memory setup (69 mutants) and expects both the tests and the proof to fail | All 69 fail both |
-| `sfi-arm64/` | The checker on real instruction words (`Sfi.acceptsWord`) against the Arm64 verification engine: its decoder agrees with the engine's on all 32 whitelist entries, and accepted code stays in its sandbox on the engine's arm64 semantics, over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only (the build fails otherwise) |
+| `tools/checker_mutants.py` | Puts one bug at a time into the checker, the layout constructor, `may_install`, `in_code`, the gate and its memory setup (72 mutants) and expects both the tests and the proof to fail | All 72 fail both |
+| `sfi-arm64/` | The checker on real instruction words (`Sfi.acceptsWord`) against the Arm64 verification engine: its decoder agrees with the engine's on all 34 whitelist entries, and accepted code stays in its sandbox on the engine's arm64 semantics, over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only (the build fails otherwise) |
 | `refinement/CheckerProof/Arm64.lean` | The two results joined (`rust_run_safe`): confinement on the engine's arm64 semantics for runs in which the nucleus writes a word into the code cache only after the Rust checker returned `true` for it | Checked by Lean in one session with both proofs, no `sorry`, same three axioms (the build fails otherwise) |
 | `checker/src/gate.rs` | The gate. `setup` is the only way to make one: it reserves the region and the code cache, checks where the host put them, and writes the nucleus's page of machine code (the entry code, the way out, the prologue and the start code, 45 words that are constants of this file) and the entry slot. After that the gate is the only way to write to the code cache (`install`, which asks the checker and never touches the entry slot), to the tenant's region (`read`, `write`, `output`), to give the tenant memory and take it away (`map`, `unmap`), and to choose where sandboxed code starts and goes on (`start`, `resume`). Untrusted code holds a gate and has nothing else | `cargo test` passes |
 | `refinement/CheckerProof/Gate.lean` | Proof that whatever is called on the gate, in any order and with any arguments, the invariant of the sandbox proof holds afterwards (`calls_keep`, `start_inv`, `resume_inv`). The host layer behind the gate is an assumption (`HostOk`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
 | `refinement/CheckerProof/Setup.lean` | Proof of the memory setup (`setup_spec`): a gate from `Gate::setup` has a layout of the rules, and memory is as the run theorems assume. `page_words` proves that the 45 words of the Rust constant are the words the machine-code proofs are about. What the host layer's calls do during setup is an assumption (`SetupOk`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
 | `refinement/CheckerProof/WholeRun.lean` | One theorem about a whole run (`keep_run`), from a gate that `Gate::setup` made to the return to the host: every state of every run is in sandboxed code with the invariant, stopped there, at the handler, back in the host with its registers, or on the nucleus's page on the way to one of these | Checked by Lean in one session with all the proofs it joins, no `sorry`, same three axioms (the build fails otherwise) |
 | `tools/run_mutants.py` | Weakens one assumption of the whole-run theorem at a time, or lets the model of a run do more (23 mutants), and expects the proof to fail | All 23 fail |
-| `translator/` | Rewrites guest arm64 code, a block at a time, into code the checker accepts. Untrusted; Rust without `unsafe` and without the standard library | `cargo test` passes: for 200k random guest blocks the checker accepts every emitted word |
-| `supervisor/` | Loads the program (ELF reader, initial stack), finds or translates the block for a guest address, and emulates the guest's system calls: output, `exit`, and memory (`brk`, `mmap`, `munmap`, `mprotect`). Untrusted; Rust without `unsafe` and without the standard library, acts only through the gate | `cargo test` passes; also tested through `keep/` |
-| `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. What is trusted and not proven is here: the host layer (the host's system calls for memory and output, as the gate asks), the handler the entry code calls, the call of the prologue, and the fault handler. No machine code is written here any more | `cargo test` passes in the debug and the optimised build: eleven guest programs run, and the gate's setup and `install` are tried on real memory |
+| `translator/` | Rewrites guest arm64 code, a block at a time, into code the checker accepts, and makes the stubs that move the guest's registers, stack pointer and flags to the tenant's own memory and back around each entry into the nucleus. Floating-point and SIMD instructions it sends to the supervisor. Untrusted; Rust without `unsafe` and without the standard library | `cargo test` passes: for 200k random guest blocks, and for the stubs, the checker accepts every emitted word |
+| `supervisor/` | Loads the program (ELF reader, initial stack), finds or translates the block for a guest address, emulates the guest's system calls and its floating-point and SIMD instructions, and runs the guest's threads one at a time on the sandbox's one host thread, with a clock of its own. Untrusted; Rust without `unsafe` and without the standard library, acts only through the gate | `cargo test` passes (the address space; floating point against the machine's own, 600k cases); also tested through `keep/` |
+| `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. What is trusted and not proven is here: the host layer (the host's system calls for memory and output, as the gate asks), the handler the entry code calls, the call of the prologue, and the fault handler. No machine code is written here any more | `cargo test` passes in the debug and the optimised build: fifteen tests with guest programs pass, and the gate's setup and `install` are tried on real memory |
 | `sfi-arm64/SfiArm64/EntryCode.lean` | The instruction words of the nucleus's page: the entry code (10), the way out (13), the prologue (11) and the start code (8), and the word of the entry slot | Proven equal to the Rust constants the setup writes (`page_words`, `slot_word`) |
 | `sfi-arm64/SfiArm64/Entry.lean` | The entry code and the start code run on the engine's arm64 semantics: from the entry slot to the call of the handler (`entry_call`), from its return back into the sandbox (`entry_return`), that an entry into the nucleus and back keeps the invariant if the handler does its part (`entry_inv`), and what the start code does to the registers (`start_run`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
 | `sfi-arm64/SfiArm64/Exit.lean` | The rest of the machine code run on the engine: the prologue saves the host's registers and the start code follows (`enter_run`); the way out loads them and returns to the host (`exit_run`); a handler that returned 0 leads to the way out (`leave_run`). Each also says that the machine stays on the nucleus's page meanwhile | Checked by Lean, same three axioms (the build fails otherwise) |
 | `sfi-arm64/SfiArm64/Setup.lean` | The memory setup on the machine's memory (`ready_of_setup`): after the reservations and the three writes, memory has the layout's permissions, an empty code cache with the entry slot, and the page as the proofs above assume it | Checked by Lean, same three axioms (the build fails otherwise) |
 | `refinement/CheckerProof/Entry.lean` | Machine code and Rust in one theorem each: an entry into the nucleus and back keeps the invariant (`gate_entry_inv`), and the start code run with the gate's `start` values reaches a state that satisfies it (`gate_start_inv`) | Checked by Lean in one session with both proofs, same three axioms |
-| `guest/` | Guest programs in arm64 assembly, in C without a C library, and in C with musl (`guest/musl/`), built as static Linux executables by `guest/build.sh` | Built by the tests of `keep/` |
-| `tools/sfi_arm64_mutants.py` | Drops or weakens one checker rule, one whitelist entry or one layout assumption at a time, lets the nucleus do more to memory, puts another instruction into the nucleus's machine code, or assumes less of the handler, the stack and the memory setup (105 mutants), and expects the proof in `sfi-arm64/` to fail | All 105 fail |
+| `guest/` | Guest programs in arm64 assembly, in C without a C library, in C with musl (`guest/musl/`) and in Go (`guest/go/`), built as static Linux executables by `guest/build.sh` | Built by the tests of `keep/` |
+| `tools/sfi_arm64_mutants.py` | Drops or weakens one checker rule, one whitelist entry or one layout assumption at a time, lets the nucleus do more to memory, puts another instruction into the nucleus's machine code, or assumes less of the handler, the stack and the memory setup (108 mutants), and expects the proof in `sfi-arm64/` to fail | All 108 fail |
 | `abi/abi.json` | Machine-readable contract, generated from `CALLS` and checked in | Drift-checked by a test |
 | `contract/` | Rust crate: `CALLS`, table-driven `decode`, `Call`, the `HostAbi` trait, `dispatch` | `cargo test` passes |
 | `contract/tests/isolation.rs` | Toy nucleus fuzzed with 200k random raw calls from other tenants; checks `Inv` and the victim's view after each call | Passes |
@@ -94,7 +100,7 @@ All tools come from one pinned environment. Install [Nix](https://nixos.org)
 with flakes enabled, then:
 
 ```sh
-nix develop                             # Lean, Rust, Charon, Aeneas, and the guest toolchain with musl, at pinned versions
+nix develop                             # Lean, Rust, Charon, Aeneas, and the guest toolchain with musl and Go, at pinned versions
 
 cd keep && cargo test                   # build the guest programs and run them in the sandbox
 cd keep && cargo test --release         # the same with the optimised build
@@ -168,7 +174,7 @@ For every address and every 32-bit word, the Rust function does not panic
 and returns what the rules say. `LayoutRel` says the Rust layout has the
 same three numbers as the rules' layout and that the code cache does not
 wrap around the end of the address space. `Sfi.acceptsWord` decodes the word
-with a whitelist of 32 arm64 encodings (`sfi/Sfi/Word.lean`) and applies the
+with a whitelist of 34 arm64 encodings (`sfi/Sfi/Word.lean`) and applies the
 rules to the result.
 
 Two more Rust functions are proven with it (`refinement/CheckerProof/Layout.lean`):
@@ -355,7 +361,10 @@ What the guest programs in `guest/` show:
 | `fault` | Stores through the pointer `0xfffffffffffff000`. Only the low 32 bits count, so the store lands in its own region and faults there |
 | `guard` | Loads past the end of the region with the largest offset an instruction can carry, hits the guard zone and faults |
 | `wild`, `odd` | Jump to an address without memory, and into the middle of an instruction. Both stop the program |
-| `unsupported` | Uses floating-point arithmetic. The translator does not know the instruction; the checker would refuse it anyway |
+| `gohello` | Go: `println`. The Go runtime starts: its heap, its signal handlers, two more threads, floating point and SIMD in its start-up code |
+| `gotest` | Go: eight goroutines over a channel, four on one mutex, fifty rounds of garbage for the collector, a map, sorting, formatted floating point, a fused multiply-add, a timer. The output is what the program prints natively, and two runs make the same system calls in the same order |
+| `goatomic` | Go: eight goroutines add to one counter and swap another, 160,000 times in all. No update is lost |
+| `unsupported` | Reads a system register that says which CPU this is. The translator does not know the instruction; the checker would refuse it anyway |
 
 How far the proof reaches into this program. `keep_run`
 (`refinement/CheckerProof/WholeRun.lean`) is one theorem about a whole run.
@@ -431,19 +440,39 @@ Where the theorem's model of a run is narrower than the real process:
 
 What the run does not have yet:
 
-- **Threads.** One thread; the registers kept in memory are at one fixed
-  place in the region.
-- **Most of Linux.** The supervisor emulates `write`, `writev`, `exit`,
-  `set_tid_address`, `ioctl` (as "not a terminal"), and memory: `brk`,
-  `mmap` without a file, `munmap`, `mprotect`. There are no files. Memory
-  the guest has is readable and writable whatever protection it asked for;
-  only `PROT_NONE` is kept, as address space without memory.
-- **Floating-point and SIMD arithmetic.** The SIMD registers live in the
-  tenant's memory, and the translator emulates the instructions that only
-  move them, which is what a C library's start-up code, `memset` and
-  `printf` need. Arithmetic on them stops the program.
-- **Atomic instructions are not atomic.** Exclusive loads and stores are
-  translated as plain ones, which is right for one thread only.
+- **Parallel threads.** The guest's threads all run on the one host
+  thread of the sandbox, one at a time. The untrusted supervisor switches
+  between them when a thread enters the nucleus, which every block of
+  translated code does at its end. So the theorem's machine, one thread of
+  execution, is still the machine that runs, and a run can be repeated
+  exactly. There is no parallelism inside a tenant.
+- **Real time and real randomness.** The guest's clock moves with its own
+  steps, and jumps ahead when every thread waits for it. `getrandom`
+  gives the same bytes on every run. Both are right for repeatable tests
+  and wrong for real use; the real ones have to come through the gate.
+- **Signals.** The guest can install handlers and block signals. None is
+  delivered yet, so Go cannot preempt a goroutine that loops without a
+  function call.
+- **Most of Linux.** The supervisor emulates what the Go runtime and a C
+  library need to start and to run in memory: output, `exit`, memory
+  (`brk`, `mmap` without a file, `munmap`, `mprotect`), threads (`clone`,
+  `futex`, `nanosleep`, `sched_yield`), time, a poller with an event
+  counter (`epoll`, `eventfd`), and signal bookkeeping. There are no files
+  and no network. Memory the guest has is readable and writable whatever
+  protection it asked for; only `PROT_NONE` is kept, as address space
+  without memory.
+- **Fast floating point and SIMD.** These instructions are not on the
+  whitelist. The translator sends the guest to the supervisor for each of
+  them, which emulates it on the guest's registers in the tenant's memory
+  (tested against the machine's own arithmetic). That is correct and
+  slow. An instruction that matters for speed can go onto the whitelist,
+  with its proof. Not emulated: half precision, and SIMD instructions the
+  programs so far did not use.
+- **The newer atomic instructions and AES.** The guest is told the CPU has
+  neither, so the Go runtime uses exclusive loads and stores. Those are
+  translated as plain ones. That is right because the guest's threads run
+  one at a time and the supervisor does not switch between an exclusive
+  load and the store that belongs to it.
 - **Speed.** Every branch goes through the nucleus; blocks are not linked.
 
 ## The core's model: main result
@@ -540,9 +569,10 @@ first limit and the 64-bit wrap-around, for the whitelist of `Word.lean`):
   never change code. On a real host that is a memory-protection fact.
 - **One thread.** Other cores appear only as instructions being installed
   between steps.
-- **A whitelist of 32 encodings.** The integer arithmetic of arm64 in
+- **A whitelist of 34 encodings.** The integer arithmetic of arm64 in
   64-bit and 32-bit forms, loads and stores with one addressing mode,
-  branches. No floating point or SIMD, no exclusives, no system registers.
+  branches, and the flags read into a register and written from one. No
+  floating point or SIMD, no exclusives, no other system register.
   Pairs and the other addressing modes are not on it either: the
   translator builds them.
 - **The toy has no nucleus.** Entering the nucleus, the memory setup and
@@ -559,8 +589,9 @@ Of the sandbox proof on real arm64 semantics (`sfi-arm64/`):
   change. Only `load_in_region` speaks about reads: a load that does not
   fault reads bytes of the tenant's region. There is no theorem that the
   state after a step is independent of the nucleus's memory.
-- **The whitelist only.** 32 encodings. No SIMD or floating point, no
-  load or store of pairs, no exclusives, no system registers.
+- **The whitelist only.** 34 encodings. No SIMD or floating point, no
+  load or store of pairs, no exclusives, and of the system registers only
+  the flags.
 - **One thread**, as on the toy. `x18` is an ordinary register of the
   engine; the host overwriting it is a move of `Run`.
 - **What the nucleus does when entered is an assumption of `run_inv`**
