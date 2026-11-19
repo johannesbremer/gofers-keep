@@ -86,7 +86,8 @@ pub const CTX_PC: u64 = CTX + 8 * 32;
 pub const CTX_SP: u64 = CTX + 8 * 31;
 /// Guest address of the slot that says why the nucleus was entered: 0 for
 /// a system call, 1 to continue at `CTX_PC`, 2 for an instruction that is
-/// not translated, 3 for an instruction the supervisor is to emulate.
+/// not translated, 3 for an instruction the supervisor is to emulate, 4
+/// after a fault in translated code.
 pub const CTX_KIND: u64 = CTX + 8 * 33;
 /// Guest address of the slot for the block to continue in, as the index of
 /// its first word in the code cache. Written by the supervisor, read by
@@ -530,24 +531,39 @@ pub fn translate(
     at: u64,
     entries: &Entries,
 ) -> Vec<u32> {
+    translate_block(read, pc, at, entries).0
+}
+
+/// As [`translate`], and with the words also where the code for each guest
+/// instruction starts: entry `i` is the index of the first word for the
+/// instruction at `pc + 4 * i`. With it, an address in the translated code
+/// can be traced back to the guest instruction it belongs to.
+pub fn translate_block(
+    read: &mut dyn FnMut(u64) -> Option<u32>,
+    pc: u64,
+    at: u64,
+    entries: &Entries,
+) -> (Vec<u32>, Vec<u32>) {
     let mut o = Out {
         words: Vec::new(),
         at,
         entries: *entries,
     };
+    let mut starts = Vec::new();
     let mut pc = pc;
     for _ in 0..MAX_BLOCK {
+        starts.push(o.words.len() as u32);
         let Some(w) = read(pc) else {
             unsupported(&mut o, pc);
-            return o.words;
+            return (o.words, starts);
         };
         if !instruction(&mut o, pc, w) {
-            return o.words;
+            return (o.words, starts);
         }
         pc = pc.wrapping_add(4);
     }
     o.exit_to(pc);
-    o.words
+    (o.words, starts)
 }
 
 /// Does the translator know the guest instruction word `w`? For tools that
@@ -780,10 +796,12 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
             } else {
                 o.add_imm(T1, b, imm);
                 o.guard(T1);
+                o.access(k, size, rd, RA, 0);
+                // The base changes only when the access went through, so
+                // that a fault leaves the guest's registers as they were.
                 if pre {
                     o.set_base(rn, T1);
                 }
-                o.access(k, size, rd, RA, 0);
             }
             return true;
         }
@@ -826,12 +844,12 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         } else {
             o.add_imm(T1, b, imm);
             o.guard(T1);
-            if pre {
-                o.set_base(rn, T1);
-            }
         }
         o.access(k, size, rd, RA, 0);
         o.access(k, size, rt2, RA, step);
+        if pre {
+            o.set_base(rn, T1);
+        }
         if post {
             let b = o.base(rn, T1);
             o.add_imm(T1, b, imm);
@@ -883,10 +901,10 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         } else {
             o.add_imm(T1, b, imm);
             o.guard(T1);
+            o.vaccess(is_load, scale, rd, 0);
             if pre {
                 o.set_base(rn, T1);
             }
-            o.vaccess(is_load, scale, rd, 0);
         }
         return true;
     }
@@ -914,12 +932,12 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         } else {
             o.add_imm(T1, b, imm);
             o.guard(T1);
-            if pre {
-                o.set_base(rn, T1);
-            }
         }
         o.vaccess(is_load, scale, rd, 0);
         o.vaccess(is_load, scale, rt2, 1 << scale);
+        if pre {
+            o.set_base(rn, T1);
+        }
         if post {
             let b = o.base(rn, T1);
             o.add_imm(T1, b, imm);

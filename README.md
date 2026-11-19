@@ -69,10 +69,10 @@ is older still and not connected to the core.
 | `refinement/CheckerProof/Gate.lean` | Proof that whatever is called on the gate, in any order and with any arguments, the invariant of the sandbox proof holds afterwards (`calls_keep`, `start_inv`, `resume_inv`). The host layer behind the gate is an assumption (`HostOk`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
 | `refinement/CheckerProof/Setup.lean` | Proof of the memory setup (`setup_spec`): a gate from `Gate::setup` has a layout of the rules, and memory is as the run theorems assume. `page_words` proves that the 45 words of the Rust constant are the words the machine-code proofs are about. What the host layer's calls do during setup is an assumption (`SetupOk`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
 | `refinement/CheckerProof/WholeRun.lean` | One theorem about a whole run (`keep_run`), from a gate that `Gate::setup` made to the return to the host: every state of every run is in sandboxed code with the invariant, stopped there, at the handler, back in the host with its registers, or on the nucleus's page on the way to one of these | Checked by Lean in one session with all the proofs it joins, no `sorry`, same three axioms (the build fails otherwise) |
-| `tools/run_mutants.py` | Weakens one assumption of the whole-run theorem at a time, or lets the model of a run do more (23 mutants), and expects the proof to fail | All 23 fail |
+| `tools/run_mutants.py` | Weakens one assumption of the whole-run theorem at a time, or lets the model of a run do more (24 mutants), and expects the proof to fail | All 24 fail |
 | `translator/` | Rewrites guest arm64 code, a block at a time, into code the checker accepts, and makes the stubs that move the guest's registers, stack pointer and flags to the tenant's own memory and back around each entry into the nucleus. Floating-point and SIMD instructions it sends to the supervisor. Untrusted; Rust without `unsafe` and without the standard library | `cargo test` passes: for 200k random guest blocks, and for the stubs, the checker accepts every emitted word |
 | `supervisor/` | Loads the program (ELF reader, initial stack), finds or translates the block for a guest address, emulates the guest's system calls and its floating-point and SIMD instructions, and runs the guest's threads one at a time on the sandbox's one host thread, with a clock of its own. Untrusted; Rust without `unsafe` and without the standard library, acts only through the gate | `cargo test` passes (the address space; floating point against the machine's own, 600k cases); also tested through `keep/` |
-| `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. What is trusted and not proven is here: the host layer (the host's system calls for memory and output, as the gate asks), the handler the entry code calls, the call of the prologue, and the fault handler. No machine code is written here any more | `cargo test` passes in the debug and the optimised build: seventeen tests with guest programs pass, and the gate's setup and `install` are tried on real memory |
+| `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. What is trusted and not proven is here: the host layer (the host's system calls for memory and output, as the gate asks), the handler the entry code calls, the call of the prologue, and the fault handler. No machine code is written here any more | `cargo test` passes in the debug and the optimised build: nineteen tests with guest programs pass, and the gate's setup and `install` are tried on real memory |
 | `sfi-arm64/SfiArm64/EntryCode.lean` | The instruction words of the nucleus's page: the entry code (10), the way out (13), the prologue (11) and the start code (8), and the word of the entry slot | Proven equal to the Rust constants the setup writes (`page_words`, `slot_word`) |
 | `sfi-arm64/SfiArm64/Entry.lean` | The entry code and the start code run on the engine's arm64 semantics: from the entry slot to the call of the handler (`entry_call`), from its return back into the sandbox (`entry_return`), that an entry into the nucleus and back keeps the invariant if the handler does its part (`entry_inv`), and what the start code does to the registers (`start_run`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
 | `sfi-arm64/SfiArm64/Exit.lean` | The rest of the machine code run on the engine: the prologue saves the host's registers and the start code follows (`enter_run`); the way out loads them and returns to the host (`exit_run`); a handler that returned 0 leads to the way out (`leave_run`). Each also says that the machine stays on the nucleus's page meanwhile | Checked by Lean, same three axioms (the build fails otherwise) |
@@ -344,9 +344,15 @@ Silicon, as an ordinary process: no VM, no special rights.
    branches to the way out, also on the nucleus's page: it loads the host's
    registers from the stack and returns from the host's call of the
    prologue.
-8. **Faults.** A fault with the program counter in the code cache ends the
-   program: the fault handler sends the thread to the way out. It runs on
-   the nucleus's stack, because sandboxed code never moves `sp`.
+8. **Faults.** The fault handler runs on the nucleus's stack, because
+   sandboxed code never moves `sp`. For a fault with the program counter in
+   the code cache it sends the thread on, with its registers as they were,
+   to one of two places. One is a stub of translated code, at an address
+   the gate's `resume` gave: the stub saves the guest's registers like any
+   block that enters the nucleus, and the supervisor then tells the guest,
+   as the signal Linux would send. The other is the way out, which ends
+   the program: for a fault in the stub itself, or when the guest has no
+   handler.
 
 What the guest programs in `guest/` show:
 
@@ -365,6 +371,8 @@ What the guest programs in `guest/` show:
 | `gotest` | Go: eight goroutines over a channel, four on one mutex, fifty rounds of garbage for the collector, a map, sorting, formatted floating point, a fused multiply-add, a timer. The output is what the program prints natively, and two runs make the same system calls in the same order |
 | `signal` | C with musl: a handler runs and returns with the registers as they were; a blocked signal arrives when it is unblocked, on the alternate stack; an ignored one does nothing; one without a handler ends the program |
 | `gopreempt` | Go: a goroutine spins without calling a function, and the runtime takes the processor back from it with a signal |
+| `segv` | C with musl: a load faults, and the handler is told the address and jumps out; another handler changes the interrupted registers and returns; a fault without a handler ends the program |
+| `gonil` | Go: a nil pointer becomes a panic, and the program recovers from it, twice |
 | `goatomic` | Go: eight goroutines add to one counter and swap another, 160,000 times in all. No update is lost |
 | `unsupported` | Reads a system register that says which CPU this is. The translator does not know the instruction; the checker would refuse it anyway |
 
@@ -378,7 +386,8 @@ the gate's `start`. From there a run is any sequence of these moves:
   cache;
 - the handler runs: untrusted code calls the gate as it likes, and the
   handler returns an address that the gate's `resume` gave, or 0;
-- a thread that stopped in sandboxed code continues at the way out;
+- a thread that stopped in sandboxed code continues at the way out, or in
+  sandboxed code at an address that the gate's `resume` gave;
 - the host overwrites `x18` while sandboxed code runs.
 
 The theorem says that every state of every such run is one of:
@@ -410,7 +419,7 @@ The table says what the theorem rests on.
 | The host layer does what the gate asks: reserved region memory cannot be accessed; reserved code memory is zero, executable, and written only through the gate; mapping changes the region only | `keep/src/host.rs`, about 200 lines with `unsafe`, on macOS | Assumed (`SetupOk`, `HostOk`), tested |
 | The handler returns the address the gate's `resume` gave, or 0; keeps `sp` and `x25` to `x28` as the host's calling convention says; and changes the memory the theorem is about only through the gate | About ten lines of Rust in `keep/`, compiled, and the supervisor behind them | Assumed (`Handled`; the Rust compiler) |
 | The host calls the prologue with the gate's `start` values, with 176 bytes of stack below `sp` that lie outside the region and the code cache | A call through a function pointer in `keep/`, compiled | Assumed (the Rust compiler), tested in the debug and the optimised build |
-| A thread that stopped in sandboxed code continues at the way out, with nothing else changed | The fault handler in `keep/`, about 25 lines, and macOS's delivery of the fault | Assumed (`Move.fault`), tested |
+| A thread that stopped in sandboxed code continues, with nothing else changed, at the way out or at the address the gate's `resume` gave for the supervisor's fault stub | The fault handler in `keep/`, about 40 lines, and macOS's delivery of the fault | Assumed (`Move.fault`, `Move.refault`), tested |
 | Untrusted code can do nothing but call the gate | Rust: no `unsafe` and no standard library in translator and supervisor (so no files, network, clock or threads to call), private fields | Assumed (the Rust compiler); `tools/no_std_check.sh` builds them for a target without a standard library |
 | The CPU behaves as the engine's model | Hardware | Assumed by design |
 
@@ -452,15 +461,14 @@ What the run does not have yet:
   steps, and jumps ahead when every thread waits for it. `getrandom`
   gives the same bytes on every run. Both are right for repeatable tests
   and wrong for real use; the real ones have to come through the gate.
-- **Faults as signals.** A signal that is sent (`kill`, `tkill`, `tgkill`)
-  is delivered: when its thread next has its turn, the supervisor builds
-  the frame Linux builds on arm64 on the thread's stack and continues in
-  the handler, and `rt_sigreturn` continues with what the frame then
-  holds. That is how Go preempts a goroutine. A fault in sandboxed code is
-  not turned into a signal: it still ends the program. So a nil pointer in
-  a Go program kills it instead of raising a panic, and code that recovers
-  from faults on purpose, as gVisor's copies from application memory do,
-  cannot run yet.
+- **Exact registers at a fault.** A fault in the guest's code is its
+  signal: the supervisor finds the guest instruction that the faulting
+  translated code belongs to, and the handler gets the registers as they
+  were before that instruction. One translated instruction can be several
+  host instructions, though. Where a guest instruction changes a register
+  and then touches memory in a way the translator had to split, a handler
+  may see the register already changed. Base registers with write-back
+  are handled: they change only after the access went through.
 - **Most of Linux.** The supervisor emulates what the Go runtime and a C
   library need to start and to run in memory: output, `exit`, memory
   (`brk`, `mmap` without a file, `munmap`, `mprotect`), threads (`clone`,

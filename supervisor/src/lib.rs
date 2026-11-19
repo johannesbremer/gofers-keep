@@ -43,9 +43,9 @@ use translator::{CTX_KIND, CTX_NEXT, CTX_PC, CTX_SP, Entries, slot};
 pub enum Stop {
     /// The program called `exit`.
     Exit(i32),
-    /// A load, store or instruction of the sandbox faulted. `addr` is the
-    /// address it touched, as a guest address if it lies in the region or
-    /// its guard zone. Reported by the host layer, not by the supervisor.
+    /// A load, store or instruction of the sandbox faulted, and the guest
+    /// has no handler for it. `addr` is the address it touched, as a guest
+    /// address if it lies in the region or its guard zone.
     Fault {
         signal: i32,
         addr: u64,
@@ -77,6 +77,15 @@ pub struct Supervisor {
     /// Guest address of a block's first instruction to its address in the
     /// code cache.
     blocks: BTreeMap<u64, u64>,
+    /// The blocks by their address in the code cache, to find the guest
+    /// instruction that a piece of translated code belongs to.
+    spans: BTreeMap<u64, Span>,
+    /// The stub a thread is sent to after a fault in translated code, and
+    /// the address behind it.
+    fault_stub: (u64, u64),
+    /// The fault the host layer reported, until the thread arrives from the
+    /// fault stub.
+    fault: Option<Fault>,
     /// The guest's address space.
     memory: Memory,
     /// The guest's system calls, if they are to be noted: number, the first
@@ -91,6 +100,29 @@ pub struct Supervisor {
     random: u64,
     /// The guest's open descriptors, apart from the three standard streams.
     files: BTreeMap<u64, File>,
+}
+
+/// A block of translated code.
+struct Span {
+    /// Guest address of its first instruction.
+    pc: u64,
+    /// For each guest instruction, the index of the first word of its code.
+    starts: alloc::vec::Vec<u32>,
+    /// How many words it has.
+    len: u32,
+}
+
+/// A fault in translated code, as the host layer saw it.
+#[derive(Clone, Copy, Debug)]
+pub struct Fault {
+    /// The host's signal.
+    pub signal: i32,
+    /// The address that was touched: a guest address if it lies in the
+    /// region or its guard zone.
+    pub addr: u64,
+    pub in_region: bool,
+    /// Code-cache address of the instruction that faulted.
+    pub pc: u64,
 }
 
 /// What a descriptor of the guest stands for.
@@ -151,6 +183,9 @@ impl Supervisor {
             restore: 0,
             next: slot + 4,
             blocks: BTreeMap::new(),
+            spans: BTreeMap::new(),
+            fault_stub: (0, 0),
+            fault: None,
             memory,
             trace: None,
             threads: Threads::new(),
@@ -166,6 +201,9 @@ impl Supervisor {
         s.entries.unsupported = s.place(gate, &translator::save_stub(at, 2, slot))?;
         let at = s.next;
         s.entries.emulate = s.place(gate, &translator::save_stub(at, 3, slot))?;
+        let at = s.next;
+        s.place(gate, &translator::save_stub(at, 4, slot))?;
+        s.fault_stub = (at, s.next);
         s.restore = s.place(gate, &translator::restore_stub())?;
         Ok(s)
     }
@@ -201,7 +239,7 @@ impl Supervisor {
         if let Some(a) = self.blocks.get(&pc) {
             return Ok(*a);
         }
-        let words = translator::translate(
+        let (words, starts) = translator::translate_block(
             &mut |g| Self::read_u32(gate, g),
             pc,
             self.next,
@@ -209,7 +247,86 @@ impl Supervisor {
         );
         let at = self.place(gate, &words)?;
         self.blocks.insert(pc, at);
+        let len = words.len() as u32;
+        self.spans.insert(at, Span { pc, starts, len });
         Ok(at)
+    }
+
+    /// The stub to send a thread to after a fault in translated code: its
+    /// code-cache address, and the address behind it. It saves the thread
+    /// as the fault left it and enters the nucleus.
+    pub fn fault_stub(&self) -> (u64, u64) {
+        self.fault_stub
+    }
+
+    /// The host layer reports a fault in translated code. The thread is on
+    /// its way to the fault stub.
+    pub fn faulted(&mut self, fault: Fault) {
+        self.fault = Some(fault);
+    }
+
+    /// The guest address of the instruction whose translated code has the
+    /// code-cache address `at` in it.
+    fn guest_pc(&self, at: u64) -> Option<u64> {
+        let (start, span) = self.spans.range(..=at).next_back()?;
+        let word = u32::try_from((at - start) / 4).ok()?;
+        if word >= span.len {
+            return None;
+        }
+        let i = span.starts.partition_point(|s| *s <= word).checked_sub(1)?;
+        Some(span.pc + 4 * i as u64)
+    }
+
+    /// A thread faulted in translated code and came here through the fault
+    /// stub, so its registers are in the context block as the fault left
+    /// them. If the guest has a handler for the signal Linux would send,
+    /// the thread goes on in it; the result is where. Otherwise the fault
+    /// ends the program.
+    fn fault<H: Host>(&mut self, gate: &mut Gate<H>) -> Result<u64, Stop> {
+        // Without a report from the host layer, the guest came here by
+        // itself.
+        let fault = self.fault.take().ok_or(Stop::Denied)?;
+        let stop = Stop::Fault {
+            signal: fault.signal,
+            addr: fault.addr,
+            in_region: fault.in_region,
+        };
+        let pc = match self.guest_pc(fault.pc) {
+            Some(pc) if fault.in_region => pc,
+            _ => return Err(stop),
+        };
+        // Linux's signal for it: SIGILL for a word that is no instruction
+        // (signal 4 on the host too), SIGSEGV for memory that is not there.
+        let (signal, code) = if fault.signal == 4 { (4, 1) } else { (11, 1) };
+        let action = self.actions[signal as usize];
+        let t = self.threads.current();
+        // A fault that the thread blocks or has no handler for ends the
+        // program, as on Linux.
+        if action[0] <= 1 || t.sigmask & (1 << (signal - 1)) != 0 {
+            return Err(stop);
+        }
+        let (mask, altstack) = (t.sigmask, t.altstack);
+        let mut registers = threads::save(gate).ok_or(Stop::Denied)?;
+        let delivered = signals::deliver(
+            gate,
+            &mut registers,
+            pc,
+            signal,
+            signals::Cause::Fault {
+                code,
+                addr: fault.addr,
+            },
+            &action,
+            mask,
+            &altstack,
+            loader::SIGRETURN,
+        );
+        let Some((handler, mask)) = delivered else {
+            return Err(stop);
+        };
+        threads::load(gate, &registers).ok_or(Stop::Denied)?;
+        self.threads.current().sigmask = mask;
+        Ok(handler)
     }
 
     /// Have the restore stub continue in the block for guest address `pc`.
@@ -730,6 +847,7 @@ impl Supervisor {
                         &mut registers,
                         t.pc,
                         signal,
+                        signals::Cause::Sent,
                         &action,
                         t.sigmask,
                         &t.altstack,
@@ -768,6 +886,9 @@ impl Supervisor {
                 }
                 pc = pc.wrapping_add(4);
             }
+            // A fault in translated code. The stub that brought the thread
+            // here does not know where the guest was.
+            4 => pc = self.fault(gate)?,
             _ => {
                 return Err(Stop::Unsupported {
                     pc,

@@ -477,14 +477,20 @@ machine at hand.
      its turn, with Linux's frame on the thread's stack. Go preempts with
      them. All of it is in the untrusted supervisor.
 
+   - **A fault is a signal for the guest.** The trusted fault handler
+     does one thing more than before: it may send the faulted thread, with
+     its registers as they were, to an address that the gate's `resume`
+     gave, in place of the way out. That address is a stub of translated
+     code, which saves the guest's registers and enters the nucleus as any
+     block does. Everything else is untrusted: the supervisor maps the
+     faulting address in the code cache back to the guest instruction and
+     builds the signal frame. The whole-run theorem has the new move
+     (`Move.refault`): a stopped state with the pc set to a gate-approved
+     address satisfies the invariant again, because a fault changes none
+     of the registers the sandbox relies on. Go's nil-pointer panics work
+     with this.
+
    Open:
-   - Faults as signals. A fault in sandboxed code ends the program today.
-     To hand it to the guest, the fault handler has to come back into the
-     sandbox with the guest's registers as they were at the faulting
-     instruction, which is in the middle of a translated block. Go needs
-     it for nil-pointer panics, and gVisor's Sentry for its copies from
-     application memory. This touches the trusted fault path and the
-     whole-run theorem's fault move.
    - Real time and real randomness, through the gate.
    - Files and the network.
    - Speed: every block ends in the nucleus, and every floating-point

@@ -16,7 +16,8 @@
 //! * Trusted and not proven, in this crate: the host layer (`host`), which
 //!   does what the gate asks with the host's system calls, and the three
 //!   pieces below: the handler the entry code calls, the call of the
-//!   prologue, and the fault handler.
+//!   prologue, and the fault handler, which sends a faulted thread to the
+//!   way out or to an address the gate gave.
 //! * Untrusted (`translator`, `supervisor`): the program and its ELF file,
 //!   the loader, the translator, and the emulation of system calls. They
 //!   have no `unsafe` and no standard library, and reach the system only
@@ -35,7 +36,7 @@ use checker::gate::{ENTER_OFFSET, EXIT_OFFSET, GUARD, Gate, PAGE_SIZE, Start};
 use host::{HostLayer, PAGE};
 use std::sync::atomic::{AtomicPtr, Ordering};
 pub use supervisor::Stop;
-use supervisor::Supervisor;
+use supervisor::{Fault, Supervisor};
 
 /// One sandbox with one program in it.
 pub struct Keep {
@@ -46,6 +47,16 @@ pub struct Keep {
     /// Guest address of the initial stack pointer.
     stack: u64,
     stop: Option<Stop>,
+    /// Where a thread that faulted in sandboxed code goes on, so that the
+    /// guest can be told of the fault: the supervisor's fault stub, at an
+    /// address the gate's `resume` gave. `None` if the gate gave none; a
+    /// fault then ends the program.
+    fault_entry: Option<u64>,
+    /// The code-cache addresses of the fault stub. A fault in the stub
+    /// itself ends the program.
+    fault_stub: (u64, u64),
+    /// A fault that is on its way to the supervisor.
+    fault: Option<Fault>,
 }
 
 // For the handler and the fault handler: the sandbox that is running. One
@@ -64,12 +75,19 @@ impl Keep {
         let program = supervisor::load(&mut gate, file, arg0, PAGE)?;
         let supervisor = Supervisor::new(&layout, &mut gate, program.memory)
             .map_err(|stop| format!("{stop:?}"))?;
+        // The supervisor proposes where a faulted thread goes on, and the
+        // gate decides, as for every other way into sandboxed code.
+        let fault_stub = supervisor.fault_stub();
+        let fault_entry = gate.resume(fault_stub.0);
         Ok(Keep {
             gate,
             supervisor,
             entry: program.entry,
             stack: program.stack,
             stop: None,
+            fault_entry,
+            fault_stub,
+            fault: None,
         })
     }
 
@@ -142,6 +160,11 @@ unsafe fn enter(prologue: u64, r: Start) {
 /// an address from `Gate::resume`, or 0 to leave the sandbox.
 extern "C" fn handler() -> u64 {
     let keep = unsafe { &mut *RUNNING.load(Ordering::SeqCst) };
+    // A fault brought the thread here, through the fault stub: tell the
+    // supervisor what the host saw.
+    if let Some(fault) = keep.fault.take() {
+        keep.supervisor.faulted(fault);
+    }
     let stop = match keep.supervisor.entered(&mut keep.gate) {
         Ok(target) => match keep.gate.resume(target) {
             Some(addr) => return addr,
@@ -153,11 +176,16 @@ extern "C" fn handler() -> u64 {
     0
 }
 
-/// A fault in sandboxed code ends the sandbox: the thread continues at the
-/// way out, which returns from the prologue's call. The handler runs on
-/// the nucleus's stack, since `sp` never leaves it. Sandboxed code is
-/// recognised by the program counter alone, and the proven `in_code` says
-/// whether it is one of the code cache.
+/// A fault in sandboxed code. The handler runs on the nucleus's stack,
+/// since `sp` never leaves it. Sandboxed code is recognised by the program
+/// counter alone, and the proven `in_code` says whether it is one of the
+/// code cache.
+///
+/// The thread goes on in one of two places, with all its registers as the
+/// fault left them: in the supervisor's fault stub, at the address the
+/// gate's `resume` gave, so that the supervisor can hand the fault to the
+/// guest; or at the way out, which ends the sandbox. Nothing else is
+/// changed here.
 extern "C" fn on_fault(signal: i32, info: *mut libc::siginfo_t, uc: *mut libc::c_void) {
     unsafe {
         let uc = uc as *mut libc::ucontext_t;
@@ -169,20 +197,34 @@ extern "C" fn on_fault(signal: i32, info: *mut libc::siginfo_t, uc: *mut libc::c
             return;
         }
         let keep = &mut *keep;
+        let pc = ss.__pc;
         let addr = (*info).si_addr as u64;
-        keep.stop = Some(match keep.guest_addr(addr) {
-            Some(g) => Stop::Fault {
-                signal,
-                addr: g,
-                in_region: true,
-            },
-            None => Stop::Fault {
-                signal,
-                addr,
-                in_region: false,
-            },
-        });
-        ss.__pc = keep.page() + EXIT_OFFSET;
+        let (addr, in_region) = match keep.guest_addr(addr) {
+            Some(g) => (g, true),
+            None => (addr, false),
+        };
+        let in_stub = pc >= keep.fault_stub.0 && pc < keep.fault_stub.1;
+        match keep.fault_entry {
+            // To the fault stub, unless the stub itself faulted or an
+            // earlier fault has not arrived yet.
+            Some(entry) if !in_stub && keep.fault.is_none() => {
+                keep.fault = Some(Fault {
+                    signal,
+                    addr,
+                    in_region,
+                    pc,
+                });
+                ss.__pc = entry;
+            }
+            _ => {
+                keep.stop = Some(Stop::Fault {
+                    signal,
+                    addr,
+                    in_region,
+                });
+                ss.__pc = keep.page() + EXIT_OFFSET;
+            }
+        }
     }
 }
 

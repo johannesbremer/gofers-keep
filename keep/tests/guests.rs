@@ -174,6 +174,35 @@ fn go_preempts_a_spinning_goroutine() {
     );
 }
 
+/// A fault in the guest's own code is its signal: the handler is told the
+/// address, and can jump out or change the interrupted registers and
+/// return. Without a handler the fault ends the program.
+#[test]
+fn a_fault_is_a_signal_for_the_guest() {
+    let (code, out, err) = run("segv");
+    assert_eq!(
+        out,
+        "a load at 0x18 faulted, and the handler jumped out\n\
+         a load at 0x2000 faulted, and the handler made it give 77\n"
+    );
+    assert_eq!(code, Some(139));
+    assert!(
+        err.contains("touched memory it does not have (address 0x8)"),
+        "{err}"
+    );
+}
+
+/// Go turns the fault of a nil pointer into a panic that the program
+/// recovers from.
+#[test]
+fn go_recovers_from_a_nil_pointer() {
+    let expected = "2 <nil>\n\
+        0 recovered: runtime error: invalid memory address or nil pointer dereference\n\
+        0 recovered: runtime error: invalid memory address or nil pointer dereference\n\
+        at the end: assignment to entry in nil map\n";
+    assert_eq!(run("gonil"), (Some(0), expected.into(), String::new()));
+}
+
 /// The guest's threads take the same turns on every run: two runs make
 /// the same system calls with the same arguments and results, in the same
 /// order.

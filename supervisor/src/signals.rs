@@ -8,9 +8,9 @@
 //! handler can read the interrupted registers and change them, and
 //! `rt_sigreturn` continues with what it finds there.
 //!
-//! Only signals that are sent are delivered (`kill`, `tkill`, `tgkill`). A
-//! fault in sandboxed code still ends the program: it is not turned into a
-//! signal for the guest.
+//! A signal comes from a thread that sends it (`kill`, `tkill`, `tgkill`),
+//! or from a fault in the guest's own code, which Linux reports to the
+//! thread that faulted.
 
 use crate::loader;
 use crate::threads::{Registers, SP};
@@ -44,9 +44,19 @@ const SA_NODEFER: u64 = 0x4000_0000;
 /// `si_code` of a signal sent with `tkill`.
 const SI_TKILL: i32 = -6;
 
+/// Where a signal comes from.
+#[derive(Clone, Copy)]
+pub enum Cause {
+    /// A thread of the program sent it.
+    Sent,
+    /// The thread faulted: the code Linux gives the kind of fault, and the
+    /// guest address it touched.
+    Fault { code: i32, addr: u64 },
+}
+
 /// Call the handler `action` (handler, flags, restorer, mask) for `signal`
-/// on the thread with registers `r`, which was to go on at `pc` with the
-/// signals `mask` blocked. `altstack` is the thread's alternate stack, and
+/// on the thread with registers `r`, which was to go on at `pc` (after a
+/// fault: the instruction that faulted) with the signals `mask` blocked. `altstack` is the thread's alternate stack, and
 /// `trampoline` the guest address of code that calls `rt_sigreturn`.
 ///
 /// Returns where the thread goes on and the signals blocked meanwhile, or
@@ -56,6 +66,7 @@ pub fn deliver<H: Host>(
     r: &mut Registers,
     pc: u64,
     signal: u64,
+    cause: Cause,
     action: &[u64; 4],
     mask: u64,
     altstack: &[u64; 3],
@@ -79,10 +90,21 @@ pub fn deliver<H: Host>(
     let record = frame + FRAME as u64;
     let mut b = vec![0u8; FRAME + 16];
     let mut put = |at: usize, v: u64| b[at..at + 8].copy_from_slice(&v.to_le_bytes());
-    // siginfo: the signal, how it was sent, and by whom (process 1).
+    // siginfo: the signal, then how it was sent and by whom (process 1),
+    // or the kind of fault and the address.
     put(0, signal);
-    put(8, SI_TKILL as u32 as u64);
-    put(16, 1);
+    match cause {
+        Cause::Sent => {
+            put(8, SI_TKILL as u32 as u64);
+            put(16, 1);
+        }
+        Cause::Fault { code, addr } => {
+            put(8, code as u32 as u64);
+            put(16, addr);
+            // The address again, where the saved registers start.
+            put(REGS - 8, addr);
+        }
+    }
     // ucontext: the alternate stack, the blocked signals, the registers.
     put(UC_STACK, alt_sp);
     put(UC_STACK + 8, if on_alt { 1 } else { alt_flags });

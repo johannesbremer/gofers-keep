@@ -60,6 +60,11 @@ MUTANTS = [
     ("run: a stopped thread continues behind the first instruction of the way out", RUN,
      "Move W s { s with pc := W.E + 40#64, status := .Running }",
      "Move W s { s with pc := W.E + 44#64, status := .Running }"),
+    ("run: a stopped thread goes back into sandboxed code where the gate did not say", RUN,
+     "      (hres : Gate.resume W.inst g target = ok (some a)) :\n"
+     "      Move W s { s with pc := a.bv, status := .Running }",
+     "      (hres : a = a) :\n"
+     "      Move W s { s with pc := a.bv, status := .Running }"),
     ("start: the host passes another value for the region base", RUN,
      "greg s0 3 = r.rc.bv → greg s0 4 = r.rb.bv →", "greg s0 3 = r.rc.bv → greg s0 4 = greg s0 4 →"),
     ("start: 160 bytes of stack below sp", RUN,

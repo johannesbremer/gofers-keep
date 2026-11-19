@@ -14,7 +14,8 @@
   * the handler runs: untrusted code calls the gate as it likes, and the
     handler returns an address the gate's `resume` gave, or 0;
   * a thread that stopped in sandboxed code (a fault, or a word that is no
-    instruction) continues at the way out;
+    instruction) continues at the way out, or in sandboxed code at an
+    address the gate's `resume` gave, so that the guest can be told;
   * the host overwrites `x18` while sandboxed code runs.
 
   `run_good` says that every state of every run from the call of the
@@ -293,8 +294,9 @@ inductive Milestone {H : Type} (W : World H) : State → Prop where
   /-- Sandboxed code runs. -/
   | sandbox {t : State} (hrun : t.status = .Running) (hinv : Inv W.progS W.L t) (hb : Base W t) :
       Milestone W t
-  /-- Sandboxed code has stopped: a fault, or a word that is no instruction. -/
-  | stopped {t : State} (hst : t.status ≠ .Running) (hpc : inCode W.L t.pc.toNat) (hb : Base W t) :
+  /-- Sandboxed code has stopped: a fault, or a word that is no instruction.
+  The registers the sandbox relies on are as the invariant asks. -/
+  | stopped {t : State} (hst : t.status ≠ .Running) (hinv : Inv W.progS W.L t) (hb : Base W t) :
       Milestone W t
   /-- The entry code has called the handler. The registers the sandbox
   relies on are still what the invariant asks. -/
@@ -343,6 +345,15 @@ inductive Move {H : Type} (W : World H) : State → State → Prop where
   proven `in_code` about the pc. -/
   | fault {s : State} (hst : s.status ≠ .Running) (hin : inCode W.L s.pc.toNat) :
       Move W s { s with pc := W.E + 40#64, status := .Running }
+  /-- A thread that stopped in sandboxed code continues in sandboxed code,
+  at an address that the gate's `resume` gave: the fault is to be handed to
+  the guest. The registers are as they were when it stopped. The address is
+  that of a stub of translated code, which enters the nucleus as any block
+  does. -/
+  | refault {s : State} {g : Gate H} {target a : U64} (hst : s.status ≠ .Running)
+      (hin : inCode W.L s.pc.toNat) (hl : LayoutRel g.layout W.L)
+      (hres : Gate.resume W.inst g target = ok (some a)) :
+      Move W s { s with pc := a.bv, status := .Running }
   /-- The handler returns an address that the gate's `resume` gave. -/
   | resume {c r : State} {g g' : Gate H} (hpc : c.pc = W.Hd) (hrun : c.status = .Running)
       (hh : Handled W c r g g') {target a : U64}
@@ -380,7 +391,7 @@ theorem sandbox_step {H : Type} {W : World H} (hW : W.Ok) {t t' : State}
     (fun i hi => hc.cells _ (SfiArm64.code_not_region hW.placed.fits (hW.slot_inCode hi)))
   by_cases hr : t'.status = .Running
   · exact ⟨.sandbox hr hinv' hb', hc⟩
-  · exact ⟨.stopped hr ⟨hinv'.pc.1, hinv'.pc.2.1⟩ hb', hc⟩
+  · exact ⟨.stopped hr hinv' hb', hc⟩
 
 /-- Sandboxed code jumps to the entry slot: the machine runs the entry code
 to the call of the handler. -/
@@ -516,7 +527,8 @@ theorem move_good {H : Type} {W : World H} (hW : W.Ok) {t t' : State} (hg : Good
       cases hmile with
       | sandbox hrun hinv hb =>
         exact ⟨_, .refl _, .sandbox hrun (SfiArm64.host_inv hinv v) (hb.of_eq rfl rfl)⟩
-      | stopped hst hpc hb => exact ⟨_, .refl _, .stopped hst hpc (hb.of_eq rfl rfl)⟩
+      | stopped hst hinv hb =>
+        exact ⟨_, .refl _, .stopped hst (SfiArm64.host_inv hinv v) (hb.of_eq rfl rfl)⟩
       | handler _ hpc _ _ _ _ _ _ => rw [hpc] at hin; exact absurd hin hW.handler.1
       | done hd => rw [hd.pc] at hin; exact absurd hin hW.ret.1
   | fault hst hin =>
@@ -526,6 +538,24 @@ theorem move_good {H : Type} {W : World H} (hW : W.Ok) {t t' : State} (hg : Good
       cases hmile with
       | sandbox hrun _ _ => exact absurd hrun hst
       | stopped _ _ hb => exact exit_done rfl rfl (hb.of_eq rfl rfl)
+      | handler hrun _ _ _ _ _ _ _ => exact absurd hrun hst
+      | done hd => exact absurd hd.run hst
+  | refault hst hin hl hres =>
+    rename_i g target a
+    cases hpath with
+    | step _ h1 _ => exact absurd (Step.running h1) hst
+    | refl =>
+      cases hmile with
+      | sandbox hrun _ _ => exact absurd hrun hst
+      | stopped _ hinv hb =>
+        -- the gate's address is one of the code cache
+        have hsp := resume_spec W.inst hl target
+        rw [hres] at hsp
+        simp only [WP.spec_ok] at hsp
+        have hv : Sfi.validPc W.L a.bv.toNat := by simpa using (hsp a rfl).2
+        exact ⟨_, .refl _, .sandbox rfl
+          ⟨hinv.rb, hinv.rc, hinv.ra, hinv.rs, hinv.rt, hinv.lr, hv, hinv.mem, hinv.code⟩
+          (hb.of_eq rfl rfl)⟩
       | handler hrun _ _ _ _ _ _ _ => exact absurd hrun hst
       | done hd => exact absurd hd.run hst
   | resume hpc hrun hh hres hx0 =>
@@ -573,7 +603,7 @@ theorem Good.pc {H : Type} {W : World H} {t : State} (hg : Good W t) :
   | refl =>
     cases hmile with
     | sandbox _ hinv _ => exact Or.inr (Or.inl ⟨hinv.pc.1, hinv.pc.2.1⟩)
-    | stopped _ hpc _ => exact Or.inr (Or.inl hpc)
+    | stopped _ hinv _ => exact Or.inr (Or.inl ⟨hinv.pc.1, hinv.pc.2.1⟩)
     | handler _ hpc _ _ _ _ _ _ => exact Or.inr (Or.inr (Or.inl hpc))
     | done hd => exact Or.inr (Or.inr (Or.inr hd))
 
@@ -613,7 +643,10 @@ theorem Good.returned {H : Type} {W : World H} (hW : W.Ok) {t : State} (hg : Goo
       have : inCode W.L t.pc.toNat := ⟨hinv.pc.1, hinv.pc.2.1⟩
       rw [hpc] at this
       exact absurd this hW.ret.1
-    | stopped _ hin _ => rw [hpc] at hin; exact absurd hin hW.ret.1
+    | stopped _ hinv _ =>
+      have : inCode W.L t.pc.toNat := ⟨hinv.pc.1, hinv.pc.2.1⟩
+      rw [hpc] at this
+      exact absurd this hW.ret.1
     | handler _ hpc' _ _ _ _ _ _ => exact absurd (hpc.symm.trans hpc') hW.ret.2.2
     | done hd => exact hd
 
