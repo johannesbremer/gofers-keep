@@ -48,6 +48,13 @@
   part as an assumption (`Returned`). `start_run` says what the start code
   does to the registers.
 
+  The rest of the nucleus's machine code is run in `Exit.lean`:
+  `enter_run` is the prologue, which saves the host's registers, followed
+  by the start code; `exit_run` is the way out, which loads them again and
+  returns to the host; `leave_run` is the path from a handler that returned
+  0 to the way out. All of these also say that the machine stays on the
+  nucleus's page while it runs them (`StepsAt`).
+
   What is not covered is listed in the README.
 
   Check with `lake build` inside `nix develop`; see `lakefile.lean` for
@@ -62,4 +69,5 @@ import SfiArm64.Run
 import SfiArm64.Install
 import SfiArm64.Example
 import SfiArm64.Entry
+import SfiArm64.Exit
 import SfiArm64.Axioms

@@ -50,6 +50,63 @@ def startCode : List (BitVec 32) := [
   0xD61F0300#32  -- br   x24
 ]
 
+/-- The way out of the sandbox, right behind the entry code. It takes `sp`
+back over the 16 bytes for the flags, loads the host's registers that
+`prologueCode` saved, and returns to the caller of the prologue. The entry
+code jumps here when the handler returns 0, and a thread that faulted in
+sandboxed code continues here. -/
+def exitCode : List (BitVec 32) := [
+  0x910043FF#32, -- add  sp, sp, #16
+  0xA94053F3#32, -- ldp  x19, x20, [sp]
+  0xA9415BF5#32, -- ldp  x21, x22, [sp, #16]
+  0xA94263F7#32, -- ldp  x23, x24, [sp, #32]
+  0xA9436BF9#32, -- ldp  x25, x26, [sp, #48]
+  0xA94473FB#32, -- ldp  x27, x28, [sp, #64]
+  0xA9457BFD#32, -- ldp  x29, x30, [sp, #80]
+  0x6D4627E8#32, -- ldp  d8, d9, [sp, #96]
+  0x6D472FEA#32, -- ldp  d10, d11, [sp, #112]
+  0x6D4837EC#32, -- ldp  d12, d13, [sp, #128]
+  0x6D493FEE#32, -- ldp  d14, d15, [sp, #144]
+  0x910283FF#32, -- add  sp, sp, #160
+  0xD65F03C0#32  -- ret
+]
+
+/-- The prologue: what the host calls to run sandboxed code. It saves the
+registers that the host's calling convention wants kept, 160 bytes of them,
+and runs on into the start code. -/
+def prologueCode : List (BitVec 32) := [
+  0xD10283FF#32, -- sub  sp, sp, #160
+  0xA90053F3#32, -- stp  x19, x20, [sp]
+  0xA9015BF5#32, -- stp  x21, x22, [sp, #16]
+  0xA90263F7#32, -- stp  x23, x24, [sp, #32]
+  0xA9036BF9#32, -- stp  x25, x26, [sp, #48]
+  0xA90473FB#32, -- stp  x27, x28, [sp, #64]
+  0xA9057BFD#32, -- stp  x29, x30, [sp, #80]
+  0x6D0627E8#32, -- stp  d8, d9, [sp, #96]
+  0x6D072FEA#32, -- stp  d10, d11, [sp, #112]
+  0x6D0837EC#32, -- stp  d12, d13, [sp, #128]
+  0x6D093FEE#32  -- stp  d14, d15, [sp, #144]
+]
+
+/-- The nucleus's page of code, as words from its start: the entry code,
+the way out, a word of padding, the handler's address in two words, the
+prologue and the start code. The page lies right before the code cache. -/
+def pageWords (handler : BitVec 64) : List (BitVec 32) :=
+  entryCode ++ exitCode ++ [0#32, handler.extractLsb' 0 32, handler.extractLsb' 32 32] ++
+    prologueCode ++ startCode
+
+/-- Where the way out starts, in bytes from the start of the page. -/
+def exitOffset : Nat := 40
+
+/-- Where the prologue starts. -/
+def enterOffset : Nat := 104
+
+/-- Where the start code starts. -/
+def startOffset : Nat := 148
+
+/-- The size of the code on the page, in bytes. -/
+def pageSize : Nat := 180
+
 /-- The entry slot, the first word of the code cache: `b` to the entry
 code, which starts one page (16384 bytes) before the code cache. -/
 def slotWord : BitVec 32 := 0x17FFF000#32

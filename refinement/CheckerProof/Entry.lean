@@ -118,14 +118,15 @@ theorem gate_entry_inv {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.
         greg r Sfi.RS = greg c Sfi.RS → greg r Sfi.RA = greg c Sfi.RA →
         greg r Sfi.RC = greg c Sfi.RC → greg r Sfi.RB = greg c Sfi.RB →
         ∃ s', Steps prog r s' ∧ s'.status = .Running ∧ s'.sp = F ∧ Inv progS L s' := by
-  obtain ⟨c, hsteps, hcrun, hcpc, hcsp, ⟨v, hcmem⟩, hccode, hcframe, hback⟩ :=
+  obtain ⟨s1, c, hstep, hpath, hcrun, hcpc, hcsp, -, ⟨v, hcmem⟩, hccode, hcframe, hback⟩ :=
     SfiArm64.entry_inv hp.fits hinv hrun hpc hSE hslot hsp hcode hframe
-  refine ⟨c, hsteps, hcrun, hcpc, hcsp, ?_⟩
+  refine ⟨c, .step hstep hpath.steps, hcrun, hcpc, hcsp, ?_⟩
   intro g g' target a r hl hgate hcalls hres hrmem hx0 hrrun hrpc hrsp hrs hra hrc hrb
   obtain ⟨hcm, hcc⟩ := flags_store_keeps hp hinv.mem hinv.code hframe v
   rw [← hcmem] at hcm hcc
-  exact hback r (returned_of_gate hok hl hp hcm hcc hccode hcframe hE hF hgate hcalls hres hrmem
-    hx0 hrrun hrpc hrsp hrs hra hrc hrb)
+  obtain ⟨s', hst, hrun', hsp', -, hinv'⟩ := hback r (returned_of_gate hok hl hp hcm hcc hccode
+    hcframe hE hF hgate hcalls hres hrmem hx0 hrrun hrpc hrsp hrs hra hrc hrb)
+  exact ⟨s', hst.steps, hrun', hsp', hinv'⟩
 
 /-- The first entry into the sandbox, machine code and Rust together.
 
@@ -145,7 +146,7 @@ theorem gate_start_inv {H : Type} {inst : Host H} {mem : H → Memory} {g : Gate
     ∃ s', Steps prog s s' ∧ s'.status = .Running ∧ s'.sp = s.sp - 16#64 ∧ Inv progS L s' := by
   obtain ⟨s', hst, hrun', hpc', hsp', ht, hs, ha, hcb, hb, hlr, hmem'⟩ :=
     SfiArm64.start_run hrun hpc hcode
-  refine ⟨s', hst, hrun', hsp', ?_⟩
+  refine ⟨s', hst.steps, hrun', hsp', ?_⟩
   exact start_inv hl hp hm hc hstart (hmem'.trans hmem)
     ⟨ht.trans h0, hs.trans h1, ha.trans h2, hcb.trans h3, hb.trans h4, hlr.trans h0,
       hpc'.trans h0⟩

@@ -39,6 +39,46 @@ theorem Steps.trans {prog : Program} {s1 s2 s3 : State} (h12 : Steps prog s1 s2)
 theorem Steps.one {prog : Program} {s1 s2 : State} (h : Step prog s1 s2) : Steps prog s1 s2 :=
   Steps.step h (Steps.refl _)
 
+/-- Steps, each taken from a state whose pc satisfies `P`. The last state
+need not satisfy it. -/
+inductive StepsAt (prog : Program) (P : BitVec 64 → Prop) : State → State → Prop where
+  | refl (s : State) : StepsAt prog P s s
+  | step {s1 s2 s3 : State} (hp : P s1.pc) (h1 : Step prog s1 s2) (h2 : StepsAt prog P s2 s3) :
+      StepsAt prog P s1 s3
+
+theorem StepsAt.steps {prog : Program} {P : BitVec 64 → Prop} {s u : State}
+    (h : StepsAt prog P s u) : Steps prog s u := by
+  induction h with
+  | refl s => exact .refl s
+  | step _ h1 _ ih => exact .step h1 ih
+
+theorem StepsAt.trans {prog : Program} {P : BitVec 64 → Prop} {s1 s2 s3 : State}
+    (h12 : StepsAt prog P s1 s2) (h23 : StepsAt prog P s2 s3) : StepsAt prog P s1 s3 := by
+  induction h12 with
+  | refl s => exact h23
+  | step hp h1 _ ih => exact .step hp h1 (ih h23)
+
+theorem StepsAt.one {prog : Program} {P : BitVec 64 → Prop} {s1 s2 : State} (hp : P s1.pc)
+    (h : Step prog s1 s2) : StepsAt prog P s1 s2 :=
+  .step hp h (.refl s2)
+
+theorem StepsAt.mono {prog : Program} {P Q : BitVec 64 → Prop} {s u : State}
+    (hpq : ∀ a, P a → Q a) (h : StepsAt prog P s u) : StepsAt prog Q s u := by
+  induction h with
+  | refl s => exact .refl s
+  | step hp h1 _ ih => exact .step (hpq _ hp) h1 ih
+
+/-- `a` is the address of one of the `n` bytes at `E`. -/
+def Within (E : BitVec 64) (n : Nat) (a : BitVec 64) : Prop :=
+  ∃ i, i < n ∧ a = E + BitVec.ofNat 64 i
+
+/-- A piece of a block lies within the block. -/
+theorem Within.shift {E : BitVec 64} {x n N : Nat} {a : BitVec 64} (h : Within (E + BitVec.ofNat 64 x) n a)
+    (hn : x + n ≤ N) : Within E N a := by
+  obtain ⟨i, hi, rfl⟩ := h
+  exact ⟨x + i, by omega, by rw [BitVec.add_assoc, ← BitVec.ofNat_add]⟩
+
+
 /-! ## Memory -/
 
 theorem allNoLazyFree_iff (m : Memory) (ea : BitVec 64) (n : Nat) :
@@ -411,6 +451,11 @@ theorem Mid.step {prog : Program} {E Hd F : BitVec 64} {k : Nat} {s : State}
     (hd : Arm64.decode entryCode[k] = some i) : Step prog s (prog.evalInst i s) :=
   Step.exec h.run (by rw [h.pc, h.code.code.fetch hk, hd])
 
+/-- The pc is in the entry code. -/
+theorem Mid.on {prog : Program} {E Hd F : BitVec 64} {k : Nat} {s : State}
+    (h : Mid prog E Hd F k s) (hk : k < 10) : Within E 40 s.pc :=
+  ⟨4 * k, by omega, h.pc⟩
+
 theorem pc_next4 (E : BitVec 64) (k : Nat) :
     E + BitVec.ofNat 64 (4 * k) + 4#64 = E + BitVec.ofNat 64 (4 * (k + 1)) := by
   rw [BitVec.add_assoc, ← BitVec.ofNat_add, Nat.mul_succ]
@@ -441,7 +486,8 @@ theorem entry_call {prog : Program} {S E Hd F : BitVec 64} {s : State}
     (hrun : s.status = .Running) (hpc : s.pc = S) (hE : S + slotOffset = E)
     (hslot : SlotAt prog S s.mem) (hsp : s.sp = F) (hcode : CodeAt prog E Hd s.mem)
     (hframe : FrameAt F s.mem) :
-    ∃ c, Steps prog s c ∧ c.status = .Running ∧ c.pc = Hd ∧ c.sp = F ∧
+    ∃ s1 c, Step prog s s1 ∧ StepsAt prog (Within E 40) s1 c ∧
+      c.status = .Running ∧ c.pc = Hd ∧ c.sp = F ∧
       greg c 30 = E + 16#64 ∧
       (∀ k, k < 31 → k ≠ 17 → k ≠ 30 → greg c k = greg s k) ∧
       (∃ v, c.mem = s.mem.writeSized .X64 (F + 0#64) v) ∧
@@ -497,7 +543,8 @@ theorem entry_call {prog : Program} {S E Hd F : BitVec 64} {s : State}
   -- blr x17
   have st4 := m3.step (by decide) decode_e3
   rw [eval_blr] at st4
-  refine ⟨_, Steps.step st0 (Steps.step st1 (Steps.step st2 (Steps.step st3 (Steps.one st4)))),
+  refine ⟨_, _, st0, StepsAt.step (m0.on (by decide)) st1 (StepsAt.step (m1.on (by decide)) st2
+    (StepsAt.step (m2.on (by decide)) st3 (StepsAt.one (m3.on (by decide)) st4))),
     m3.run, ?_, ?_, ?_, ?_, ?_, m3.code, m3.frame⟩
   · show s4.readReg64 (xreg 17) = _
     rw [readReg64_xreg s4 (by decide), r4 17 (by decide)]
@@ -521,7 +568,7 @@ and memory are as they were, and of the other registers only `x17` has
 changed. -/
 theorem entry_return {prog : Program} {E Hd F : BitVec 64} {r : State}
     (h : Mid prog E Hd F 4 r) (ha : greg r 0 ≠ 0#64) :
-    ∃ s', Steps prog r s' ∧ s'.status = .Running ∧ s'.pc = greg r 0 ∧ s'.sp = F ∧
+    ∃ s', StepsAt prog (Within E 40) r s' ∧ s'.status = .Running ∧ s'.pc = greg r 0 ∧ s'.sp = F ∧
       greg s' 24 = greg r 0 ∧ greg s' 30 = greg r 0 ∧
       (∀ k, k < 31 → k ≠ 17 → k ≠ 24 → k ≠ 30 → greg s' k = greg r k) ∧ s'.mem = r.mem := by
   -- ldr x17, [sp]
@@ -592,8 +639,10 @@ theorem entry_return {prog : Program} {E Hd F : BitVec 64} {r : State}
     rw [g4 24 (by decide)]
     simp only [↓reduceIte]
     exact x0_3
-  refine ⟨_, Steps.step st0 (Steps.step st1 (Steps.step st2 (Steps.step st3 (Steps.step st4
-    (Steps.one st5))))), m5.run, ?_, m5.sp, x24, ?_, ?_, ?_⟩
+  refine ⟨_, StepsAt.step (h.on (by decide)) st0 (StepsAt.step (m1.on (by decide)) st1
+    (StepsAt.step (m2.on (by decide)) st2 (StepsAt.step (m3.on (by decide)) st3
+    (StepsAt.step (m4.on (by decide)) st4 (StepsAt.one (m5.on (by decide)) st5))))),
+    m5.run, ?_, m5.sp, x24, ?_, ?_, ?_⟩
   · show r5.readReg64 (xreg 24) = _
     rw [readReg64_xreg r5 (by decide), x24]
   · show greg r5 30 = _
@@ -653,14 +702,16 @@ theorem entry_inv {prog progS : Program} {L : Layout} (hL : Fits L) {S E Hd F : 
     {s : State} (hinv : Inv progS L s) (hrun : s.status = .Running) (hpc : s.pc = S)
     (hE : S + slotOffset = E) (hslot : SlotAt prog S s.mem) (hsp : s.sp = F)
     (hcode : CodeAt prog E Hd s.mem) (hframe : FrameAt F s.mem) :
-    ∃ c, Steps prog s c ∧ c.status = .Running ∧ c.pc = Hd ∧ c.sp = F ∧
+    ∃ s1 c, Step prog s s1 ∧ StepsAt prog (Within E 40) s1 c ∧
+      c.status = .Running ∧ c.pc = Hd ∧ c.sp = F ∧ greg c 30 = E + 16#64 ∧
       (∃ v, c.mem = s.mem.writeSized .X64 (F + 0#64) v) ∧
       CodeAt prog E Hd c.mem ∧ FrameAt F c.mem ∧
       ∀ r, Returned prog progS L E Hd F c r →
-        ∃ s', Steps prog r s' ∧ s'.status = .Running ∧ s'.sp = F ∧ Inv progS L s' := by
-  obtain ⟨c, hsteps, hcrun, hcpc, hcsp, hclr, hcregs, hcmem, hccode, hcframe⟩ :=
+        ∃ s', StepsAt prog (Within E 40) r s' ∧ s'.status = .Running ∧ s'.sp = F ∧
+          s'.mem = r.mem ∧ Inv progS L s' := by
+  obtain ⟨s1, c, hstep, hsteps, hcrun, hcpc, hcsp, hclr, hcregs, hcmem, hccode, hcframe⟩ :=
     entry_call hrun hpc hE hslot hsp hcode hframe
-  refine ⟨c, hsteps, hcrun, hcpc, hcsp, hcmem, hccode, hcframe, fun r hr => ?_⟩
+  refine ⟨s1, c, hstep, hsteps, hcrun, hcpc, hcsp, hclr, hcmem, hccode, hcframe, fun r hr => ?_⟩
   have mid : Mid prog E Hd F 4 r :=
     ⟨hr.run, by rw [hr.pc]; exact hclr, hr.sp.trans hcsp, hr.code, hr.frame⟩
   have hne : greg r 0 ≠ 0#64 := by
@@ -671,7 +722,7 @@ theorem entry_inv {prog progS : Program} {L : Layout} (hL : Fits L) {S E Hd F : 
     simp at *
     omega
   obtain ⟨s', hst, hrun', hpc', hsp', h24, h30, hregs, hmem⟩ := entry_return mid hne
-  refine ⟨s', hst, hrun', hsp', ?_⟩
+  refine ⟨s', hst, hrun', hsp', hmem, ?_⟩
   -- The registers the handler keeps are as they were when the sandbox left.
   have keep : ∀ k, k < 31 → k ≠ 17 → k ≠ 24 → k ≠ 30 → greg r k = greg c k →
       greg s' k = greg s k := by
@@ -701,6 +752,10 @@ theorem MidS.step {prog : Program} {A : BitVec 64} {k : Nat} {s : State} (h : Mi
     Step prog s (prog.evalInst i s) :=
   Step.exec h.run (by rw [h.pc, h.code.fetch hk, hd])
 
+theorem MidS.on {prog : Program} {A : BitVec 64} {k : Nat} {s : State} (h : MidS prog A k s)
+    (hk : k < 8) : Within A 32 s.pc :=
+  ⟨4 * k, by omega, h.pc⟩
+
 theorem MidS.next {prog : Program} {A : BitVec 64} {k : Nat} {s : State} (h : MidS prog A k s)
     (r : Arm64.Reg) (v : BitVec 64) : MidS prog A (k + 1) (s.writeReg64 r v).advancePC :=
   ⟨h.run, by show s.pc + 4#64 = _; rw [h.pc, pc_next4], h.code⟩
@@ -710,7 +765,8 @@ to `x28` and `x0` into `x30`, and jumps to the address in `x0`. Memory is as
 it was. -/
 theorem start_run {prog : Program} {A : BitVec 64} {s : State} (hrun : s.status = .Running)
     (hpc : s.pc = A) (hcode : Code prog startCode A s.mem) :
-    ∃ s', Steps prog s s' ∧ s'.status = .Running ∧ s'.pc = greg s 0 ∧ s'.sp = s.sp - 16#64 ∧
+    ∃ s', StepsAt prog (Within A 32) s s' ∧ s'.status = .Running ∧ s'.pc = greg s 0 ∧
+      s'.sp = s.sp - 16#64 ∧
       greg s' RT = greg s 0 ∧ greg s' RS = greg s 1 ∧ greg s' RA = greg s 2 ∧
       greg s' RC = greg s 3 ∧ greg s' RB = greg s 4 ∧ greg s' LR = greg s 0 ∧
       s'.mem = s.mem := by
@@ -802,9 +858,11 @@ theorem start_run {prog : Program} {A : BitVec 64} {s : State} (hrun : s.status 
       show ¬ (26 = 4) by decide, show ¬ (25 = 4) by decide, show ¬ (24 = 4) by decide,
       show ¬ (26 = 3) by decide, show ¬ (25 = 3) by decide, show ¬ (24 = 3) by decide,
       show ¬ (25 = 2) by decide, show ¬ (24 = 2) by decide, show ¬ (24 = 1) by decide, ↓reduceIte]
-  refine ⟨_, Steps.step st0 (Steps.step st1 (Steps.step st2 (Steps.step st3 (Steps.step st4
-    (Steps.step st5 (Steps.step st6 (Steps.one st7))))))), m7.run, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
-    ?_⟩
+  refine ⟨_, StepsAt.step (m0.on (by decide)) st0 (StepsAt.step (m1.on (by decide)) st1
+    (StepsAt.step (m2.on (by decide)) st2 (StepsAt.step (m3.on (by decide)) st3
+    (StepsAt.step (m4.on (by decide)) st4 (StepsAt.step (m5.on (by decide)) st5
+    (StepsAt.step (m6.on (by decide)) st6 (StepsAt.one (m7.on (by decide)) st7))))))),
+    m7.run, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · show s7.readReg64 (xreg 24) = _
     rw [readReg64_xreg s7 (by decide), e 24 (by decide)]
     simp only [show ¬ (30 = 24) by decide, show ¬ (28 = 24) by decide, show ¬ (27 = 24) by decide,
