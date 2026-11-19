@@ -601,6 +601,13 @@ pub fn valid_pc(l: &Layout, a: u64) -> bool {
     a >= l.code_base && a - l.code_base < CODE_SIZE && a % 4 == 0
 }
 
+/// `a` is the address of a byte of the code cache. The host asks this about
+/// the pc of a thread that faulted: only a thread that was running sandboxed
+/// code is taken out of the sandbox.
+pub fn in_code(l: &Layout, a: u64) -> bool {
+    a >= l.code_base && a - l.code_base < CODE_SIZE
+}
+
 /// The instruction after the one at `a` is in the code cache.
 fn fall(l: &Layout, a: u64) -> bool {
     if a > 0xFFFF_FFFF_FFFF_FFFB {

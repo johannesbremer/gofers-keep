@@ -60,6 +60,25 @@ theorem layout_spec (base guard code_base : U64) :
         by simp only [Sfi.dataSize, Sfi.codeSize]; omega⟩,
       by simp only [Sfi.dataSize]; omega, by simp only [Sfi.codeSize]; omega⟩
 
+/-- `in_code` does not panic and says yes exactly for the addresses of the
+bytes of the code cache. -/
+theorem in_code_spec {l : checker.Layout} {L : Sfi.Layout} (hl : LayoutRel l L) (a : U64) :
+    checker.in_code l a ⦃ b => (b = true ↔ SfiArm64.inCode L a.val) ⦄ := by
+  unfold checker.in_code
+  have hcs : checker.CODE_SIZE.val = 17179869184 := by simp [checker.CODE_SIZE]
+  step*
+  all_goals simp only [SfiArm64.inCode, hl.codeBase, Sfi.codeSize]
+  · constructor
+    · intro h
+      have h2 : i.val < 17179869184 := by scalar_tac
+      exact ⟨by scalar_tac, by scalar_tac⟩
+    · intro h
+      have h2 : i.val < 17179869184 := by scalar_tac
+      scalar_tac
+  · constructor
+    · intro h; cases h
+    · intro h; scalar_tac
+
 /-- `may_install` does not panic and says yes exactly for the addresses of
 the code cache at which the rules accept the word. -/
 theorem may_install_spec {l : checker.Layout} {L : Sfi.Layout} (hl : LayoutRel l L)

@@ -71,7 +71,7 @@ theorem returned_of_gate {H : Type} {inst : Host H} {mem : H → Memory} {L : Sf
     (hrs : greg r Sfi.RS = greg c Sfi.RS) (hra : greg r Sfi.RA = greg c Sfi.RA)
     (hrc : greg r Sfi.RC = greg c Sfi.RC) (hrb : greg r Sfi.RB = greg c Sfi.RB) :
     Returned prog progS L E Hd F c r := by
-  obtain ⟨hlay, hc', hperm, hcells⟩ := calls_keep hok hp hl (hgate ▸ hcc) hcalls
+  obtain ⟨hlay, hc', hperm, hcells, -⟩ := calls_keep hok hp hl (hgate ▸ hcc) hcalls
   have h := resume_spec inst (hlay ▸ hl) target
   rw [hres] at h
   simp only [WP.spec_ok] at h

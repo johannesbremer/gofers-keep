@@ -1,11 +1,12 @@
 //! The gate, over a host layer that does nothing. Each test is about one
 //! way untrusted code could try to get past the gate.
 
-use checker::gate::{Gate, Host};
-use checker::{CODE_SIZE, DATA_SIZE, layout};
+use checker::gate::{GUARD, Gate, Host, PAGE, PAGE_SIZE, SLOT};
+use checker::{CODE_SIZE, DATA_SIZE};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 const BASE: u64 = 1 << 36;
-const GUARD: u64 = 65536;
 const CODE: u64 = 1 << 40;
 
 /// A host layer that says yes to everything, so that the gate's own
@@ -14,6 +15,13 @@ const CODE: u64 = 1 << 40;
 struct Yes;
 
 impl Host for Yes {
+    fn reserve_region(&mut self, _len: u64) -> Option<u64> {
+        Some(BASE)
+    }
+    fn reserve_code(&mut self, _len: u64) -> Option<u64> {
+        Some(CODE - PAGE_SIZE)
+    }
+    fn write_page(&mut self, _addr: u64, _words: &[u32; 45]) {}
     fn write_code(&mut self, _addr: u64, _word: u32) {}
     fn read(&self, addr: u64) -> Option<u64> {
         Some(addr)
@@ -37,6 +45,13 @@ impl Host for Yes {
 struct Only;
 
 impl Host for Only {
+    fn reserve_region(&mut self, _len: u64) -> Option<u64> {
+        Some(BASE)
+    }
+    fn reserve_code(&mut self, _len: u64) -> Option<u64> {
+        Some(CODE - PAGE_SIZE)
+    }
+    fn write_page(&mut self, _addr: u64, _words: &[u32; 45]) {}
     fn write_code(&mut self, _addr: u64, _word: u32) {}
     fn read(&self, _addr: u64) -> Option<u64> {
         None
@@ -56,7 +71,119 @@ impl Host for Only {
 }
 
 fn gate() -> Gate<Yes> {
-    Gate::new(layout(BASE, GUARD, CODE).unwrap(), Yes)
+    Gate::setup(Yes, 0).unwrap()
+}
+
+/// What `setup` asked of the host.
+#[derive(Default)]
+struct Asked {
+    region: Vec<u64>,
+    code: Vec<u64>,
+    page: Vec<(u64, Vec<u32>)>,
+    words: Vec<(u64, u32)>,
+}
+
+/// A host layer that hands out the addresses it is given and notes what
+/// it is asked.
+struct Places {
+    region: Option<u64>,
+    code: Option<u64>,
+    asked: Rc<RefCell<Asked>>,
+}
+
+impl Host for Places {
+    fn reserve_region(&mut self, len: u64) -> Option<u64> {
+        self.asked.borrow_mut().region.push(len);
+        self.region
+    }
+    fn reserve_code(&mut self, len: u64) -> Option<u64> {
+        self.asked.borrow_mut().code.push(len);
+        self.code
+    }
+    fn write_page(&mut self, addr: u64, words: &[u32; 45]) {
+        self.asked.borrow_mut().page.push((addr, words.to_vec()));
+    }
+    fn write_code(&mut self, addr: u64, word: u32) {
+        self.asked.borrow_mut().words.push((addr, word));
+    }
+    fn read(&self, _addr: u64) -> Option<u64> {
+        None
+    }
+    fn write(&mut self, _addr: u64, _value: u64) -> bool {
+        false
+    }
+    fn output(&mut self, _fd: u32, _addr: u64, _len: u64) -> u64 {
+        0
+    }
+    fn map(&mut self, _addr: u64, _len: u64) -> bool {
+        false
+    }
+    fn unmap(&mut self, _addr: u64, _len: u64) -> bool {
+        false
+    }
+}
+
+/// Set up with a region at `region` and the nucleus's page at `code`.
+fn setup(region: Option<u64>, code: Option<u64>) -> (Option<Gate<Places>>, Rc<RefCell<Asked>>) {
+    let asked = Rc::new(RefCell::new(Asked::default()));
+    let host = Places {
+        region,
+        code,
+        asked: asked.clone(),
+    };
+    (Gate::setup(host, 0x1122_3344_5566_7788), asked)
+}
+
+#[test]
+fn setup_reserves_checks_and_writes_the_nucleus_page() {
+    let (g, asked) = setup(Some(BASE), Some(CODE - PAGE_SIZE));
+    let l = g.unwrap().layout();
+    assert_eq!((l.base, l.guard, l.code_base), (BASE, GUARD, CODE));
+    let asked = asked.borrow();
+    assert_eq!(asked.region, [DATA_SIZE + GUARD]);
+    assert_eq!(asked.code, [PAGE_SIZE + CODE_SIZE]);
+    // The page, with the handler's address at byte 96, and the entry slot.
+    let mut page = PAGE.to_vec();
+    page[24] = 0x5566_7788;
+    page[25] = 0x1122_3344;
+    assert_eq!(asked.page, [(CODE - PAGE_SIZE, page)]);
+    assert_eq!(asked.words, [(CODE, SLOT)]);
+}
+
+#[test]
+fn setup_refuses_memory_in_the_wrong_place() {
+    let refused = |region, code| {
+        let (g, asked) = setup(region, code);
+        // Nothing is written anywhere.
+        g.is_none() && asked.borrow().page.is_empty() && asked.borrow().words.is_empty()
+    };
+    // No memory.
+    assert!(refused(None, Some(CODE - PAGE_SIZE)));
+    assert!(refused(Some(BASE), None));
+    // The code cache in the region, or reaching into it from below.
+    assert!(refused(Some(BASE), Some(BASE + (1 << 20))));
+    assert!(refused(Some(CODE), Some(CODE - PAGE_SIZE)));
+    assert!(refused(
+        Some(CODE + CODE_SIZE - 4096),
+        Some(CODE - PAGE_SIZE)
+    ));
+    // The code cache right behind the guard zone: its page would lie in
+    // the guard zone.
+    assert!(refused(
+        Some(BASE),
+        Some(BASE + DATA_SIZE + GUARD - PAGE_SIZE)
+    ));
+    assert!(refused(Some(BASE), Some(BASE + DATA_SIZE + GUARD - 4)));
+    // One page further it is fine, and so is a region right behind the
+    // code cache.
+    assert!(!refused(Some(BASE), Some(BASE + DATA_SIZE + GUARD)));
+    assert!(!refused(Some(CODE + CODE_SIZE), Some(CODE - PAGE_SIZE)));
+    // Not a multiple of 4, too high, around the end of the address space.
+    assert!(refused(Some(BASE), Some(CODE - PAGE_SIZE + 2)));
+    assert!(refused(Some(BASE), Some(1 << 47)));
+    assert!(refused(Some(1 << 47), Some(CODE - PAGE_SIZE)));
+    assert!(refused(Some(BASE), Some(u64::MAX - 4095)));
+    assert!(refused(Some(u64::MAX - 4095), Some(CODE - PAGE_SIZE)));
 }
 
 #[test]
@@ -69,6 +196,10 @@ fn install_asks_the_checker() {
     assert!(!g.install(CODE + 64, 0xD4000001));
     assert!(!g.install(CODE - 4, 0xAA0103E0));
     assert!(!g.install(BASE, 0xAA0103E0));
+    // The entry slot, and the nucleus's page.
+    assert!(!g.install(CODE, 0xAA0103E0));
+    assert!(g.install(CODE + 4, 0xAA0103E0));
+    assert!(!g.install(CODE - PAGE_SIZE, 0xAA0103E0));
 }
 
 #[test]
@@ -124,7 +255,7 @@ fn map_and_unmap_stay_in_the_region() {
 
 #[test]
 fn map_and_unmap_reach_the_host_at_the_region() {
-    let mut g = Gate::new(layout(BASE, GUARD, CODE).unwrap(), Only);
+    let mut g = Gate::setup(Only, 0).unwrap();
     assert!(g.map(0x8000, 0x4000));
     assert!(!g.map(0xC000, 0x4000));
     assert!(g.unmap(0x8000, 0x4000));

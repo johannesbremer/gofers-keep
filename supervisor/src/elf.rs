@@ -1,6 +1,10 @@
 //! Reads a static arm64 Linux executable. The file is the tenant's, so
 //! nothing in it is trusted: every number is checked before use.
 
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
 /// A part of the file to place in the guest's memory.
 pub struct Segment {
     /// Guest address.

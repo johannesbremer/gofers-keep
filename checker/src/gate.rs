@@ -5,8 +5,14 @@
 //! the block for a guest address, emulating system calls) are untrusted.
 //! They hold a [`Gate`] and can act on the system only through its methods:
 //!
-//! * [`Gate::install`] is the only way to write to the code cache, and it
-//!   asks the checker first;
+//! * [`Gate::setup`] is the only way to make a gate. It reserves the
+//!   tenant's region and the code cache, checks where the host put them,
+//!   and writes the nucleus's own machine code onto the page before the
+//!   code cache: the entry code, the way out, the prologue and the start
+//!   code. The words are constants of this module, and the proofs are about
+//!   these constants;
+//! * [`Gate::install`] is the only way to write to the code cache after
+//!   that. It asks the checker first, and it does not touch the entry slot;
 //! * [`Gate::start`] gives the registers with which sandboxed code starts,
 //!   and [`Gate::resume`] the address at which it goes on; nothing else
 //!   reaches the registers the sandbox relies on;
@@ -23,11 +29,106 @@
 //!
 //! The host layer behind [`Host`] is trusted and assumed.
 
-use crate::{DATA_SIZE, Layout, may_install, valid_pc};
+use crate::{CODE_SIZE, DATA_SIZE, Layout, layout, may_install, valid_pc};
+
+/// Size of the guard zone behind the tenant's region.
+pub const GUARD: u64 = 65536;
+
+/// From the nucleus's page to the code cache, in bytes. The entry slot
+/// jumps this far back.
+pub const PAGE_SIZE: u64 = 16384;
+
+/// The entry slot, the first word of the code cache: `b` to the start of
+/// the nucleus's page, `PAGE_SIZE` bytes back.
+pub const SLOT: u32 = 0x17FF_F000;
+
+/// Where the way out starts on the nucleus's page, in bytes. A thread that
+/// faulted in sandboxed code continues here.
+pub const EXIT_OFFSET: u64 = 40;
+
+/// Where the prologue starts on the nucleus's page, in bytes. The host
+/// calls it as a function of five arguments, the values of [`Start`].
+pub const ENTER_OFFSET: u64 = 104;
+
+/// The nucleus's page of machine code. `sfi-arm64/SfiArm64/EntryCode.lean`
+/// has the same words, and `refinement/CheckerProof/Setup.lean` proves that
+/// they are the same.
+///
+/// While sandboxed code runs, `sp` points at 16 bytes of the nucleus's
+/// stack, with the host's registers saved in the 160 bytes above. Sandboxed
+/// code cannot change `sp` and cannot address memory through it. `x18` is
+/// never written here.
+pub const PAGE: [u32; 45] = [
+    // The entry code, at byte 0. Sandboxed code comes here through the
+    // entry slot. It keeps the flags, calls the handler and, if the handler
+    // returns an address, goes on there.
+    0xD53B_4211, // mrs  x17, nzcv
+    0xF900_03F1, // str  x17, [sp]
+    0x5800_02D1, // ldr  x17, handler
+    0xD63F_0220, // blr  x17
+    0xF940_03F1, // ldr  x17, [sp]
+    0xD51B_4211, // msr  nzcv, x17
+    0xB400_0080, // cbz  x0, exit
+    0xAA00_03F8, // mov  x24, x0
+    0xAA00_03FE, // mov  x30, x0
+    0xD61F_0300, // br   x24
+    // The way out, at byte 40: load the host's registers and return to
+    // the caller of the prologue.
+    0x9100_43FF, // add  sp, sp, #16
+    0xA940_53F3, // ldp  x19, x20, [sp]
+    0xA941_5BF5, // ldp  x21, x22, [sp, #16]
+    0xA942_63F7, // ldp  x23, x24, [sp, #32]
+    0xA943_6BF9, // ldp  x25, x26, [sp, #48]
+    0xA944_73FB, // ldp  x27, x28, [sp, #64]
+    0xA945_7BFD, // ldp  x29, x30, [sp, #80]
+    0x6D46_27E8, // ldp  d8, d9, [sp, #96]
+    0x6D47_2FEA, // ldp  d10, d11, [sp, #112]
+    0x6D48_37EC, // ldp  d12, d13, [sp, #128]
+    0x6D49_3FEE, // ldp  d14, d15, [sp, #144]
+    0x9102_83FF, // add  sp, sp, #160
+    0xD65F_03C0, // ret
+    // Padding, and at byte 96 the address of the handler, which `setup`
+    // fills in.
+    0,
+    0,
+    0,
+    // The prologue, at byte 104: save the host's registers.
+    0xD102_83FF, // sub  sp, sp, #160
+    0xA900_53F3, // stp  x19, x20, [sp]
+    0xA901_5BF5, // stp  x21, x22, [sp, #16]
+    0xA902_63F7, // stp  x23, x24, [sp, #32]
+    0xA903_6BF9, // stp  x25, x26, [sp, #48]
+    0xA904_73FB, // stp  x27, x28, [sp, #64]
+    0xA905_7BFD, // stp  x29, x30, [sp, #80]
+    0x6D06_27E8, // stp  d8, d9, [sp, #96]
+    0x6D07_2FEA, // stp  d10, d11, [sp, #112]
+    0x6D08_37EC, // stp  d12, d13, [sp, #128]
+    0x6D09_3FEE, // stp  d14, d15, [sp, #144]
+    // The start code, at byte 148: the five arguments go into the
+    // registers the sandbox relies on, and execution to the first.
+    0xD100_43FF, // sub  sp, sp, #16
+    0xAA00_03F8, // mov  x24, x0
+    0xAA01_03F9, // mov  x25, x1
+    0xAA02_03FA, // mov  x26, x2
+    0xAA03_03FB, // mov  x27, x3
+    0xAA04_03FC, // mov  x28, x4
+    0xAA00_03FE, // mov  x30, x0
+    0xD61F_0300, // br   x24
+];
 
 /// The host layer, as far as the gate uses it. What its methods do is an
 /// assumption of the proofs.
 pub trait Host {
+    /// Reserve `len` bytes of address space that nothing can read, write
+    /// or execute. Returns the address, or `None` if there is none.
+    fn reserve_region(&mut self, len: u64) -> Option<u64>;
+    /// Reserve `len` bytes of memory for code: filled with zeros,
+    /// executable, and written only by `write_page` and `write_code`.
+    /// Returns the address, or `None` if there is none.
+    fn reserve_code(&mut self, len: u64) -> Option<u64>;
+    /// Write `words` at host address `addr` and make the CPU see them. The
+    /// gate calls this once, for the nucleus's page.
+    fn write_page(&mut self, addr: u64, words: &[u32; 45]);
     /// Write the instruction word `word` at host address `addr` and make
     /// the CPU see it. The gate calls this only for addresses of the code
     /// cache.
@@ -77,10 +178,48 @@ pub struct Start {
     pub rb: u64,
 }
 
+/// The layout for a region at `base` and the nucleus's page at `page`,
+/// with the code cache right behind the page. `None` if the host put them
+/// where no layout is possible.
+fn placed(base: u64, page: u64) -> Option<Layout> {
+    if page > u64::MAX - PAGE_SIZE {
+        return None;
+    }
+    let code_base = page + PAGE_SIZE;
+    let Some(l) = layout(base, GUARD, code_base) else {
+        return None;
+    };
+    // `layout` has checked that the code cache lies apart from the region
+    // and its guard zone. The nucleus's page has to as well.
+    if base + DATA_SIZE + GUARD > page && code_base + CODE_SIZE > base {
+        None
+    } else {
+        Some(l)
+    }
+}
+
 impl<H: Host> Gate<H> {
-    /// A gate for a layout from [`crate::layout`].
-    pub fn new(layout: Layout, host: H) -> Gate<H> {
-        Gate { layout, host }
+    /// Set up the memory of a sandbox and give the gate to it: the
+    /// tenant's region with its guard zone, and the code cache with the
+    /// nucleus's page before it and the entry slot at its start. `handler`
+    /// is the address of the function the entry code calls. `None` if the
+    /// host has no memory, or put it where no layout is possible.
+    pub fn setup(mut host: H, handler: u64) -> Option<Gate<H>> {
+        let Some(base) = host.reserve_region(DATA_SIZE + GUARD) else {
+            return None;
+        };
+        let Some(page) = host.reserve_code(PAGE_SIZE + CODE_SIZE) else {
+            return None;
+        };
+        let Some(l) = placed(base, page) else {
+            return None;
+        };
+        let mut words = PAGE;
+        words[24] = handler as u32;
+        words[25] = (handler >> 32) as u32;
+        host.write_page(page, &words);
+        host.write_code(l.code_base, SLOT);
+        Some(Gate { layout: l, host })
     }
 
     /// Where the region and the code cache lie.
@@ -89,9 +228,10 @@ impl<H: Host> Gate<H> {
     }
 
     /// Write the instruction word `word` at address `addr` of the code
-    /// cache, if the checker accepts it there. Returns whether it did.
+    /// cache, if the checker accepts it there. Returns whether it did. The
+    /// entry slot, the first word of the code cache, is not to be written.
     pub fn install(&mut self, addr: u64, word: u32) -> bool {
-        if may_install(&self.layout, addr, word) {
+        if addr != self.layout.code_base && may_install(&self.layout, addr, word) {
             self.host.write_code(addr, word);
             true
         } else {

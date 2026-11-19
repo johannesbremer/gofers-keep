@@ -1,8 +1,7 @@
 //! The guest's address space, over a host layer that only notes which pages
 //! are mapped.
 
-use checker::gate::{Gate, Host};
-use checker::layout;
+use checker::gate::{Gate, Host, PAGE_SIZE};
 use std::collections::HashSet;
 use supervisor::Memory;
 
@@ -27,6 +26,13 @@ const ANON: u64 = 0x22;
 struct Pages(HashSet<u64>);
 
 impl Host for Pages {
+    fn reserve_region(&mut self, _len: u64) -> Option<u64> {
+        Some(BASE)
+    }
+    fn reserve_code(&mut self, _len: u64) -> Option<u64> {
+        Some(CODE - PAGE_SIZE)
+    }
+    fn write_page(&mut self, _addr: u64, _words: &[u32; 45]) {}
     fn write_code(&mut self, _addr: u64, _word: u32) {}
     fn read(&self, addr: u64) -> Option<u64> {
         self.0.contains(&(addr / PAGE)).then_some(0)
@@ -57,7 +63,7 @@ impl Host for Pages {
 
 fn setup() -> (Gate<Pages>, Memory) {
     (
-        Gate::new(layout(BASE, 65536, CODE).unwrap(), Pages::default()),
+        Gate::setup(Pages::default(), 0).unwrap(),
         Memory::new(PAGE, LO, HI),
     )
 }

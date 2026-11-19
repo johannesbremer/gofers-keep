@@ -11,7 +11,7 @@ fn main() {
             eprintln!("keep: {}: {e}", args[2]);
             exit(2);
         });
-        let image = keep::elf::parse(&file, 0, u64::MAX).unwrap_or_else(|e| {
+        let image = supervisor::elf::parse(&file, 0, u64::MAX).unwrap_or_else(|e| {
             eprintln!("keep: {}: {e}", args[2]);
             exit(2);
         });

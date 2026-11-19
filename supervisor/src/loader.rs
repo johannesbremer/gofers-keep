@@ -1,0 +1,148 @@
+//! Puts a program into the tenant's region: its segments, a stack as Linux
+//! starts a program with, and the page for the context block.
+//!
+//! Untrusted. The file is the tenant's, and everything here goes through
+//! the gate: `map` for memory, `write` for its contents. A wrong loader
+//! gives the guest a wrong start and nothing else.
+
+use crate::elf;
+use crate::memory::Memory;
+use alloc::collections::BTreeSet;
+use alloc::string::String;
+use checker::gate::{Gate, Host};
+use translator::CTX;
+
+/// Guest address of the top of the initial stack, and its size.
+const STACK_TOP: u64 = 0xF000_0000;
+const STACK_SIZE: u64 = 1 << 20;
+
+/// A program in the tenant's region, ready to start.
+pub struct Loaded {
+    /// Guest address of the program's first instruction.
+    pub entry: u64,
+    /// Guest address of the initial stack pointer.
+    pub stack: u64,
+    /// Where the guest's memory can grow.
+    pub memory: Memory,
+}
+
+/// Maps guest memory, each page once: a second `map` would empty it.
+struct Pages {
+    page: u64,
+    mapped: BTreeSet<u64>,
+}
+
+impl Pages {
+    /// Give the guest memory at guest addresses `g..g + len`.
+    fn map<H: Host>(&mut self, gate: &mut Gate<H>, g: u64, len: u64) -> Option<()> {
+        let end = g.checked_add(len)?.checked_next_multiple_of(self.page)?;
+        for p in g / self.page..end / self.page {
+            if self.mapped.insert(p) && !gate.map(p * self.page, self.page) {
+                return None;
+            }
+        }
+        Some(())
+    }
+}
+
+/// Copy `bytes` to guest address `g`. The gate writes eight bytes at a
+/// time, so the last few are written together with what is next to them.
+fn put<H: Host>(gate: &mut Gate<H>, g: u64, bytes: &[u8]) -> Option<()> {
+    let word = |b: &[u8]| b.try_into().ok().map(u64::from_le_bytes);
+    let mut at = g;
+    let mut chunks = bytes.chunks_exact(8);
+    for c in &mut chunks {
+        gate.write(at, word(c)?).then_some(())?;
+        at = at.checked_add(8)?;
+    }
+    let rest = chunks.remainder();
+    if rest.is_empty() {
+        return Some(());
+    }
+    if bytes.len() >= 8 {
+        // The last eight bytes again, of which the first few are written
+        // already.
+        let from = bytes.len() - 8;
+        return gate
+            .write(g.checked_add(from as u64)?, word(&bytes[from..])?)
+            .then_some(());
+    }
+    // Fewer than eight bytes: with what follows them, or, at the end of
+    // memory, with what comes before.
+    let n = rest.len();
+    if let Some(old) = gate.read(at) {
+        let mut b = old.to_le_bytes();
+        b[..n].copy_from_slice(rest);
+        return gate.write(at, u64::from_le_bytes(b)).then_some(());
+    }
+    let start = at.checked_add(n as u64)?.checked_sub(8)?;
+    let mut b = gate.read(start)?.to_le_bytes();
+    b[8 - n..].copy_from_slice(rest);
+    gate.write(start, u64::from_le_bytes(b)).then_some(())
+}
+
+/// Load the program `file`, to be started with the one argument `arg0`.
+/// `page` is the host's page size.
+pub fn load<H: Host>(
+    gate: &mut Gate<H>,
+    file: &[u8],
+    arg0: &str,
+    page: u64,
+) -> Result<Loaded, String> {
+    let no_memory = || String::from("no memory for the program in the tenant's region");
+    let mut pages = Pages {
+        page,
+        mapped: BTreeSet::new(),
+    };
+    // The context block, the program, the stack.
+    pages.map(gate, CTX, page).ok_or_else(no_memory)?;
+    let image = elf::parse(file, CTX + page, STACK_TOP - STACK_SIZE)?;
+    let mut end = CTX + page;
+    for s in &image.segments {
+        end = end.max(s.addr + s.mem_size);
+        pages.map(gate, s.addr, s.mem_size).ok_or_else(no_memory)?;
+        put(gate, s.addr, &s.data).ok_or_else(no_memory)?;
+    }
+    pages
+        .map(gate, STACK_TOP - STACK_SIZE, STACK_SIZE)
+        .ok_or_else(no_memory)?;
+    let stack = initial_stack(gate, arg0, page)
+        .ok_or_else(|| String::from("the initial stack does not fit"))?;
+    Ok(Loaded {
+        entry: image.entry,
+        stack,
+        // The guest's memory grows between the program and the stack, with
+        // a page that stays empty below the stack.
+        memory: Memory::new(page, end, STACK_TOP - STACK_SIZE - page),
+    })
+}
+
+/// What Linux puts on a new program's stack: argument count, argument and
+/// environment pointers, and the auxiliary vector. Returns the guest stack
+/// pointer.
+fn initial_stack<H: Host>(gate: &mut Gate<H>, arg0: &str, page: u64) -> Option<u64> {
+    let mut top = STACK_TOP;
+    // 16 bytes for AT_RANDOM. They are not random yet.
+    top -= 16;
+    let random = top;
+    put(gate, random, &[0x5a; 16])?;
+    top = top.checked_sub(arg0.len() as u64 + 1)?;
+    let name = top;
+    put(gate, name, arg0.as_bytes())?;
+    put(gate, name + arg0.len() as u64, &[0])?;
+    let words: [u64; 10] = [
+        1,    // argc
+        name, // argv[0]
+        0,    // end of argv
+        0,    // end of envp
+        6,    // AT_PAGESZ
+        page, 25, // AT_RANDOM
+        random, 0, // AT_NULL
+        0,
+    ];
+    let sp = top.checked_sub(8 * words.len() as u64)? / 16 * 16;
+    for (i, w) in words.iter().enumerate() {
+        gate.write(sp + 8 * i as u64, *w).then_some(())?;
+    }
+    Some(sp)
+}

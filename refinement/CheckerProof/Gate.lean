@@ -102,22 +102,31 @@ theorem resume_spec {H : Type} (inst : Host H) {g : Gate H} {L : Sfi.Layout}
 /-! ## Memory -/
 
 /-- `install` does not panic. Either the checker accepted the word at an
-address of the code cache and exactly that word was written, or nothing
-happened. -/
+address of the code cache that is not the entry slot, and exactly that word
+was written, or nothing happened. -/
 theorem install_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
     (hok : HostOk inst mem L) {g : Gate H} (hl : LayoutRel g.layout L) (a : U64) (w : U32) :
     Gate.install inst g a w ⦃ b g' => g'.layout = g.layout ∧
-      ((b = true ∧ Sfi.validPc L a.val ∧ Sfi.acceptsWord L a.val w.bv = true ∧
+      ((b = true ∧ a.val ≠ L.codeBase ∧ Sfi.validPc L a.val ∧
+          Sfi.acceptsWord L a.val w.bv = true ∧
           mem g'.host = (mem g.host).write32 a.bv w.bv) ∨
         (b = false ∧ g' = g)) ⦄ := by
   unfold Gate.install
-  step with may_install_spec hl a w as ⟨b, hb⟩
   split
-  · have hv : Sfi.validPc L a.val := by simp_all
-    obtain ⟨h', he, hm⟩ := hok.write_code g.host a w hv
-    simp only [he]
-    simp_all
-  · simp_all
+  · rename_i hne
+    have hne' : a.val ≠ L.codeBase := by
+      rw [hl.codeBase]
+      intro hc
+      have : a = g.layout.code_base := by scalar_tac
+      simp [this] at hne
+    step with may_install_spec hl a w as ⟨b, hb⟩
+    split
+    · have hv : Sfi.validPc L a.val := by simp_all
+      obtain ⟨h', he, hm⟩ := hok.write_code g.host a w hv
+      simp only [he]
+      simp_all
+    · simp_all
+  · simp
 
 /-- `read` does not panic. It has no effect. -/
 theorem read_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
@@ -232,8 +241,8 @@ inductive Calls {H : Type} (inst : Host H) : Gate H → Gate H → Prop where
 
 /-- Whatever is called on the gate: the layout stays, the code cache still
 holds only what may be there, no permission outside the tenant's region has
-changed, and no byte outside the code cache and the tenant's region has
-changed. -/
+changed, no byte outside the code cache and the tenant's region has
+changed, and the entry slot is as it was. -/
 theorem calls_keep {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
     (hok : HostOk inst mem L) (hp : Placed L) {prog : Program} {g g' : Gate H}
     (hl : LayoutRel g.layout L) (hc : CodeOk prog L (mem g.host)) (h : Calls inst g g') :
@@ -241,22 +250,42 @@ theorem calls_keep {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
       (∀ b : BitVec 64, ¬ Sfi.validAddr L b.toNat →
         (mem g'.host).perm b = (mem g.host).perm b) ∧
       (∀ b : BitVec 64, ¬ inCode L b.toNat → ¬ Sfi.validAddr L b.toNat →
-        (mem g'.host).cells b = (mem g.host).cells b) := by
+        (mem g'.host).cells b = (mem g.host).cells b) ∧
+      (∀ i, i < 4 → (mem g'.host).cells (BitVec.ofNat 64 L.codeBase + BitVec.ofNat 64 i) =
+        (mem g.host).cells (BitVec.ofNat 64 L.codeBase + BitVec.ofNat 64 i)) := by
+  -- A byte of the entry slot is not a byte of the tenant's region.
+  have hslot : ∀ i, i < 4 →
+      ¬ Sfi.validAddr L (BitVec.ofNat 64 L.codeBase + BitVec.ofNat 64 i).toNat := by
+    intro i hi
+    apply SfiArm64.code_not_region hp.fits
+    have h2 := hp.fits.code
+    simp only [inCode, Sfi.codeSize, BitVec.toNat_add, BitVec.toNat_ofNat] at *
+    omega
   induction h with
-  | refl g => exact ⟨rfl, hc, fun _ _ => rfl, fun _ _ _ => rfl⟩
+  | refl g => exact ⟨rfl, hc, fun _ _ => rfl, fun _ _ _ => rfl, fun _ _ => rfl⟩
   | install a w b h _ ih =>
     have hs := install_spec hok hl a w
     rw [h] at hs
     simp only [WP.spec_ok, WP.uncurry'_pair] at hs
     obtain ⟨hlay, hcase⟩ := hs
-    rcases hcase with ⟨-, hv, hw, hm⟩ | ⟨-, heq⟩
+    rcases hcase with ⟨-, hns, hv, hw, hm⟩ | ⟨-, heq⟩
     · have hv' : Sfi.validPc L a.bv.toNat := by simpa using hv
       have hw' : Sfi.acceptsWord L a.bv.toNat w.bv = true := by simpa using hw
       obtain ⟨hc1, hp1, hcell1⟩ := SfiArm64.write32_code hp.fits hc hv' hw'
-      obtain ⟨i1, i2, i3, i4⟩ := ih (hlay ▸ hl) (hm ▸ hc1)
-      refine ⟨i1.trans hlay, i2, fun b hr => ?_, fun b hb hr => ?_⟩
+      obtain ⟨i1, i2, i3, i4, i5⟩ := ih (hlay ▸ hl) (hm ▸ hc1)
+      refine ⟨i1.trans hlay, i2, fun b hr => ?_, fun b hb hr => ?_, fun i hi => ?_⟩
       · rw [i3 b hr, hm, hp1 b]
       · rw [i4 b hb hr, hm, hcell1 b hb]
+      · -- the word written is not the entry slot
+        rw [i5 i hi, hm]
+        apply SfiArm64.cells_write32
+        intro k hk heq
+        have h2 := hp.fits.code
+        have h4 := L.codeAligned
+        obtain ⟨v1, v2, v3⟩ := hv
+        have e := congrArg BitVec.toNat heq
+        simp only [Sfi.codeSize, BitVec.toNat_add, BitVec.toNat_ofNat, UScalar.bv_toNat] at *
+        omega
     · subst heq
       exact ih hl hc
   | write x v b h _ ih =>
@@ -264,35 +293,38 @@ theorem calls_keep {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
     rw [h] at hs
     simp only [WP.spec_ok, WP.uncurry'_pair] at hs
     obtain ⟨hlay, hperm, hcells⟩ := hs
-    obtain ⟨i1, i2, i3, i4⟩ := ih (hlay ▸ hl) (hc.of_outside hp.fits hcells)
+    obtain ⟨i1, i2, i3, i4, i5⟩ := ih (hlay ▸ hl) (hc.of_outside hp.fits hcells)
     exact ⟨i1.trans hlay, i2, fun b hr => by rw [i3 b hr, hperm b],
-      fun b hb hr => by rw [i4 b hb hr, hcells b hr]⟩
+      fun b hb hr => by rw [i4 b hb hr, hcells b hr],
+      fun i hi => by rw [i5 i hi, hcells _ (hslot i hi)]⟩
   | output fd x len r h _ ih =>
     have hs := output_spec hok hl hp fd x len
     rw [h] at hs
     simp only [WP.spec_ok, WP.uncurry'_pair] at hs
     obtain ⟨hlay, hm⟩ := hs
-    obtain ⟨i1, i2, i3, i4⟩ := ih (hlay ▸ hl) (hm ▸ hc)
+    obtain ⟨i1, i2, i3, i4, i5⟩ := ih (hlay ▸ hl) (hm ▸ hc)
     exact ⟨i1.trans hlay, i2, fun b hr => by rw [i3 b hr, hm],
-      fun b hb hr => by rw [i4 b hb hr, hm]⟩
+      fun b hb hr => by rw [i4 b hb hr, hm], fun i hi => by rw [i5 i hi, hm]⟩
   | map x len b h _ ih =>
     have hs := map_spec hok hl hp x len
     rw [h] at hs
     simp only [WP.spec_ok, WP.uncurry'_pair] at hs
     obtain ⟨hlay, hcells⟩ := hs
-    obtain ⟨i1, i2, i3, i4⟩ := ih (hlay ▸ hl) (hc.of_outside hp.fits hcells)
+    obtain ⟨i1, i2, i3, i4, i5⟩ := ih (hlay ▸ hl) (hc.of_outside hp.fits hcells)
     exact ⟨i1.trans hlay, i2,
       fun b hr => by rw [i3 b hr, SfiArm64.perm_of_cells (hcells b hr)],
-      fun b hb hr => by rw [i4 b hb hr, hcells b hr]⟩
+      fun b hb hr => by rw [i4 b hb hr, hcells b hr],
+      fun i hi => by rw [i5 i hi, hcells _ (hslot i hi)]⟩
   | unmap x len b h _ ih =>
     have hs := unmap_spec hok hl hp x len
     rw [h] at hs
     simp only [WP.spec_ok, WP.uncurry'_pair] at hs
     obtain ⟨hlay, hcells⟩ := hs
-    obtain ⟨i1, i2, i3, i4⟩ := ih (hlay ▸ hl) (hc.of_outside hp.fits hcells)
+    obtain ⟨i1, i2, i3, i4, i5⟩ := ih (hlay ▸ hl) (hc.of_outside hp.fits hcells)
     exact ⟨i1.trans hlay, i2,
       fun b hr => by rw [i3 b hr, SfiArm64.perm_of_cells (hcells b hr)],
-      fun b hb hr => by rw [i4 b hb hr, hcells b hr]⟩
+      fun b hb hr => by rw [i4 b hb hr, hcells b hr],
+      fun i hi => by rw [i5 i hi, hcells _ (hslot i hi)]⟩
 
 /-! ## The invariant after the gate -/
 
@@ -355,7 +387,7 @@ theorem resume_inv {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
     (hcalls : Calls inst g g') {target a : U64}
     (hres : Gate.resume inst g' target = ok (some a))
     {s' : State} (hmem' : s'.mem = mem g'.host) (hs : Resumed s s' a) : Inv prog L s' := by
-  obtain ⟨hlay, hc, hperm, -⟩ := calls_keep hok hp hl (hmem ▸ hi.code) hcalls
+  obtain ⟨hlay, hc, hperm, -, -⟩ := calls_keep hok hp hl (hmem ▸ hi.code) hcalls
   have h := resume_spec inst (hlay ▸ hl) target
   rw [hres] at h
   simp only [WP.spec_ok] at h

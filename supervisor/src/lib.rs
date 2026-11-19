@@ -23,11 +23,14 @@
 
 extern crate alloc;
 
+pub mod elf;
+pub mod loader;
 pub mod memory;
 
 use alloc::collections::BTreeMap;
 use checker::gate::{Gate, Host};
 use checker::{DATA_SIZE, Layout};
+pub use loader::{Loaded, load};
 pub use memory::Memory;
 use translator::{CTX_KIND, CTX_NEXT, CTX_PC, Entries, slot};
 

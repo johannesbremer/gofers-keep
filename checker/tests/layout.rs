@@ -55,3 +55,17 @@ fn installs_only_into_the_code_cache() {
     // mov x18, x1
     assert!(!may_install(&l, CODE, 0xAA0103F2));
 }
+
+#[test]
+fn in_code_is_the_code_cache() {
+    use checker::{CODE_SIZE, in_code, layout};
+    let l = layout(1 << 36, 65536, 1 << 40).unwrap();
+    assert!(in_code(&l, 1 << 40));
+    assert!(in_code(&l, (1 << 40) + 2));
+    assert!(in_code(&l, (1 << 40) + CODE_SIZE - 1));
+    assert!(!in_code(&l, (1 << 40) - 1));
+    assert!(!in_code(&l, (1 << 40) + CODE_SIZE));
+    assert!(!in_code(&l, 1 << 36));
+    assert!(!in_code(&l, 0));
+    assert!(!in_code(&l, u64::MAX));
+}

@@ -2,19 +2,18 @@
 //! whatever asks. This is the line a wrong or hostile translator cannot
 //! cross.
 
-use checker::gate::Gate;
-use checker::layout;
-use keep::host::{GUARD, HostLayer};
-use keep::tramp;
+use checker::gate::{Gate, PAGE, PAGE_SIZE, SLOT};
+use keep::host::HostLayer;
+
+fn read(addr: u64) -> u32 {
+    unsafe { core::ptr::read(addr as *const u32) }
+}
 
 #[test]
 fn the_gate_refuses_what_the_checker_refuses() {
-    let host = HostLayer::reserve(tramp::blob_template()).unwrap();
-    let (base, code_base) = (host.region.base, host.cache.code_base);
-    let l = layout(base, GUARD, code_base).unwrap();
-    let mut gate = Gate::new(l, host);
+    let mut gate = Gate::setup(HostLayer::new(), 0).unwrap();
+    let (base, code_base) = (gate.layout().base, gate.layout().code_base);
     let a = code_base + 4096;
-    let read = |addr: u64| unsafe { core::ptr::read(addr as *const u32) };
 
     // mov x0, x1
     assert!(gate.install(a, 0xAA0103E0));
@@ -48,4 +47,28 @@ fn the_gate_refuses_what_the_checker_refuses() {
     assert!(!gate.install(code_base - 4, 0xAA0103E0));
     assert!(!gate.install(a + 2, 0xAA0103E0));
     assert!(!gate.install(base, 0xAA0103E0));
+    // Nor over the entry slot.
+    assert!(!gate.install(code_base, 0xAA0103E0));
+    assert_eq!(read(code_base), SLOT);
+}
+
+/// What `Gate::setup` leaves in memory: the nucleus's page of machine code
+/// as the gate's constants have it, with the handler's address at byte 96,
+/// and the entry slot at the start of the code cache.
+#[test]
+fn setup_puts_the_nucleus_page_and_the_entry_slot_in_place() {
+    let handler = 0x1122_3344_5566_7788;
+    let gate = Gate::setup(HostLayer::new(), handler).unwrap();
+    let code_base = gate.layout().code_base;
+    let page = code_base - PAGE_SIZE;
+    let mut words = PAGE;
+    words[24] = handler as u32;
+    words[25] = (handler >> 32) as u32;
+    for (i, w) in words.iter().enumerate() {
+        assert_eq!(read(page + 4 * i as u64), *w, "word {i} of the page");
+    }
+    assert_eq!(read(code_base), SLOT);
+    // The rest of the code cache is empty.
+    assert_eq!(read(code_base + 4), 0);
+    assert_eq!(read(page + 180), 0);
 }
