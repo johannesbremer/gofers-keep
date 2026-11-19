@@ -19,9 +19,12 @@ passes the proven checker, and only then is it written into the code cache,
 the only memory the program's thread can execute
 ([The first run](#the-first-run)).
 
-The rest is the proof side. The sandbox items below chain into one
-statement: every instruction word the Rust checker accepts is confined when
-it runs on arm64.
+The rest is the proof side. The sandbox items below chain into one theorem
+about a whole run of such a program (`keep_run`): from the memory setup,
+through sandboxed code and every entry into the nucleus, to the return to
+the host, the machine is only ever in sandboxed code that is confined to
+its region, in the nucleus's own 45 instructions, or in the handler. What
+the theorem assumes is listed under [The first run](#the-first-run).
 
 - **The sandbox rules** (`sfi/`): a first proof, on a toy arm64 machine,
   that code accepted by the checker cannot load, store or jump outside its
@@ -53,19 +56,24 @@ is older still and not connected to the core.
 | `checker/tests/model.rs` | Runs 240k instruction words (biased towards the whitelist and the reserved registers) through the checker and through the oracle, under four layouts | Passes, about 1 s |
 | `refinement/Checker/` | The Rust checker translated to Lean by Aeneas. Generated and checked in | Type-checks; no axioms added |
 | `refinement/CheckerProof/` | Proof that the translated checker never panics and decides as `Sfi.acceptsWord` | Checked by Lean, no `sorry`, same three axioms |
-| `tools/checker_mutants.py` | Puts one bug at a time into the checker, the layout constructor, `may_install` and the gate (59 mutants) and expects both the tests and the proof to fail | All 59 fail both |
+| `tools/checker_mutants.py` | Puts one bug at a time into the checker, the layout constructor, `may_install`, `in_code`, the gate and its memory setup (69 mutants) and expects both the tests and the proof to fail | All 69 fail both |
 | `sfi-arm64/` | The checker on real instruction words (`Sfi.acceptsWord`) against the Arm64 verification engine: its decoder agrees with the engine's on all 32 whitelist entries, and accepted code stays in its sandbox on the engine's arm64 semantics, over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only (the build fails otherwise) |
 | `refinement/CheckerProof/Arm64.lean` | The two results joined (`rust_run_safe`): confinement on the engine's arm64 semantics for runs in which the nucleus writes a word into the code cache only after the Rust checker returned `true` for it | Checked by Lean in one session with both proofs, no `sorry`, same three axioms (the build fails otherwise) |
-| `checker/src/gate.rs` | The gate: the only way to write to the code cache (`install`, which asks the checker), to the tenant's region (`read`, `write`, `output`), to give the tenant memory and take it away (`map`, `unmap`), and to choose where sandboxed code starts and goes on (`start`, `resume`). Untrusted code holds a gate and has nothing else | `cargo test` passes |
+| `checker/src/gate.rs` | The gate. `setup` is the only way to make one: it reserves the region and the code cache, checks where the host put them, and writes the nucleus's page of machine code (the entry code, the way out, the prologue and the start code, 45 words that are constants of this file) and the entry slot. After that the gate is the only way to write to the code cache (`install`, which asks the checker and never touches the entry slot), to the tenant's region (`read`, `write`, `output`), to give the tenant memory and take it away (`map`, `unmap`), and to choose where sandboxed code starts and goes on (`start`, `resume`). Untrusted code holds a gate and has nothing else | `cargo test` passes |
 | `refinement/CheckerProof/Gate.lean` | Proof that whatever is called on the gate, in any order and with any arguments, the invariant of the sandbox proof holds afterwards (`calls_keep`, `start_inv`, `resume_inv`). The host layer behind the gate is an assumption (`HostOk`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
+| `refinement/CheckerProof/Setup.lean` | Proof of the memory setup (`setup_spec`): a gate from `Gate::setup` has a layout of the rules, and memory is as the run theorems assume. `page_words` proves that the 45 words of the Rust constant are the words the machine-code proofs are about. What the host layer's calls do during setup is an assumption (`SetupOk`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
+| `refinement/CheckerProof/WholeRun.lean` | One theorem about a whole run (`keep_run`), from a gate that `Gate::setup` made to the return to the host: every state of every run is in sandboxed code with the invariant, stopped there, at the handler, back in the host with its registers, or on the nucleus's page on the way to one of these | Checked by Lean in one session with all the proofs it joins, no `sorry`, same three axioms (the build fails otherwise) |
+| `tools/run_mutants.py` | Weakens one assumption of the whole-run theorem at a time, or lets the model of a run do more (23 mutants), and expects the proof to fail | All 23 fail |
 | `translator/` | Rewrites guest arm64 code, a block at a time, into code the checker accepts. Untrusted; Rust without `unsafe` and without the standard library | `cargo test` passes: for 200k random guest blocks the checker accepts every emitted word |
-| `supervisor/` | Finds or translates the block for a guest address and emulates the guest's system calls: output, `exit`, and memory (`brk`, `mmap`, `munmap`, `mprotect`). Untrusted; Rust without `unsafe` and without the standard library, acts only through the gate | `cargo test` passes; also tested through `keep/` |
-| `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. Holds the entry and start code in assembly (proven in `sfi-arm64/`) and what is trusted and not proven: the host layer (region, code cache), the handler's few lines, the way out of the sandbox, and the fault handler | `cargo test` passes: ten guest programs, the gate refusing ten kinds of bad words, and the entry and start code against the words of the proofs |
-| `sfi-arm64/SfiArm64/EntryCode.lean` | The instruction words of the entry code (10) and the start code (8), the word of the entry slot, and where the handler's address lies | Tests of `keep/` check that the binary and the code cache have exactly these |
+| `supervisor/` | Loads the program (ELF reader, initial stack), finds or translates the block for a guest address, and emulates the guest's system calls: output, `exit`, and memory (`brk`, `mmap`, `munmap`, `mprotect`). Untrusted; Rust without `unsafe` and without the standard library, acts only through the gate | `cargo test` passes; also tested through `keep/` |
+| `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. What is trusted and not proven is here: the host layer (the host's system calls for memory and output, as the gate asks), the handler the entry code calls, the call of the prologue, and the fault handler. No machine code is written here any more | `cargo test` passes in the debug and the optimised build: eleven guest programs run, and the gate's setup and `install` are tried on real memory |
+| `sfi-arm64/SfiArm64/EntryCode.lean` | The instruction words of the nucleus's page: the entry code (10), the way out (13), the prologue (11) and the start code (8), and the word of the entry slot | Proven equal to the Rust constants the setup writes (`page_words`, `slot_word`) |
 | `sfi-arm64/SfiArm64/Entry.lean` | The entry code and the start code run on the engine's arm64 semantics: from the entry slot to the call of the handler (`entry_call`), from its return back into the sandbox (`entry_return`), that an entry into the nucleus and back keeps the invariant if the handler does its part (`entry_inv`), and what the start code does to the registers (`start_run`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
+| `sfi-arm64/SfiArm64/Exit.lean` | The rest of the machine code run on the engine: the prologue saves the host's registers and the start code follows (`enter_run`); the way out loads them and returns to the host (`exit_run`); a handler that returned 0 leads to the way out (`leave_run`). Each also says that the machine stays on the nucleus's page meanwhile | Checked by Lean, same three axioms (the build fails otherwise) |
+| `sfi-arm64/SfiArm64/Setup.lean` | The memory setup on the machine's memory (`ready_of_setup`): after the reservations and the three writes, memory has the layout's permissions, an empty code cache with the entry slot, and the page as the proofs above assume it | Checked by Lean, same three axioms (the build fails otherwise) |
 | `refinement/CheckerProof/Entry.lean` | Machine code and Rust in one theorem each: an entry into the nucleus and back keeps the invariant (`gate_entry_inv`), and the start code run with the gate's `start` values reaches a state that satisfies it (`gate_start_inv`) | Checked by Lean in one session with both proofs, same three axioms |
 | `guest/` | Guest programs in arm64 assembly, in C without a C library, and in C with musl (`guest/musl/`), built as static Linux executables by `guest/build.sh` | Built by the tests of `keep/` |
-| `tools/sfi_arm64_mutants.py` | Drops or weakens one checker rule, one whitelist entry or one layout assumption at a time (70 mutants), and puts another instruction into the entry code or the start code, or assumes less of the handler and the stack (20 mutants), and expects the proof in `sfi-arm64/` to fail | All 90 fail |
+| `tools/sfi_arm64_mutants.py` | Drops or weakens one checker rule, one whitelist entry or one layout assumption at a time, lets the nucleus do more to memory, puts another instruction into the nucleus's machine code, or assumes less of the handler, the stack and the memory setup (105 mutants), and expects the proof in `sfi-arm64/` to fail | All 105 fail |
 | `abi/abi.json` | Machine-readable contract, generated from `CALLS` and checked in | Drift-checked by a test |
 | `contract/` | Rust crate: `CALLS`, table-driven `decode`, `Call`, the `HostAbi` trait, `dispatch` | `cargo test` passes |
 | `contract/tests/isolation.rs` | Toy nucleus fuzzed with 200k random raw calls from other tenants; checks `Inv` and the victim's view after each call | Passes |
@@ -97,17 +105,18 @@ guest/build.sh && keep/target/debug/keep guest/out/hello
 cd translator && cargo test             # the translator emits only what the checker accepts
 cd sfi && lake build                    # check the sandbox proof
 cd checker && cargo test                # Rust checker against the Lean rules
-tools/checker_mutants.py                # mutation tests for the checker and the gate, about 65 min
+tools/checker_mutants.py                # mutation tests for the checker and the gate, about 90 min
 tools/sfi_mutants.py                    # mutation tests for the checker rules, about 1 min
 
 cd sfi-arm64 && lake build              # check the sandbox proof on the engine's arm64 semantics; fetches the engine the first time (about 1 min)
-tools/sfi_arm64_mutants.py              # mutation tests for it, about 15 min
+tools/sfi_arm64_mutants.py              # mutation tests for it, about 20 min
 
 cd nucleus && cargo test                # core against the Lean model; rechecks the proofs
 cd lean && lake build                   # check the model's proofs, build the oracle
 tools/translate_core.sh                 # Rust core to Lean (refinement/Nucleus), with Aeneas
 tools/translate_core.sh --check         # fail if the checked-in translation is stale
 cd refinement && lake build             # check the proofs about the Rust code: core against the model, checker against the rules, and the joined sandbox theorem (fetches Mathlib the first time)
+tools/run_mutants.py                    # mutation tests for the whole-run theorem
 tools/lean_mutants.py                   # mutation tests for the model, about 1 min
 tools/core_mutants.py                   # mutation tests for the core, about 1.5 min
 tools/proof_mutants.py                  # mutation tests for the refinement proof, about 25 min
@@ -285,17 +294,19 @@ entry, at the goal the mutant makes false.
 `keep PROGRAM` runs a static arm64 Linux executable on macOS on Apple
 Silicon, as an ordinary process: no VM, no special rights.
 
-1. **Memory.** `keep` reserves a region of 4 GiB with a guard zone behind
-   it, and a code cache of 16 GiB. The Rust function `layout` checks where
-   the host put them. The region is never executable. The code cache is
-   executable, and writable only by a thread that has switched itself to
-   writing (`MAP_JIT`), which no accepted instruction can do. While the
-   program runs it gets more memory through the gate's `map`, and gives it
-   back through `unmap`. Both refuse every range that is not in the region.
-   Where in the region the memory goes is the untrusted supervisor's
-   business.
-2. **Loading.** The program's segments and a Linux start stack go into the
-   region. The program's code is data there; it never runs.
+1. **Memory.** The gate's `setup` asks the host layer for a region of 4 GiB
+   with a guard zone behind it, and for a code cache of 16 GiB with one
+   page before it. It checks where the host put them, writes the nucleus's
+   45 instructions onto that page, and writes the entry slot. The region is
+   never executable. The code memory is executable, and writable only by a
+   thread that has switched itself to writing (`MAP_JIT`), which no
+   accepted instruction can do. While the program runs it gets more memory
+   through the gate's `map`, and gives it back through `unmap`. Both refuse
+   every range that is not in the region. Where in the region the memory
+   goes is the untrusted supervisor's business.
+2. **Loading.** The untrusted supervisor reads the program's file and puts
+   its segments and a Linux start stack into the region, through the gate.
+   The program's code is data there; it never runs.
 3. **Translating.** When execution reaches a guest address for the first
    time, the translator rewrites the block of code that starts there. The
    guest's `x0` to `x15`, `x19` to `x23` and `x29` stay in the same host
@@ -306,21 +317,30 @@ Silicon, as an ordinary process: no VM, no special rights.
    `install`, which asks `may_install` and writes the word only on a yes.
    A translator that emits anything else stops the program (`translator
    bug: the checker refused ...`).
-5. **Leaving the sandbox.** The first word of the code cache is the entry
-   slot: one `b` to the nucleus's entry code, which lies on the page before
-   the code cache, where no accepted branch leads. Before a block jumps
-   there, translated code saves the guest's registers into the tenant's
-   own region. The entry code is 10 instructions: it keeps the flags, calls
-   the handler on the nucleus's stack, where `sp` has pointed all along,
-   and jumps to the address the handler returns. The handler's address is
-   a word on the entry code's own page, which nothing can write. The handler lets the
-   untrusted supervisor serve the system call and find the next block, and
-   returns only an address that the gate's `resume` gave. The registers the
-   sandbox relies on survive because the host's calling convention makes
-   the handler keep them.
-6. **Faults.** A fault with the program counter in the code cache ends the
-   program. The handler runs on the nucleus's stack, because sandboxed code
-   never moves `sp`.
+5. **Entering the sandbox.** The host calls the prologue on the nucleus's
+   page as an ordinary function, with the five values of the gate's `start`
+   as arguments. The prologue saves the host's registers on the stack. The
+   start code puts the arguments into the registers the sandbox relies on
+   and jumps to the first block.
+6. **Entering the nucleus.** The first word of the code cache is the entry
+   slot: one `b` to the entry code at the start of the nucleus's page,
+   where no accepted branch leads. Before a block jumps there, translated
+   code saves the guest's registers into the tenant's own region. The entry
+   code is 10 instructions: it keeps the flags, calls the handler on the
+   nucleus's stack, where `sp` has pointed all along, and jumps to the
+   address the handler returns. The handler's address is a word on the same
+   page, which nothing can write. The handler lets the untrusted supervisor
+   serve the system call and find the next block, and returns only an
+   address that the gate's `resume` gave, or 0. The registers the sandbox
+   relies on survive because the host's calling convention makes the
+   handler keep them.
+7. **Leaving the sandbox.** When the handler returns 0, the entry code
+   branches to the way out, also on the nucleus's page: it loads the host's
+   registers from the stack and returns from the host's call of the
+   prologue.
+8. **Faults.** A fault with the program counter in the code cache ends the
+   program: the fault handler sends the thread to the way out. It runs on
+   the nucleus's stack, because sandboxed code never moves `sp`.
 
 What the guest programs in `guest/` show:
 
@@ -337,47 +357,76 @@ What the guest programs in `guest/` show:
 | `wild`, `odd` | Jump to an address without memory, and into the middle of an instruction. Both stop the program |
 | `unsupported` | Uses floating-point arithmetic. The translator does not know the instruction; the checker would refuse it anyway |
 
-How far the proof reaches into this program. The theorem
-(`rust_layout_run_safe`) is about a machine in a certain state; the table
-says who supplies each thing it assumes.
+How far the proof reaches into this program. `keep_run`
+(`refinement/CheckerProof/WholeRun.lean`) is one theorem about a whole run.
+It starts from a gate that the Rust `Gate::setup` returned. Untrusted code
+calls the gate as it likes. The host calls the prologue with the values of
+the gate's `start`. From there a run is any sequence of these moves:
 
-| The theorem assumes | Supplied by | Proven |
+- the machine executes an instruction, on the nucleus's page or in the code
+  cache;
+- the handler runs: untrusted code calls the gate as it likes, and the
+  handler returns an address that the gate's `resume` gave, or 0;
+- a thread that stopped in sandboxed code continues at the way out;
+- the host overwrites `x18` while sandboxed code runs.
+
+The theorem says that every state of every such run is one of:
+
+- sandboxed code running, with the invariant of the sandbox theorem. Each
+  of its instructions then changes no byte and no permission outside the
+  tenant's region (`Good.confined`);
+- sandboxed code stopped, by a fault or by a word that is no instruction;
+- the machine at the call of the handler;
+- the machine back in the host, at the return address of the host's call,
+  with `sp` and the registers the calling convention wants kept as they
+  were (`Good.returned`, `done_host`);
+- the machine on the nucleus's page, on its way to one of the four by
+  machine steps alone.
+
+The table says what the theorem rests on.
+
+| What the run needs | Supplied by | Status |
 |---|---|---|
-| The checker decides as the rules; the layout is one the proofs apply to | `checker/` | Yes, of the Rust code |
-| Accepted words are confined when they run | The rules, on the engine's model of arm64 | Yes |
-| Words enter the code cache only through `may_install` | The gate's `install` | Yes, of the Rust code |
-| Whatever untrusted code does in the nucleus keeps the code cache, the permissions outside the tenant's region and the nucleus's memory as the invariant asks | The gate | Yes, of the Rust code (`calls_keep`) |
-| Memory is given to the tenant and taken away only in the tenant's region | The gate's `map` and `unmap` | Yes, of the Rust code (`map_spec`, `unmap_spec`) |
-| Mapping a range of the region changes nothing outside the region | The host layer: `mmap` at a fixed address, whole pages only | Assumed (`HostOk`), tested |
-| The sandbox starts with the right registers and goes on only at an address of the code cache | The gate's `start` and `resume` | Yes, of the Rust code |
-| An entry into the nucleus and back keeps the invariant | The entry slot and the 10 instructions of entry code, with the gate | Yes, of the machine code as assembled, on the engine's model (`gate_entry_inv`) |
-| The handler returns the address the gate's `resume` gave, and keeps `sp` and `x25` to `x28` as the host's calling convention says | About ten lines of Rust in `keep/`, compiled | Assumed (the Rust compiler) |
-| The first entry puts the gate's `start` values into the machine | The 8 instructions of start code, with the gate | Yes, of the machine code as assembled (`gate_start_inv`) |
-| The start code is called with the gate's `start` values as arguments, on a stack with room below | A call in `keep/`, compiled, and the 11 instructions before the start code that save the host's registers | Assumed (the Rust compiler and the linker), tested in the debug and the optimised build |
-| The memory is mapped as the layout says when the sandbox starts | The host layer in `keep/` | No, tested |
-| A fault ends the run | The fault handler in `keep/` | No, tested |
+| The checker decides as the rules; the layout is one the proofs apply to | `checker/` | Proven, of the Rust code |
+| Accepted words are confined when they run | The rules, on the engine's model of arm64 | Proven |
+| The region, its guard zone, the code cache, the nucleus's page and the entry slot are where and what the invariant asks | The gate's `setup` | Proven, of the Rust code (`setup_spec`) |
+| The nucleus's own 45 instructions do what the run needs: save the host's registers and start the sandbox, call the handler and go on where it says, load the host's registers and return | Constants of `checker/src/gate.rs`, written by `setup` | Proven, of the words the setup writes, on the engine's model (`enter_run`, `entry_call`, `entry_return`, `leave_run`, `exit_run`, `page_words`) |
+| Words enter the code cache only through `may_install`, and the entry slot stays | The gate's `install` | Proven, of the Rust code |
+| Whatever untrusted code does in the nucleus keeps the code cache, the permissions outside the tenant's region and the nucleus's memory as the invariant asks | The gate | Proven, of the Rust code (`calls_keep`) |
+| Memory is given to the tenant and taken away only in the tenant's region | The gate's `map` and `unmap` | Proven, of the Rust code (`map_spec`, `unmap_spec`) |
+| The sandbox starts with the right registers and goes on only at an address of the code cache | The gate's `start` and `resume` | Proven, of the Rust code |
+| Only a thread whose pc is in the code cache is taken out of the sandbox after a fault | `in_code` | Proven, of the Rust code (`in_code_spec`) |
+| The host layer does what the gate asks: reserved region memory cannot be accessed; reserved code memory is zero, executable, and written only through the gate; mapping changes the region only | `keep/src/host.rs`, about 200 lines with `unsafe`, on macOS | Assumed (`SetupOk`, `HostOk`), tested |
+| The handler returns the address the gate's `resume` gave, or 0; keeps `sp` and `x25` to `x28` as the host's calling convention says; and changes the memory the theorem is about only through the gate | About ten lines of Rust in `keep/`, compiled, and the supervisor behind them | Assumed (`Handled`; the Rust compiler) |
+| The host calls the prologue with the gate's `start` values, with 176 bytes of stack below `sp` that lie outside the region and the code cache | A call through a function pointer in `keep/`, compiled | Assumed (the Rust compiler), tested in the debug and the optimised build |
+| A thread that stopped in sandboxed code continues at the way out, with nothing else changed | The fault handler in `keep/`, about 25 lines, and macOS's delivery of the fault | Assumed (`Move.fault`), tested |
 | Untrusted code can do nothing but call the gate | Rust: no `unsafe` and no standard library in translator and supervisor (so no files, network, clock or threads to call), private fields | Assumed (the Rust compiler); `tools/no_std_check.sh` builds them for a target without a standard library |
-| The CPU behaves as the engine's model; the host's calls do what they say | Hardware and macOS | Assumed by design |
+| The CPU behaves as the engine's model | Hardware | Assumed by design |
 
-So what is proven today is that no instruction which passed the checker can
-leave the sandbox. That the whole program cannot be escaped from is not
-proven: a bug in a row marked "No" can break what the theorem rests on.
+No piece of code that decides something about the sandbox is unproven any
+more. What is left to trust is listed in the rows marked "Assumed": the host
+layer and three short pieces of Rust in `keep/`, the Rust compiler with
+Aeneas, macOS, and the model of the CPU.
+
+Where the theorem's model of a run is narrower than the real process:
+
+- **`x18` while the nucleus's own code runs.** The host may overwrite
+  `x18` at any time. The theorem has that move while sandboxed code runs,
+  and not during the 45 instructions of the nucleus's page. None of them
+  names `x18`.
+- **The nucleus's private memory.** The handler's and the fault handler's
+  own stack frames and the supervisor's data are not part of the memory the
+  theorem is about. The assumption is that they change nothing else.
+- **Other signals.** Only faults in sandboxed code are a move. A fault on
+  the nucleus's page cannot happen under the assumptions; in the real
+  process it ends the process. Signals from outside are not handled.
+- **Reads.** The theorem is about what a run writes and where it executes.
+  That sandboxed code reads nothing outside its region is in the rules
+  (every load goes through a guarded address) and not yet in a theorem.
+- **Ending.** Nothing says that a run ends.
 
 What the run does not have yet:
 
-- **A proof that this process is the theorem's machine.** The invariant
-  of `rust_layout_run_safe` has the shape of this process: a region that is
-  mapped only where used, a code cache that is zero where nothing was
-  installed, an entry slot where the nucleus takes over. That the process
-  starts in such a state, and that the CPU does at an entry slot what the
-  theorem's entry point does, rests on the trusted code below.
-- **Proofs of the rest of the trusted code in `keep/`:** the way out of
-  the sandbox, the fault handler and the memory setup. The entry code and
-  the start code are proven.
-- **One theorem about one run of the real machine.** `gate_entry_inv` is
-  about one entry and `rust_run_inv` about runs in which an entry is one
-  step. They are not yet put together into a statement about a single run
-  of the engine's machine from start to end.
 - **Threads.** One thread; the registers kept in memory are at one fixed
   place in the region.
 - **Most of Linux.** The supervisor emulates `write`, `writev`, `exit`,
@@ -492,12 +541,9 @@ first limit and the 64-bit wrap-around, for the whitelist of `Word.lean`):
   branches. No floating point or SIMD, no exclusives, no system registers.
   Pairs and the other addressing modes are not on it either: the
   translator builds them.
-- **The layout's numbers are checked, the memory behind them is not.**
-  `layout` checks the three numbers. That the host has mapped the region,
-  the guard zone and the code cache as the layout says is the host layer's
-  duty.
-- **No translator, trampolines or host layer.** The checker is the only
-  piece of the sandbox that exists as code.
+- **The toy has no nucleus.** Entering the nucleus, the memory setup and
+  the host layer are not on the toy machine. They are in `sfi-arm64/` and
+  `refinement/CheckerProof/`.
 
 Of the sandbox proof on real arm64 semantics (`sfi-arm64/`):
 
@@ -513,10 +559,10 @@ Of the sandbox proof on real arm64 semantics (`sfi-arm64/`):
   load or store of pairs, no exclusives, no system registers.
 - **One thread**, as on the toy. `x18` is an ordinary register of the
   engine; the host overwriting it is a move of `Run`.
-- **What the nucleus does when entered is an assumption** (`HooksKeep`):
-  each entry keeps the invariant. There is no model of the nucleus's own
-  code, and nothing is said about what the nucleus does to its own
-  memory.
+- **What the nucleus does when entered is an assumption of `run_inv`**
+  (`HooksKeep`): each entry keeps the invariant. The theorem about a whole
+  run (`keep_run`) does not assume it: there the nucleus's machine code
+  runs on the engine, and the handler acts through the proven gate.
 - **The layout conditions** (`Fits`: region, guard zone and code cache do
   not wrap around, and the code cache does not start at address 0) are
   not part of the rules: `Sfi.target` gives 0 for a branch to before

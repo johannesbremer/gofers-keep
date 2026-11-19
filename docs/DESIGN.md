@@ -27,7 +27,7 @@ Running images of one architecture on another is out of scope.
  translator             untrusted  safe Rust   rewrites arm64 code into sandboxed code
  ─────────────────────────────────────────────────────────────────────────────────────
  checker                proven     decides which instructions enter the code cache
- trampolines            proven     enter and leave sandboxed code
+ nucleus's page         proven     45 instructions: enter and leave sandboxed code
  nucleus core           proven     checks every call from the sandbox
  host layer             trusted    the core's hardware operations as host calls
  host OS, hardware      trusted
@@ -107,7 +107,8 @@ its sandbox.
   hosts give a meaning to `x18` and `sp` (above), `x29` and `x30`
   (previous rule), and `x16` and `x17` (scratch for linker stubs, which
   only matters inside host code). SIMD registers are not on the whitelist
-  yet; when they are, the trampolines have to save the callee-saved ones.
+  yet. The prologue saves the callee-saved ones (`d8` to `d15`) all the
+  same, and the way out loads them again.
   V8 answers the same question with a list of registers its compilers may
   allocate, which leaves out `x18`; it does not check the code they emit.
 - **Code-cache reuse.** A block of the code cache may be reused only once no
@@ -127,7 +128,8 @@ its sandbox.
 | Control: accepted code runs only instructions of the code cache and leaves only through the nucleus's entry points | Same |
 | Code cache: only accepted instructions get in, at any time, in any interleaving with running tenant code | Same, for the model's `install`. That sandboxed code cannot write the cache is a host assumption |
 | Calls: the core checks every call from the sandbox, never panics, and refuses what is out of range | Proven for the current core ([refinement/](../refinement)). That its host calls touch only the tenant's own resources is not stated yet |
-| Trampolines: entry sets up the reserved registers; exit restores the nucleus's state without trusting any register of the sandbox | Written in assembly (`keep/src/tramp.rs`) and tested; a proof at machine-code level is planned |
+| Entering and leaving: the prologue and the start code set up the reserved registers; the entry code calls the handler and goes on where the gate says; the way out restores the host's registers without trusting any register of the sandbox | Proven at machine-code level on the Arm64 engine's semantics, of the 45 words that the proven memory setup writes ([sfi-arm64/](../sfi-arm64), `refinement/CheckerProof/Setup.lean`) |
+| One run: from the memory setup to the return to the host, the machine is only in confined sandboxed code, in the nucleus's 45 instructions, or in the handler | Proven as one theorem (`keep_run` in `refinement/CheckerProof/WholeRun.lean`). The host layer, the handler's calling convention and the fault delivery are its assumptions |
 | Tenant against tenant | Host process separation (assumed), plus the rows above |
 | Spectre and other side channels | Not covered |
 | Translator, shim, Sentry | Not covered. Their bugs hurt only their own tenant |
@@ -244,16 +246,24 @@ Mathlib. Only `aarch64-darwin` is set up so far.
 - **The host OS.** It separates processes, and its calls behave as the
   nucleus expects: memory mapping and protection, threads, fault delivery.
   In particular, sandboxed code cannot write the code cache.
-- **The Rust compiler, the linker and Aeneas**, until machine-code proofs
-  exist. That covers the translator too: it is untrusted for what it
-  outputs, but as safe Rust it is assumed not to corrupt the process. The
-  linker is on this list for a reason: an optimised build once lost the
-  start code, because the macOS linker took a label inside it for the start
-  of a separate piece and dropped it. The proofs are about the code as
-  assembled, and that build ran something else (it crashed on entry). The
-  labels are now marked as part of one piece, `keep` checks at start that
-  the pieces are where they were written, and the tests run with both
-  builds.
+- **The host layer.** About 200 lines of Rust with `unsafe` in `keep/`
+  that turn the gate's requests into the host's system calls. The proofs
+  assume what `SetupOk` and `HostOk` say of it: reserved region memory
+  cannot be accessed; reserved code memory is zero, executable, and
+  written only through the gate; mapping changes the region only.
+- **The Rust compiler and Aeneas**, until machine-code proofs exist for
+  the Rust too. That covers the translator: it is untrusted for what it
+  outputs, but as safe Rust it is assumed not to corrupt the process. It
+  also covers three short pieces in `keep/`: the handler (that it returns
+  what the gate gave and keeps to the calling convention), the call of the
+  prologue, and the fault handler.
+  The linker was on this list while the nucleus's machine code was
+  hand-written assembly: an optimised build once lost the start code,
+  because the macOS linker took a label inside it for the start of a
+  separate piece and dropped it. The proofs were about the code as
+  assembled, and that build ran something else (it crashed on entry). Now
+  that code is 45 constants of the proven crate, written into memory by the
+  proven setup, and the linker has no part in it.
 - **Lean's kernel.**
 
 Two rules keep the untrusted crates (`translator/`, `supervisor/`) both
@@ -462,20 +472,47 @@ machine at hand.
      stack. That page cannot be written, so nothing has to be proven about
      who may have changed the address.
    - The start code gets its values in registers and touches no memory.
+   The rest followed, and the hand-written assembly is gone:
+   - **The memory setup is proven Rust.** `Gate::setup` reserves the region
+     and the code cache through the host layer, checks where the host put
+     them, and writes the nucleus's page from a constant of the crate: the
+     entry code, the way out, the prologue and the start code, 45 words.
+     `setup_spec` proves that memory is then as the run theorems assume,
+     and `page_words` that the Rust constant holds the words the
+     machine-code proofs are about. Before, the words came from an
+     assembler through a linker, and a test compared them with the proofs;
+     an optimised build showed how that can go wrong.
+   - **The way out and the prologue are proven** on the engine
+     (`exit_run`, `enter_run`, `leave_run`): the host's registers are saved
+     at the call and are back at the return.
+   - **The fault path** is a move of the run theorem: a thread that
+     stopped in sandboxed code continues at the way out. The decision
+     whether a pc is one of the code cache is the proven `in_code`. The
+     signal handler around it stays trusted.
+   - **One theorem about a whole run** (`keep_run`). A run is any sequence
+     of machine steps on the nucleus's page and in the code cache, calls of
+     the handler through the gate, faults, and the host overwriting `x18`
+     while sandboxed code runs. Every state of every run is in sandboxed
+     code with the invariant, stopped there, at the handler, back in the
+     host with its registers, or on the nucleus's page on the way to one of
+     these. The proof uses that the engine's step is deterministic where no
+     entry point is hooked: a state inside a stretch of the nucleus's code
+     is described by the milestone it runs to, not by an invariant of its
+     own.
    Open:
-   - The way out of the sandbox (the code that restores the host's
-     registers and returns).
-   - The fault path.
-   - One theorem about a single run of the real machine, with tenant steps
-     and entries in one sequence. Needs that the engine's step is
-     deterministic, or an invariant for the states inside the entry code.
+   - `x18` overwritten while the nucleus's own 45 instructions run. They
+     do not name `x18`; the theorem does not have that move there.
+   - The handler's and the fault handler's own memory is not in the model.
+   - A theorem about reads.
 6. **Revise the model and the core** for user space, as listed above, and
    route the call contract (`contract/`) into the core.
 7. **The other hosts:** Linux on arm64 next, then Windows on Arm, which
    needs a machine to test on.
 
-Where this stands: the prototype runs, and every instruction it executes
-apart from the entry slot and the entry code has passed a proven checker,
-through a proven gate. What is still trusted is the Arm64 engine's model of
-the CPU, the open points of step 3, the entry code (until step 5), and the
-host layer.
+Where this stands: the prototype runs, and one theorem covers a whole run of
+it. Every instruction it executes in the sandbox has passed a proven
+checker, through a proven gate, and the nucleus's own instructions are
+proven on the engine. What is still trusted is the Arm64 engine's model of
+the CPU, the host layer with the host's system calls behind it, three short
+pieces of Rust in `keep/` (the handler, the call of the prologue, the fault
+handler), and the Rust compiler with Aeneas.
