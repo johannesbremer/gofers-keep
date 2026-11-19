@@ -81,9 +81,12 @@ use alloc::vec::Vec;
 pub const CTX: u64 = 0x4000;
 /// Guest address of the slot for the guest address to continue at.
 pub const CTX_PC: u64 = CTX + 8 * 32;
+/// Guest address of the slot for the guest's stack pointer, while the guest
+/// is in the nucleus. Translated code keeps it in `x25`, as a host address.
+pub const CTX_SP: u64 = CTX + 8 * 31;
 /// Guest address of the slot that says why the nucleus was entered: 0 for
 /// a system call, 1 to continue at `CTX_PC`, 2 for an instruction that is
-/// not translated.
+/// not translated, 3 for an instruction the supervisor is to emulate.
 pub const CTX_KIND: u64 = CTX + 8 * 33;
 /// Guest address of the slot for the block to continue in, as the index of
 /// its first word in the code cache. Written by the supervisor, read by
@@ -92,6 +95,9 @@ pub const CTX_NEXT: u64 = CTX + 8 * 34;
 /// Guest address of the slot for the guest's thread pointer, the system
 /// register `tpidr_el0`.
 pub const CTX_TP: u64 = CTX + 8 * 35;
+/// Guest address of the slot for the guest's flags, as the system register
+/// `nzcv` has them, while the guest is in the nucleus.
+pub const CTX_FLAGS: u64 = CTX + 8 * 36;
 /// Guest address of the SIMD and floating-point registers `v0` to `v31`,
 /// 16 bytes each.
 pub const CTX_V: u64 = CTX + 0x200;
@@ -121,12 +127,18 @@ pub struct Entries {
     pub resolve: u64,
     /// The instruction at `CTX_PC` is not translated yet.
     pub unsupported: u64,
+    /// The supervisor emulates the instruction at `CTX_PC`, then the guest
+    /// continues behind it.
+    pub emulate: u64,
 }
 
-/// The guest registers that are in host registers and that a call into the
-/// nucleus does not keep: `x0` to `x15`. (`x19` to `x23` and `x29` are kept
-/// by the calling convention of the host.)
-const VOLATILE: u32 = 16;
+/// The guest registers that are in host registers: `x0` to `x15`, `x19` to
+/// `x23` and `x29`. The stubs move all of them to the context block and
+/// back, so that the supervisor has the whole guest thread there: it can
+/// emulate an instruction on it, or continue with another thread.
+fn in_host(r: u32) -> bool {
+    r < 31 && !in_memory(r)
+}
 
 /// The longest run of guest instructions in one block.
 const MAX_BLOCK: usize = 32;
@@ -445,44 +457,47 @@ impl Out {
 }
 
 /// The stub through which blocks leave for the nucleus, to be placed at
-/// code-cache address `at`. It saves the guest registers that the nucleus
-/// does not keep, notes `kind` in [`CTX_KIND`], and jumps to the nucleus's
-/// entry slot at code-cache address `slot`.
+/// code-cache address `at`. It saves the guest's registers, stack pointer
+/// and flags in the context block, notes `kind` in [`CTX_KIND`], and jumps
+/// to the nucleus's entry slot at code-cache address `slot`.
 pub fn save_stub(at: u64, kind: u64, slot: u64) -> Vec<u32> {
-    let none = Entries {
-        syscall: 0,
-        resolve: 0,
-        unsupported: 0,
-    };
     let mut o = Out {
         words: Vec::new(),
         at,
-        entries: none,
+        entries: NO_ENTRIES,
     };
-    for r in 0..VOLATILE {
+    for r in (0..31).filter(|r| in_host(*r)) {
         o.store_ctx(r, self::slot(r));
     }
+    // The stack pointer as a guest address: sub x16, x25, x28
+    o.emit(0xCB00_0000 | RB << 16 | RS << 5 | T0);
+    o.store_ctx(T0, CTX_SP);
+    // The flags: mrs x16, nzcv
+    o.emit(0xD53B_4200 | T0);
+    o.store_ctx(T0, CTX_FLAGS);
     o.mov_imm(T0, kind);
     o.store_ctx(T0, CTX_KIND);
     o.b(slot);
     o.words
 }
 
-/// The stub the nucleus comes back to. It loads the guest registers that
-/// the nucleus does not keep and jumps to the block whose index the
-/// supervisor put into [`CTX_NEXT`]. It can be placed anywhere.
+/// The stub the nucleus comes back to. It loads the guest's registers,
+/// stack pointer and flags from the context block and jumps to the block
+/// whose index the supervisor put into [`CTX_NEXT`]. It can be placed
+/// anywhere.
 pub fn restore_stub() -> Vec<u32> {
-    let none = Entries {
-        syscall: 0,
-        resolve: 0,
-        unsupported: 0,
-    };
     let mut o = Out {
         words: Vec::new(),
         at: 0,
-        entries: none,
+        entries: NO_ENTRIES,
     };
-    for r in 0..VOLATILE {
+    // msr nzcv, x16
+    o.load_ctx(T0, CTX_FLAGS);
+    o.emit(0xD51B_4200 | T0);
+    // add x25, x28, w16, uxtw
+    o.load_ctx(T0, CTX_SP);
+    o.emit(0x8B20_4000 | T0 << 16 | RB << 5 | RS);
+    for r in (0..31).filter(|r| in_host(*r)) {
         o.load_ctx(r, self::slot(r));
     }
     o.load_ctx(T0, CTX_NEXT);
@@ -492,6 +507,13 @@ pub fn restore_stub() -> Vec<u32> {
     o.emit(0xD61F_0000 | RT << 5);
     o.words
 }
+
+const NO_ENTRIES: Entries = Entries {
+    syscall: 0,
+    resolve: 0,
+    unsupported: 0,
+    emulate: 0,
+};
 
 /// Translate the block of guest code that starts at guest address `pc`, to
 /// be placed at code-cache address `at`. `read` gives the guest instruction
@@ -531,6 +553,7 @@ pub fn supported(w: u32) -> bool {
         syscall: 0x1000,
         resolve: 0x1004,
         unsupported: 0x1008,
+        emulate: 0x100c,
     };
     let mut o = Out {
         words: Vec::new(),
@@ -776,14 +799,19 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
             return true;
         }
     }
-    // ldp, stp xt, xt2, [xn, #imm] with or without writing the address back
-    if w & 0x7E00_0000 == 0x2800_0000 && fld(w, 30, 1) == 0 && fld(w, 23, 2) != 0 {
-        let k = if fld(w, 22, 1) == 1 {
+    // ldp, stp xt, xt2, [xn, #imm] with or without writing the address
+    // back, and ldpsw, which loads two words and extends their signs
+    let pair_of_words = fld(w, 30, 2) == 1 && fld(w, 22, 1) == 1;
+    if w & 0x3E00_0000 == 0x2800_0000 && (fld(w, 30, 1) == 0 || pair_of_words) && fld(w, 23, 2) != 0
+    {
+        let k = if pair_of_words {
+            Kind::LoadSigned { to64: true }
+        } else if fld(w, 22, 1) == 1 {
             Kind::Load
         } else {
             Kind::Store
         };
-        let size = 2 + fld(w, 31, 1);
+        let size = if pair_of_words { 2 } else { 2 + fld(w, 31, 1) };
         let imm = sign_extend(fld(w, 15, 7), 7) << size;
         let (pre, post) = (fld(w, 23, 2) == 3, fld(w, 23, 2) == 1);
         let rt2 = fld(w, 10, 5);
@@ -1081,6 +1109,18 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         }
         return true;
     }
+    // mrs xt, nzcv and msr nzcv, xt: the flags
+    if w & 0xFFDF_FFE0 == 0xD51B_4200 {
+        if fld(w, 21, 1) == 1 {
+            let d = o.dest(rd, R31::Zr);
+            o.emit(0xD53B_4200 | d);
+            o.finish(rd, R31::Zr);
+        } else {
+            let t = o.read31(rd, R31::Zr, T0);
+            o.emit(0xD51B_4200 | t);
+        }
+        return true;
+    }
     // mrs xt, dczid_el0: zeroing memory by the block is not allowed here.
     if w & 0xFFFF_FFE0 == 0xD53B_00E0 {
         let d = o.dest(rd, R31::Zr);
@@ -1157,6 +1197,15 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         o.mov_imm(T0, pc.wrapping_add(4));
         o.store_ctx(T0, CTX_PC);
         o.b(o.entries.syscall);
+        return false;
+    }
+    // Floating-point and SIMD arithmetic, and the SIMD loads and stores
+    // that are not translated above: the supervisor emulates them on the
+    // registers in the context block.
+    if (w >> 25) & 7 == 7 || w & 0xBE00_0000 == 0x0C00_0000 {
+        o.mov_imm(T0, pc);
+        o.store_ctx(T0, CTX_PC);
+        o.b(o.entries.emulate);
         return false;
     }
     unsupported(o, pc);

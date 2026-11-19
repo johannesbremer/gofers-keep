@@ -32,3 +32,12 @@ for src in "$here"/musl/*.c; do
         "$GUEST_MUSL/lib/libc.a" "$GUEST_RT" "$GUEST_MUSL/lib/crtn.o"
     rm "$out/$name.o"
 done
+
+# Go: static by itself. Nothing is fetched, and Go's caches stay in the
+# output directory.
+for src in "$here"/go/*.go; do
+    name=$(basename "$src" .go)
+    GOOS=linux GOARCH=arm64 CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off GOFLAGS=-trimpath \
+        GOCACHE="$out/.gocache" GOPATH="$out/.gopath" \
+        "$GUEST_GO" build -o "$out/$name" "$src"
+done

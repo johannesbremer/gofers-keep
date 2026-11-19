@@ -11,8 +11,8 @@ fn guests() -> &'static PathBuf {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
         let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("guests");
         assert!(
-            std::env::var_os("GUEST_CC").is_some(),
-            "GUEST_CC is not set: run the tests inside `nix develop`"
+            std::env::var_os("GUEST_CC").is_some() && std::env::var_os("GUEST_GO").is_some(),
+            "GUEST_CC or GUEST_GO is not set: run the tests inside `nix develop`"
         );
         let status = Command::new(root.join("guest/build.sh"))
             .arg(&out)
@@ -102,6 +102,54 @@ fn the_c_library_gets_memory_from_the_system() {
     assert_eq!(run("malloc"), (Some(0), expected.into(), String::new()));
 }
 
+/// The Go runtime: it starts threads, sets up its heap and its signal
+/// handlers, and prints. `println` writes to standard error.
+#[test]
+fn a_go_program() {
+    assert_eq!(
+        run("gohello"),
+        (Some(0), String::new(), "Hello from Go!\n".into())
+    );
+}
+
+/// Goroutines over channels, a mutex under contention, garbage for many
+/// collections, a map, formatted floating point, a timer. The expected
+/// output is what the program prints when it runs natively.
+#[test]
+fn the_go_runtime_at_work() {
+    let expected = "sums: [500500 2001000 4501500 8002000 12502500 18003000 24503500 32004000]\n\
+        counter: 40000\n\
+        garbage: 9999500000\n\
+        words: 9 the: 3 BROWN\n\
+        floats: 3.141593 1.414e+10 0.3333333333333333 -3\n\
+        fma: -5366162204393472\n\
+        timer: slept at least 30ms: true\n";
+    assert_eq!(run("gotest"), (Some(0), expected.into(), String::new()));
+}
+
+/// The guest's threads take the same turns on every run: two runs make
+/// the same system calls with the same arguments and results, in the same
+/// order.
+#[test]
+fn a_run_with_threads_can_be_repeated() {
+    let trace = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_keep"))
+            .arg(guests().join("gotest"))
+            .env("KEEP_TRACE", "1")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let first = trace();
+    assert!(
+        first.lines().count() > 1000,
+        "the trace is too short to mean much"
+    );
+    assert!(first.contains("syscall 220("), "no thread was started");
+    assert_eq!(first, trace());
+}
+
 #[test]
 fn registers_stack_and_flags_are_kept() {
     assert_eq!(run("regs"), (Some(0), ".".into(), String::new()));
@@ -149,5 +197,5 @@ fn a_jump_into_an_instruction_stops_the_program() {
 fn an_unknown_instruction_stops_the_program() {
     let (code, _, err) = run("unsupported");
     assert_eq!(code, Some(132));
-    assert!(err.contains("instruction 0x1e622820 at 0x"), "{err}");
+    assert!(err.contains("instruction 0xd5380000 at 0x"), "{err}");
 }

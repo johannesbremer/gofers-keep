@@ -17,7 +17,12 @@ impl XorShift {
 }
 
 /// Encodings the translator handles: (bits that are fixed, their values).
-const PATTERNS: [(u32, u32); 50] = [
+const PATTERNS: [(u32, u32); 55] = [
+    (0xFFC0_0000, 0x6940_0000), // ldpsw
+    (0xFFDF_FFE0, 0xD51B_4200), // mrs, msr of the flags
+    (0x5F20_0C00, 0x1E20_0800), // floating-point arithmetic with two sources
+    (0x7F20_FC00, 0x1E20_0000), // conversions between floating point and integers
+    (0xBE00_0000, 0x0C00_0000), // SIMD loads and stores of structures
     (0x9F80_0000, 0x9280_0000), // movn, movz, movk
     (0x9F80_0000, 0x9100_0000), // add, sub #imm
     (0x9F20_0000, 0x8B00_0000), // add, sub shifted register
@@ -94,6 +99,7 @@ fn every_emitted_word_is_accepted() {
         syscall: code,
         resolve: code + 4,
         unsupported: code + 8,
+        emulate: code + 12,
     };
     let mut rng = XorShift(0x2545_f491_4f6c_dd1d);
     let mut emitted = 0;
@@ -121,4 +127,30 @@ fn every_emitted_word_is_accepted() {
         emitted += words.len();
     }
     assert!(emitted > 1_000_000, "only {emitted} words emitted");
+}
+
+/// The stubs between translated code and the nucleus, which move the
+/// guest's registers, stack pointer and flags to the context block and
+/// back.
+#[test]
+fn the_stubs_are_accepted() {
+    let code = 1u64 << 40;
+    let l = layout(1 << 36, 65536, code).unwrap();
+    let at = code + 64;
+    let mut stubs: Vec<(&str, Vec<u32>)> = (0..4)
+        .map(|kind| ("save", translator::save_stub(at, kind, code)))
+        .collect();
+    stubs.push(("restore", translator::restore_stub()));
+    for (name, words) in stubs {
+        assert!(
+            words.len() > 20,
+            "the {name} stub is too short to do its work"
+        );
+        for (i, w) in words.iter().enumerate() {
+            assert!(
+                may_install(&l, at + 4 * i as u64, *w),
+                "{name} stub: word {i} = {w:#010x} is refused"
+            );
+        }
+    }
 }

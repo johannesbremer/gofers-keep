@@ -219,7 +219,7 @@ def gate.Gate.impl.layout
 @[global_simps, irreducible] def RS : Std.U32 := 25#u32
 
 /-- [checker::mode_ok]:
-    Source: 'src/lib.rs', lines 643:0-651:1 -/
+    Source: 'src/lib.rs', lines 659:0-667:1 -/
 def mode_ok (l : Layout) (m : Mode) : Result Bool := do
   match m with
   | Mode.Imm b off =>
@@ -266,7 +266,7 @@ def mode_ok (l : Layout) (m : Mode) : Result Bool := do
   | Mode.Uxtw b _ => ok (b = RB)
 
 /-- [checker::valid_pc]:
-    Source: 'src/lib.rs', lines 600:0-602:1
+    Source: 'src/lib.rs', lines 616:0-618:1
     Visibility: public -/
 def valid_pc (l : Layout) (a : Std.U64) : Result Bool := do
   if a >= l.code_base
@@ -279,7 +279,7 @@ def valid_pc (l : Layout) (a : Std.U64) : Result Bool := do
   else ok false
 
 /-- [checker::target_ok]:
-    Source: 'src/lib.rs', lines 621:0-638:1 -/
+    Source: 'src/lib.rs', lines 637:0-654:1 -/
 def target_ok (l : Layout) (a : Std.U64) (off : Std.I64) : Result Bool := do
   if off >= 0#i64
   then
@@ -300,7 +300,7 @@ def target_ok (l : Layout) (a : Std.U64) (off : Std.I64) : Result Bool := do
     else valid_pc l 0#u64
 
 /-- [checker::fall]:
-    Source: 'src/lib.rs', lines 612:0-618:1 -/
+    Source: 'src/lib.rs', lines 628:0-634:1 -/
 def fall (l : Layout) (a : Std.U64) : Result Bool := do
   if a > 18446744073709551611#u64
   then ok false
@@ -333,7 +333,7 @@ def fall (l : Layout) (a : Std.U64) : Result Bool := do
 @[global_simps, irreducible] def RT : Std.U32 := 24#u32
 
 /-- [checker::reserved]:
-    Source: 'src/lib.rs', lines 595:0-597:1 -/
+    Source: 'src/lib.rs', lines 611:0-613:1 -/
 def reserved (r : Std.U32) : Result Bool := do
   if r = RT
   then ok true
@@ -357,7 +357,7 @@ def reserved (r : Std.U32) : Result Bool := do
                  else ok (r = SP)
 
 /-- [checker::accepts]:
-    Source: 'src/lib.rs', lines 654:0-691:1
+    Source: 'src/lib.rs', lines 670:0-707:1
     Visibility: public -/
 def accepts (l : Layout) (a : Std.U64) (i : Instr) : Result Bool := do
   match i with
@@ -497,7 +497,7 @@ def reg_sp (w : Std.U32) (lo : Std.U32) : Result (Option Std.U32) := do
   else ok (some r)
 
 /-- [checker::decode_rest]:
-    Source: 'src/lib.rs', lines 494:0-592:1 -/
+    Source: 'src/lib.rs', lines 494:0-608:1 -/
 def decode_rest (w : Std.U32) : Result (Option Instr) := do
   let i ← lift (w &&& 2113929216#u32)
   if i = 905969664#u32
@@ -643,7 +643,19 @@ def decode_rest (w : Std.U32) : Result (Option Instr) := do
                         ok (some (Instr.Alu w i8 i9 i10))
                       else ok none
                     else ok none
-              else ok none
+              else
+                let i7 ← lift (w &&& 4294967264#u32)
+                if i7 = 3577430528#u32
+                then
+                  let i8 ← reg_zr w 0#u32
+                  ok (some (Instr.Alu w i8 XZR XZR))
+                else
+                  let i8 ← lift (w &&& 4294967264#u32)
+                  if i8 = 3575333376#u32
+                  then
+                    let i9 ← reg_zr w 0#u32
+                    ok (some (Instr.Alu w XZR i9 i9))
+                  else ok none
 
 /-- [checker::decode_more]:
     Source: 'src/lib.rs', lines 345:0-491:1 -/
@@ -1002,7 +1014,7 @@ def decode (w : Std.U32) : Result (Option Instr) := do
                               else decode_more w
 
 /-- [checker::accepts_word]:
-    Source: 'src/lib.rs', lines 696:0-701:1
+    Source: 'src/lib.rs', lines 712:0-717:1
     Visibility: public -/
 def accepts_word (l : Layout) (a : Std.U64) (w : Std.U32) : Result Bool := do
   let o ← decode w
@@ -1011,7 +1023,7 @@ def accepts_word (l : Layout) (a : Std.U64) (w : Std.U32) : Result Bool := do
   | some i => accepts l a i
 
 /-- [checker::may_install]:
-    Source: 'src/lib.rs', lines 705:0-707:1
+    Source: 'src/lib.rs', lines 721:0-723:1
     Visibility: public -/
 def may_install (l : Layout) (a : Std.U64) (w : Std.U32) : Result Bool := do
   let b ← valid_pc l a
@@ -1238,7 +1250,7 @@ def Instr.Insts.CoreMarkerCopy : core.marker.Copy Instr := {
 }
 
 /-- [checker::in_code]:
-    Source: 'src/lib.rs', lines 607:0-609:1
+    Source: 'src/lib.rs', lines 623:0-625:1
     Visibility: public -/
 def in_code (l : Layout) (a : Std.U64) : Result Bool := do
   if a >= l.code_base

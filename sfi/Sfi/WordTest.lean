@@ -138,6 +138,14 @@ example : decode 0x5ac00820#32 = some (.alu 0x5ac00820 0 1 1) := by decide
 example : decode 0x1ac3098e#32 = some (.alu 0x1ac3098e 14 12 3) := by decide
 -- lsl w0, w9, w0
 example : decode 0x1ac02120#32 = some (.alu 0x1ac02120 0 9 0) := by decide
+-- mrs x16, nzcv
+example : decode 0xd53b4210#32 = some (.alu 0xd53b4210 16 XZR XZR) := by decide
+-- msr nzcv, x16
+example : decode 0xd51b4210#32 = some (.alu 0xd51b4210 XZR 16 16) := by decide
+-- mrs x0, tpidr_el0; mrs x0, fpcr; msr fpcr, x0: other system registers
+example : decode 0xd53bd040#32 = none := by decide
+example : decode 0xd53b4400#32 = none := by decide
+example : decode 0xd51b4400#32 = none := by decide
 -- asr x16, x17, x14
 example : decode 0x9ace2a30#32 = some (.alu 0x9ace2a30 16 17 14) := by decide
 -- Refused: sub sp, sp, x0

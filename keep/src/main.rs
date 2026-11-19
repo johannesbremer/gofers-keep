@@ -40,9 +40,23 @@ fn main() {
         eprintln!("keep: {}: {e}", args[1]);
         exit(2);
     });
+    // `KEEP_TRACE=1` lists the program's system calls when it has stopped.
+    let trace = std::env::var_os("KEEP_TRACE").is_some();
+    if trace {
+        keep.trace();
+    }
+    let stop = keep.run();
+    if trace {
+        for (nr, a, result) in keep.traced() {
+            eprintln!(
+                "keep: syscall {nr}({:#x}, {:#x}, {:#x}, {:#x}) = {:#x}",
+                a[0], a[1], a[2], a[3], result
+            );
+        }
+    }
     // Exit statuses for a program that did not exit by itself follow what a
     // shell reports for a signal: 128 + the signal's number on Linux.
-    match keep.run() {
+    match stop {
         Stop::Exit(code) => exit(code),
         Stop::Fault {
             signal,
@@ -68,6 +82,10 @@ fn main() {
         Stop::BadJump { pc } => {
             eprintln!("keep: the program jumped to {pc:#x}, which is not a code address; stopped");
             exit(128 + 11);
+        }
+        Stop::Deadlock => {
+            eprintln!("keep: every thread of the program waits for another; stopped");
+            exit(70);
         }
         Stop::Denied => {
             eprintln!("keep: supervisor bug: the gate did not let the program go on; stopped");

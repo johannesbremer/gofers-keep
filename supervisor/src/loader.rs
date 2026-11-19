@@ -47,7 +47,7 @@ impl Pages {
 
 /// Copy `bytes` to guest address `g`. The gate writes eight bytes at a
 /// time, so the last few are written together with what is next to them.
-fn put<H: Host>(gate: &mut Gate<H>, g: u64, bytes: &[u8]) -> Option<()> {
+pub(crate) fn put<H: Host>(gate: &mut Gate<H>, g: u64, bytes: &[u8]) -> Option<()> {
     let word = |b: &[u8]| b.try_into().ok().map(u64::from_le_bytes);
     let mut at = g;
     let mut chunks = bytes.chunks_exact(8);

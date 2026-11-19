@@ -586,6 +586,22 @@ fn decode_rest(w: u32) -> Option<Instr> {
         } else {
             None
         }
+    // mrs xt, nzcv: the flags into a register. No other system register.
+    } else if w & 0xFFFFFFE0 == 0xD53B4200 {
+        Some(Instr::Alu {
+            op: w,
+            d: reg_zr(w, 0),
+            a: XZR,
+            b: XZR,
+        })
+    // msr nzcv, xt: a register into the flags
+    } else if w & 0xFFFFFFE0 == 0xD51B4200 {
+        Some(Instr::Alu {
+            op: w,
+            d: XZR,
+            a: reg_zr(w, 0),
+            b: reg_zr(w, 0),
+        })
     } else {
         None
     }

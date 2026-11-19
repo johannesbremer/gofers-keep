@@ -367,6 +367,10 @@ theorem alu_regStep (prog : Program) (s : State) {c : Nat} {d a b : Sfi.Reg} {j 
     exact ⟨_, rfl, rfl, rfl, rfl⟩
   | dataProc2 rw _ op _ _ _ =>
     exact ⟨_, rfl, rfl, rfl, rfl⟩
+  | mrsFlags _ _ =>
+    exact ⟨_, rfl, rfl, rfl, rfl⟩
+  | msrFlags _ _ =>
+    exact ⟨0#64, rfl, rfl, rfl, rfl⟩
 
 /-- A store that the machine lets through, at an address from an accepted
 addressing mode. -/
@@ -581,6 +585,14 @@ theorem exec_safe {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : I
   | dataProc2 rw c op d a b =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
     obtain ⟨v, hstep⟩ := alu_regStep prog s (.dataProc2 rw c op d a b)
+    exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
+  | mrsFlags c d =>
+    simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (.mrsFlags c d)
+    exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
+  | msrFlags c n =>
+    simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (.msrFlags c n)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
   | tbz rw c nz t bit off =>
     simp only [accepts, Bool.and_eq_true, decide_eq_true_eq] at hacc

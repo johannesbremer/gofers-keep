@@ -1,9 +1,9 @@
-// Uses an instruction the translator does not know: floating-point
-// arithmetic.
+// Uses an instruction the translator does not know: a read of a system
+// register that says which CPU this is.
 
     .text
     .globl _start
 _start:
-    fadd    d0, d1, d2
+    mrs     x0, midr_el1
     mov     x8, #93
     svc     #0

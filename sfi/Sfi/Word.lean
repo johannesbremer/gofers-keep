@@ -84,6 +84,12 @@ def decodeRest (w : Word) : Option Instr :=
     if fld w 10 6 = 2 ∨ fld w 10 6 = 3 ∨ (8 ≤ fld w 10 6 ∧ fld w 10 6 ≤ 11) then
       some (.alu w.toNat (regZr w 0) (regZr w 5) (regZr w 16))
     else none
+  -- mrs xt, nzcv: the flags into a register. No other system register.
+  else if w &&& 0xFFFFFFE0#32 = 0xD53B4200#32 then
+    some (.alu w.toNat (regZr w 0) XZR XZR)
+  -- msr nzcv, xt: a register into the flags
+  else if w &&& 0xFFFFFFE0#32 = 0xD51B4200#32 then
+    some (.alu w.toNat XZR (regZr w 0) (regZr w 0))
   else none
 
 /-- The whitelist, second part. -/

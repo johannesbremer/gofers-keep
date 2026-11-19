@@ -1,0 +1,296 @@
+//! The guest's threads.
+//!
+//! Untrusted. All the guest's threads run on the one host thread of the
+//! sandbox, one at a time. A guest thread runs until it enters the nucleus;
+//! there the supervisor may put its registers aside and continue with
+//! another thread. The stubs between translated code and the nucleus leave
+//! the whole thread in the context block, so a switch is a copy of that
+//! block out and another one in, through the gate.
+//!
+//! Nothing here depends on the host's clock or scheduler. Time is a count
+//! that moves with the guest's own steps, and jumps ahead when every thread
+//! waits for it. The same program with the same input takes the same turns
+//! every time.
+
+use crate::Stop;
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use checker::gate::{Gate, Host};
+use translator::{CTX_FLAGS, CTX_SP, CTX_TP, slot, vslot};
+
+/// A thread's registers as words: `x0` to `x30`, the stack pointer, the
+/// thread pointer, the flags, and `v0` to `v31` in two words each.
+pub const WORDS: usize = 34 + 64;
+/// Where the stack pointer and the thread pointer are among them.
+pub const SP: usize = 31;
+pub const TP: usize = 32;
+
+pub type Registers = Box<[u64; WORDS]>;
+
+/// Guest address of word `i` of the registers in the context block.
+fn place(i: usize) -> u64 {
+    match i {
+        0..=30 => slot(i as u32),
+        SP => CTX_SP,
+        TP => CTX_TP,
+        33 => CTX_FLAGS,
+        _ => vslot(0) + 8 * (i as u64 - 34),
+    }
+}
+
+/// The registers of the thread in the context block.
+pub fn save<H: Host>(gate: &Gate<H>) -> Option<Registers> {
+    let mut r = Box::new([0u64; WORDS]);
+    for (i, w) in r.iter_mut().enumerate() {
+        *w = gate.read(place(i))?;
+    }
+    Some(r)
+}
+
+fn load<H: Host>(gate: &mut Gate<H>, r: &Registers) -> Option<()> {
+    for (i, w) in r.iter().enumerate() {
+        gate.write(place(i), *w).then_some(())?;
+    }
+    Some(())
+}
+
+/// What a thread waits for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Wait {
+    /// A wake-up on the futex at this guest address, or the time `until`.
+    Futex { addr: u64, until: Option<u64> },
+    /// The time `until`.
+    Sleep { until: u64 },
+    /// Something to read on a descriptor that the poller `poller` watches,
+    /// or the time `until`. `events` is the guest address for what the
+    /// poller reports.
+    Poll {
+        poller: u64,
+        events: u64,
+        until: Option<u64>,
+    },
+}
+
+impl Wait {
+    /// The time at which the wait ends by itself, if there is one.
+    fn until(&self) -> Option<u64> {
+        match *self {
+            Wait::Futex { until, .. } | Wait::Poll { until, .. } => until,
+            Wait::Sleep { until } => Some(until),
+        }
+    }
+}
+
+pub struct Thread {
+    pub tid: u64,
+    /// Guest address at which the thread goes on.
+    pub pc: u64,
+    /// The thread's registers, while they are not in the context block.
+    saved: Option<Registers>,
+    wait: Option<Wait>,
+    dead: bool,
+    /// Where to write 0 and wake a waiter when the thread exits, if not 0.
+    pub clear_tid: u64,
+    /// The signals the thread has blocked.
+    pub sigmask: u64,
+    /// Its alternate signal stack: address, flags, size.
+    pub altstack: [u64; 3],
+}
+
+/// How far time moves with each entry into the nucleus, in nanoseconds.
+const TICK: u64 = 500;
+/// After this many entries into the nucleus another thread gets its turn.
+const SLICE: u32 = 2000;
+
+const ETIMEDOUT: u64 = 110;
+
+pub struct Threads {
+    threads: Vec<Thread>,
+    current: usize,
+    /// Nanoseconds since the program started.
+    pub clock: u64,
+    /// Entries into the nucleus since the current thread got its turn.
+    slice: u32,
+    next_tid: u64,
+}
+
+impl Threads {
+    /// One thread, whose registers are in the context block.
+    pub fn new() -> Threads {
+        Threads {
+            threads: alloc::vec![Thread {
+                tid: 1,
+                pc: 0,
+                saved: None,
+                wait: None,
+                dead: false,
+                clear_tid: 0,
+                sigmask: 0,
+                altstack: [0, 2, 0],
+            }],
+            current: 0,
+            clock: 0,
+            slice: 0,
+            next_tid: 2,
+        }
+    }
+
+    pub fn current(&mut self) -> &mut Thread {
+        &mut self.threads[self.current]
+    }
+
+    /// A new thread with these registers, to go on at `pc`. It inherits
+    /// the blocked signals of the current one. Returns its id.
+    pub fn spawn(&mut self, registers: Registers, pc: u64, clear_tid: u64) -> u64 {
+        let tid = self.next_tid;
+        self.next_tid += 1;
+        let sigmask = self.current().sigmask;
+        self.threads.push(Thread {
+            tid,
+            pc,
+            saved: Some(registers),
+            wait: None,
+            dead: false,
+            clear_tid,
+            sigmask,
+            altstack: [0, 2, 0],
+        });
+        tid
+    }
+
+    /// The current thread waits. What its system call returns is decided
+    /// when it is woken.
+    pub fn block(&mut self, wait: Wait) {
+        self.current().wait = Some(wait);
+    }
+
+    /// The current thread gives up its turn.
+    pub fn yield_now(&mut self) {
+        self.slice = SLICE;
+    }
+
+    /// Wake up to `count` threads that wait on the futex at `addr`. Their
+    /// system call returns 0. Returns how many there were.
+    pub fn wake(&mut self, addr: u64, count: u64) -> u64 {
+        let mut woken = 0;
+        for t in &mut self.threads {
+            if woken == count {
+                break;
+            }
+            if matches!(t.wait, Some(Wait::Futex { addr: a, .. }) if a == addr) {
+                t.wait = None;
+                if let Some(r) = &mut t.saved {
+                    r[0] = 0;
+                }
+                woken += 1;
+            }
+        }
+        woken
+    }
+
+    /// The current thread is over. Returns whether it was the last one.
+    pub fn exit_current(&mut self) -> bool {
+        self.current().dead = true;
+        self.threads.iter().all(|t| t.dead)
+    }
+
+    /// The pollers that threads wait on, with where each wants its report.
+    pub fn polling(&self) -> Vec<(u64, u64)> {
+        self.threads
+            .iter()
+            .filter_map(|t| match t.wait {
+                Some(Wait::Poll { poller, events, .. }) => Some((poller, events)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Wake the threads that wait on the poller `poller` and want their
+    /// report at `events`. Their system call returns `result`.
+    pub fn wake_poll(&mut self, poller: u64, events: u64, result: u64) {
+        for t in &mut self.threads {
+            if matches!(t.wait, Some(Wait::Poll { poller: p, events: e, .. }) if p == poller && e == events)
+            {
+                t.wait = None;
+                if let Some(r) = &mut t.saved {
+                    r[0] = result;
+                }
+            }
+        }
+    }
+
+    /// Wake the threads whose time has come.
+    fn wake_due(&mut self) {
+        for t in &mut self.threads {
+            let (due, result) = match t.wait {
+                Some(Wait::Futex { until: Some(u), .. }) => {
+                    (u <= self.clock, ETIMEDOUT.wrapping_neg())
+                }
+                Some(w) => (w.until().is_some_and(|u| u <= self.clock), 0),
+                None => (false, 0),
+            };
+            if due {
+                t.wait = None;
+                if let Some(r) = &mut t.saved {
+                    r[0] = result;
+                }
+            }
+        }
+    }
+
+    /// Decide which thread runs next, and have its registers in the
+    /// context block. Called once for each entry into the nucleus, after
+    /// the entry has been served.
+    pub fn schedule<H: Host>(&mut self, gate: &mut Gate<H>) -> Result<(), Stop> {
+        self.clock += TICK;
+        self.slice += 1;
+        let cur = self.current;
+        let n = self.threads.len();
+        let runnable = |t: &Thread| !t.dead && t.wait.is_none();
+        if runnable(&self.threads[cur]) {
+            let other = (1..n).any(|k| runnable(&self.threads[(cur + k) % n]));
+            if self.slice < SLICE || !other {
+                // Sleepers are looked at when the turn ends.
+                if self.slice >= SLICE {
+                    self.slice = 0;
+                    self.wake_due();
+                }
+                return Ok(());
+            }
+        }
+        // The current thread leaves the context block, unless it is over.
+        if !self.threads[cur].dead && self.threads[cur].saved.is_none() {
+            self.threads[cur].saved = Some(save(gate).ok_or(Stop::Denied)?);
+        }
+        let next = loop {
+            self.wake_due();
+            if let Some(i) = (1..=n)
+                .map(|k| (cur + k) % n)
+                .find(|i| runnable(&self.threads[*i]))
+            {
+                break i;
+            }
+            // Everyone waits: let time pass until the first of them is due.
+            let due = self
+                .threads
+                .iter()
+                .filter(|t| !t.dead)
+                .filter_map(|t| t.wait.and_then(|w| w.until()));
+            match due.min() {
+                Some(t) => self.clock = self.clock.max(t),
+                None => return Err(Stop::Deadlock),
+            }
+        };
+        self.slice = 0;
+        let registers = self.threads[next].saved.take().ok_or(Stop::Denied)?;
+        load(gate, &registers).ok_or(Stop::Denied)?;
+        self.current = next;
+        Ok(())
+    }
+}
+
+impl Default for Threads {
+    fn default() -> Threads {
+        Threads::new()
+    }
+}

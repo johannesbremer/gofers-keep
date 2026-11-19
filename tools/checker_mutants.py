@@ -82,7 +82,7 @@ MUTANTS = [
     # the destination would change no decision: it is never a reserved
     # register. So the mutant takes the first operand.)
     ("decode: conditional compare counts as writing its first operand",
-     "            d: XZR,\n", "            d: reg_zr(w, 5),\n"),
+     "            d: XZR,\n            a: reg_zr(w, 5),", "            d: reg_zr(w, 5),\n            a: reg_zr(w, 5),"),
     ("decode: tbz with the offset of cbz",
      "            off: br_off(w, 5, 14),", "            off: br_off(w, 5, 19),"),
     ("reserved: x18 may be written", " || r == X18", ""),
@@ -112,6 +112,13 @@ MUTANTS = [
     ("layout: code cache may overlap the region",
      "} else if base + DATA_SIZE + guard > code_base && code_base + CODE_SIZE > base {",
      "} else if false {"),
+    ("mrs: the fifteen system registers next to the flags too",
+     "} else if w & 0xFFFFFFE0 == 0xD53B4200 {", "} else if w & 0xFFFFF0E0 == 0xD53B4000 {"),
+    ("mrs nzcv: counts as writing no register",
+     "            d: reg_zr(w, 0),\n            a: XZR,\n            b: XZR,",
+     "            d: XZR,\n            a: XZR,\n            b: XZR,"),
+    ("msr: the fifteen system registers next to the flags too",
+     "} else if w & 0xFFFFFFE0 == 0xD51B4200 {", "} else if w & 0xFFFFF0E0 == 0xD51B4000 {"),
     ("in_code: one byte past the code cache",
      "    a >= l.code_base && a - l.code_base < CODE_SIZE\n",
      "    a >= l.code_base && a - l.code_base <= CODE_SIZE\n"),

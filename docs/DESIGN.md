@@ -297,7 +297,8 @@ is the mitigation, not a proof.
     does. Runs are not repeatable any more. The proofs have to cover code
     that is installed while other threads run, registers kept in memory per
     thread, and exclusive instructions for real.
-  The first is the default unless measurements say otherwise.
+  Decided on 2026-11-19: the first, until a Go "hello world" runs and
+  there is something to measure.
 - **Region size.** The guard instruction confines an address to 4 GiB.
   Programs that need more address space than that (large Java heaps,
   databases) do not fit, and whether the Sentry's Go runtime is content with

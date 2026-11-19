@@ -80,6 +80,8 @@ inductive Rep : Sfi.Instr → Arm64.Instr → Prop where
       Rep (.alu c d n n) (.dataProc1 rw op (xreg d) (xreg n))
   | dataProc2 (rw : Arm64.RegWidth) (c : Nat) (op : Arm64.DataProc2Op) (d a b : Sfi.Reg) :
       Rep (.alu c d a b) (.dataProc2 rw op (xreg d) (xreg a) (xreg b))
+  | mrsFlags (c : Nat) (d : Sfi.Reg) : Rep (.alu c d XZR XZR) (.sysReg true 0x5a10#15 (xreg d))
+  | msrFlags (c : Nat) (n : Sfi.Reg) : Rep (.alu c XZR n n) (.sysReg false 0x5a10#15 (xreg n))
   | tbz (rw : Arm64.RegWidth) (c : Nat) (nz : Bool) (t : Sfi.Reg) (bit : Nat) (off : Int) :
       Rep (.bcond c off) (.tbz rw nz (xreg t) bit (BitVec.ofInt 64 off))
   | b (off : Int) : Rep (.b off) (.b (BitVec.ofInt 64 off))
@@ -587,6 +589,18 @@ theorem decode_addSubCarry {w : Word} (h : w &&& 0x1FE0FC00#32 = 0x1A000000#32) 
     Arm64.AddSubOp.ofBits (w.getLsbD 30) (w.getLsbD 29), ?_⟩
   decode_branch h
 
+/-- `mrs xt, nzcv` -/
+theorem decode_mrsFlags {w : Word} (h : w &&& 0xFFFFFFE0#32 = 0xD53B4200#32) :
+    Arm64.decode w = some (.sysReg true 0x5a10#15 (xreg (regZr w 0))) := by
+  decode_branch h
+  decode_close
+
+/-- `msr nzcv, xt` -/
+theorem decode_msrFlags {w : Word} (h : w &&& 0xFFFFFFE0#32 = 0xD51B4200#32) :
+    Arm64.decode w = some (.sysReg false 0x5a10#15 (xreg (regZr w 0))) := by
+  decode_branch h
+  decode_close
+
 /-- `ccmp/ccmn` with a register or an immediate -/
 theorem decode_condCompare {w : Word} (h : w &&& 0x3FE00410#32 = 0x3A400000#32) :
     (∃ rw isSub imm nzcv cond, Arm64.decode w =
@@ -971,7 +985,17 @@ theorem decode_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decode w = some i) :
       obtain ⟨rw, op, hj⟩ := decode_dataProc2 h31 hop
       exact Or.inr ⟨_, hj, .dataProc2 ..⟩
     · cases h
-  · simp only [h31, ↓reduceIte] at h; cases h
+  simp only [h31, ↓reduceIte] at h
+  by_cases h32 : w &&& 0xFFFFFFE0#32 = 0xD53B4200#32
+  · simp only [h32, ↓reduceIte, Option.some.injEq] at h
+    subst h
+    exact Or.inr ⟨_, decode_mrsFlags h32, .mrsFlags ..⟩
+  simp only [h32, ↓reduceIte] at h
+  by_cases h33 : w &&& 0xFFFFFFE0#32 = 0xD51B4200#32
+  · simp only [h33, ↓reduceIte, Option.some.injEq] at h
+    subst h
+    exact Or.inr ⟨_, decode_msrFlags h33, .msrFlags ..⟩
+  · simp only [h33, ↓reduceIte] at h; cases h
 
 /-- The same for the checker: an accepted word is one the engine does not
 decode, or decodes to an instruction that an accepted rule instruction

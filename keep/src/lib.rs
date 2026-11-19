@@ -78,6 +78,17 @@ impl Keep {
         self.gate.layout().code_base - PAGE_SIZE
     }
 
+    /// Note the guest's system calls from here on.
+    pub fn trace(&mut self) {
+        self.supervisor.trace = Some(Vec::new());
+    }
+
+    /// The system calls noted since `trace`: number, the first four
+    /// arguments, result.
+    pub fn traced(&self) -> &[(u64, [u64; 4], u64)] {
+        self.supervisor.trace.as_deref().unwrap_or(&[])
+    }
+
     /// The gate of this sandbox.
     pub fn gate(&mut self) -> &mut Gate<HostLayer> {
         &mut self.gate
@@ -85,7 +96,10 @@ impl Keep {
 
     /// Run the program until it stops.
     pub fn run(&mut self) -> Stop {
-        let target = match self.supervisor.start(&mut self.gate, self.entry) {
+        let target = match self
+            .supervisor
+            .start(&mut self.gate, self.entry, self.stack)
+        {
             Ok(a) => a,
             Err(stop) => return stop,
         };
