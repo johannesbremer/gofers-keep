@@ -230,6 +230,8 @@ version of each tool for the whole repository. `nix develop` gives:
 | Rust crates | `Cargo.lock` |
 | clang and lld, for building the guest programs | The nixpkgs in `flake.lock` |
 | musl and the compiler's runtime library for arm64 Linux, for guest programs with a C library | The same nixpkgs, fetched from the binary cache |
+| Go, for guest programs and for gVisor | The same nixpkgs |
+| gVisor's source (its `go` branch) and the Go modules it needs | The commit in `flake.nix`, and a hash of the modules there |
 
 The environment is large: about 21 GB in the Nix store, plus 7 GB for
 Mathlib. Only `aarch64-darwin` is set up so far.

@@ -310,13 +310,16 @@ container.
 ## The patch to gVisor
 
 - **The platform package,** `pkg/sentry/platform/keep`: the interface above
-  on top of the six calls. By comparison with ptrace's, which manages
-  Linux processes and is about 2,000 lines, I expect a few hundred.
+  on top of the six calls. Written: about 250 lines, in
+  `gvisor/overlay/`. ptrace's, which manages Linux processes, is about
+  2,000.
 - **A layout for a small address space.** `NewMmapLayout` takes its
   constants from Linux for address spaces of 2^39 bytes and more. With
   64 KiB pages the random offsets for `mmap` and the stack are larger than
-  4 GiB by themselves. It needs a set of constants for 4 GiB.
-- **Registration,** one import.
+  4 GiB by themselves. Written: a set of constants for 4 GiB, as
+  `gvisor/patches/arm64-small-address-space.patch`. Not tried with an
+  application yet.
+- **Registration,** one import, as a file of its own in `gvisor/overlay/`.
 
 gVisor installs seccomp filters on itself when it boots. They mean nothing
 here; the supervisor will accept and ignore them, or the patch leaves them
@@ -348,9 +351,14 @@ Each step ends with a test in the repository, and none needs the next.
    its thread back, from the same thread and from another one, runs a
    second application with the first one's data to read only, and gets a
    sandbox back empty. This tests the whole platform without gVisor.
-4. **gVisor.** The patch, then `sentry boot` step by step as with the
-   start-up: the container's description, the control socket, the file
-   systems. What it hits first there I do not know yet.
+4. **gVisor.** Begun. Done: gVisor's source and its Go modules are pinned
+   in `flake.nix`; `gvisor/` has the platform package, the layout patch and
+   a build script; the Sentry built from them starts in the sandbox, and a
+   test of the repository builds and runs it. Not done: the platform has
+   not run an application. Next is a small program inside gVisor's source
+   that boots gVisor's kernel on the platform and runs one static
+   program, without `runsc`'s plumbing; then `sentry boot` step by step:
+   the container's description, the control socket, the file systems.
 
 ## Limits this design accepts
 

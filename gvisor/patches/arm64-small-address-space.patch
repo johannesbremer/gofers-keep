@@ -1,0 +1,39 @@
+--- a/pkg/sentry/arch/arch_arm64.go
++++ b/pkg/sentry/arch/arch_arm64.go
+@@ -32,6 +32,20 @@
+ // Host specifies the host architecture.
+ const Host = ARM64
+ 
++// --- 32-bit VA (4 GB): an address space that is a sandbox region of the
++// gofers-keep nucleus. Linux has no such layout on arm64. The gaps and the
++// random offsets are scaled down to leave most of the 4 GB to the
++// application. ---
++const (
++	maxAddr64VA32                hostarch.Addr = 1 << 32
++	maxMmapRand64VA32            hostarch.Addr = 64 << 20
++	minMmapRand64VA32            hostarch.Addr = 16 << 20
++	maxStackRand64VA32           hostarch.Addr = 16 << 20
++	preferredTopDownAllocMinVA32 hostarch.Addr = 2 << 30
++	preferredAllocationGapVA32   hostarch.Addr = 256 << 20
++	preferredPIELoadAddrVA32     hostarch.Addr = maxAddr64VA32 / 3 * 2
++)
++
+ // --- 39-bit VA (3-level page tables, 512 GB) ---
+ const (
+ 	maxAddr64VA39                hostarch.Addr = 1 << 39
+@@ -138,6 +152,15 @@
+ //   - KVM:     ConfigureAddressSpace(1 << 48)
+ func ConfigureAddressSpace(taskSize uintptr) {
+ 	switch taskSize {
++	case 1 << 32:
++		maxAddr64 = maxAddr64VA32
++		maxMmapRand64 = maxMmapRand64VA32
++		minMmapRand64 = minMmapRand64VA32
++		preferredTopDownAllocMin = preferredTopDownAllocMinVA32
++		preferredAllocationGap = preferredAllocationGapVA32
++		preferredPIELoadAddr = preferredPIELoadAddrVA32
++		maxStackRand64 = maxStackRand64VA32
++		minGap64 = hostarch.Addr(128<<20) + maxStackRand64
+ 	case 1 << 39:
+ 		maxAddr64 = maxAddr64VA39
+ 		maxMmapRand64 = maxMmapRand64VA39

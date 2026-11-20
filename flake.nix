@@ -7,16 +7,25 @@
   #     against;
   #   * one Lean toolchain, the one Aeneas's Lean library is built against;
   #   * the toolchain for guest programs: clang and lld, and musl and the
-  #     compiler's runtime library for arm64 Linux.
+  #     compiler's runtime library for arm64 Linux;
+  #   * gVisor's source, at one commit of its `go` branch, and the Go
+  #     modules it needs.
   # Lean libraries (Aeneas's own, Mathlib, the Arm64 verification engine)
   # are fetched by Lake and pinned by commit in the lake-manifest.json files.
   inputs = {
     aeneas.url = "github:AeneasVerif/aeneas/1dc8ad31b1b062a77c50e29144a6c7bba955fa09";
     # One nixpkgs for everything: the one Aeneas is tested with.
     nixpkgs.follows = "aeneas/nixpkgs";
+    # gVisor, as source only: its `go` branch, which builds with plain Go.
+    # It is patched and built by gvisor/build.sh, and what is built runs
+    # only inside the sandbox.
+    gvisor = {
+      url = "github:google/gvisor/6010e08ece1a55dc770fedd73bbbc3ead61e1cbe";
+      flake = false;
+    };
   };
 
-  outputs = { self, nixpkgs, aeneas }:
+  outputs = { self, nixpkgs, aeneas, gvisor }:
     let
       # The official Lean releases, checked against these hashes. Lean's own
       # flake only serves people who build Lean itself, so the release
@@ -64,6 +73,15 @@
           # The Rust toolchain Charon reads the code with, used for building
           # and testing too, so that there is one Rust.
           rust = aeneas.inputs.charon.packages.${system}.rustToolchain;
+          # The Go modules gVisor needs, as a `vendor` directory. Fetched
+          # once, by hash; building gVisor then needs no network. Only
+          # `go mod vendor` runs here, nothing of gVisor's own.
+          gvisorVendor = (pkgs.buildGo127Module {
+            pname = "gvisor-modules";
+            version = "20261116";
+            src = gvisor;
+            vendorHash = "sha256-Hk9wHVoaRmYXsKZNa7hy+Alstf6iUCP8zccZO4MKfjc=";
+          }).goModules;
         in
         {
           default = pkgs.mkShell {
@@ -88,6 +106,10 @@
             # Go, for guest programs with the Go runtime. It builds for
             # arm64 Linux by itself. The version gVisor's source asks for.
             GUEST_GO = "${pkgs.go_1_27}/bin/go";
+            # gVisor's source and its Go modules, for gvisor/build.sh.
+            GVISOR_SRC = "${gvisor}";
+            GVISOR_VENDOR = "${gvisorVendor}";
+            GVISOR_PATCH = "${pkgs.gnupatch}/bin/patch";
           };
         });
     };

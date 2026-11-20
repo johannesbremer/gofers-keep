@@ -135,6 +135,23 @@
         "type": "github"
       }
     },
+    "gvisor": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795111168,
+        "narHash": "sha256-ZtFmmE6m5AGbsqHCAsjNSJb99bjsw38XZds0PkYOUig=",
+        "owner": "google",
+        "repo": "gvisor",
+        "rev": "6010e08ece1a55dc770fedd73bbbc3ead61e1cbe",
+        "type": "github"
+      },
+      "original": {
+        "owner": "google",
+        "repo": "gvisor",
+        "rev": "6010e08ece1a55dc770fedd73bbbc3ead61e1cbe",
+        "type": "github"
+      }
+    },
     "jail-nix": {
       "locked": {
         "lastModified": 1776230864,
@@ -231,6 +248,7 @@
     "root": {
       "inputs": {
         "aeneas": "aeneas",
+        "gvisor": "gvisor",
         "nixpkgs": [
           "aeneas",
           "nixpkgs"
