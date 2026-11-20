@@ -515,7 +515,8 @@ machine at hand.
      ones gVisor has (systrap, KVM, ptrace) use host facilities that do
      not exist here. A platform for the nucleus runs the application in
      another region and comes back for its system calls and faults. This
-     is new Go code inside gVisor and a new entry into the nucleus.
+     is new Go code inside gVisor and a second sandbox. A design is
+     written and waits for review: [PLATFORM.md](PLATFORM.md).
    - The container's description and file system. The Sentry gets its
      configuration, a control socket and its file systems as descriptors
      from the process that starts it, and files from a second process (the

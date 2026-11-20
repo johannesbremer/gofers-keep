@@ -1,0 +1,348 @@
+# A platform for the nucleus
+
+Proposal of 2026-11-20, for review. Nothing in this document is built or
+proven. Where it says how gVisor works, that is from reading the source of
+its `go` branch (commit `6010e08`), not from running it.
+
+## What a platform is
+
+The Sentry is a Linux kernel written in Go. It does not run application code
+itself; a *platform* does that for it. The interface
+(`pkg/sentry/platform/platform.go`) comes down to three things:
+
+- **An address space** for each application process. The Sentry fills it
+  page by page: `MapFile(addr, file, range, access)` and `Unmap(addr, len)`.
+- **Switch.** `Switch(address space, registers)` runs application code with
+  these registers until it makes a system call, faults, or is interrupted,
+  and gives the registers back with the reason.
+- **Interrupt.** Another thread of the Sentry can make a running `Switch`
+  come back early.
+
+gVisor's own platforms (systrap, KVM, ptrace) do this with Linux processes
+or a virtual machine. Here an address space is a second sandbox, and
+`Switch` is a trip through the nucleus.
+
+## The proposal in short
+
+```
+ one host process, one host thread
+ ┌──────────────────────┐  ┌──────────────────────┐  ┌───────────────
+ │ sandbox 0: Sentry    │  │ sandbox 1: process A │  │ sandbox 2: ...
+ │  region (4 GiB)      │  │  region (4 GiB)      │  │
+ │   memory file ───────┼──┼─▶ the same pages     │  │
+ │  code cache          │  │  code cache          │  │
+ │  nucleus's page      │  │  nucleus's page      │  │
+ └──────────────────────┘  └──────────────────────┘  └───────────────
+   supervisor (untrusted): threads, switching, who gets which call
+   gate (proven): one per sandbox; install, map, start, resume
+```
+
+- Each address space of the Sentry is a sandbox of its own: a region, a
+  code cache and a nucleus's page, set up by the proven `Gate::setup` as
+  the first one is today.
+- Application code is translated, checked and installed exactly like the
+  Sentry's code. No instruction of an application runs unchecked.
+- An application's system call enters the nucleus as any system call does.
+  The supervisor does not serve it. It leaves the application's sandbox and
+  goes on in the Sentry's, where `Switch` returns.
+- The Sentry keeps all application memory in one *memory file* and maps its
+  pages into the application. So the same host memory is mapped in two
+  regions. This is the one thing that is new for the proofs.
+
+## Decisions for you
+
+1. **Memory shared between sandboxes.** gVisor cannot do without it: the
+   Sentry reads and writes application memory through its own mapping of
+   the memory file, and copy-on-write after `fork` maps one page into two
+   applications. I propose to allow it under one rule: shared memory is
+   mapped only by the gate, and only into regions, never into a code cache,
+   the nucleus's page or anything of the host. The proofs' machine has no
+   shared memory; what that costs is under [Proofs](#proofs).
+2. **One host thread for the whole container,** Sentry and applications
+   together. This is the thread model we have, carried over. It keeps runs
+   repeatable, and it is what makes shared memory fit the proofs' machine:
+   only one sandbox runs at a time. The cost stays: no parallelism.
+3. **Regions stay at 4 GiB for the first container.** Then each application
+   has 4 GiB of address space, and all applications of a container together
+   have roughly 2 GiB of memory, because the Sentry maps the whole memory
+   file into its own 4 GiB, in pieces of 1 GiB. gVisor's layout of an
+   application's address space needs a patch for so small a space (see
+   [The patch to gVisor](#the-patch-to-gvisor)). The other way is larger
+   regions first: a new guard, and the checker and its proofs again. I
+   recommend 4 GiB now and larger regions as a step of its own.
+4. **Applications see pages of 64 KiB on macOS.** gVisor takes the page
+   size from its host and accepts 4 KiB and 64 KiB. macOS has 16 KiB, so we
+   say 64 KiB, and the applications inherit it. Most arm64 Linux software
+   runs with 64 KiB pages; some does not. The other way is to teach gVisor
+   16 KiB pages, a larger patch. I recommend 64 KiB now.
+5. **A pinned, patched gVisor in the repository's build.** So far I compile
+   gVisor by hand in a scratch directory, and no test in the repository
+   covers it. For the platform I propose: a pinned commit of the `go`
+   branch, fetched by Nix; our changes as patch files in this repository;
+   built with the Go of the Nix shell; the binary run only inside the
+   sandbox. This goes beyond your rule for the gVisor clone ("read it, don't
+   build or run anything from it"), so I ask before doing it.
+
+## How it works
+
+### Sandboxes
+
+`NewAddressSpace` makes a sandbox, `Release` gives it back. A sandbox that
+was given back is kept and used again: its region is unmapped, its table of
+translated blocks is dropped, and new code overwrites the old in the code
+cache. That is safe without a new rule, because every instruction in a code
+cache is safe on its own, and the one host thread is not in that cache at
+the time.
+
+Each sandbox takes about 20 GiB of address space (4 GiB region, 16 GiB code
+cache), none of it memory until used.
+
+The context block and the signal trampoline stay where they are, at guest
+address `0x4000` of each region. The Sentry is told that application
+addresses start at 64 KiB, as on Linux, so it never maps over them.
+
+### Memory
+
+A *memory object* is host memory without an address: on Linux a memfd, on
+macOS to be found out (see [Not checked](#not-checked)). The gate gets one
+new operation:
+
+```
+map_object(addr, len, object, offset, writable)
+```
+
+It maps a range of an object at a range of the gate's own region, readable
+or readable and writable, never executable. It is the only way an object
+gets an address.
+
+Two users:
+
+- **The Sentry's memory file.** The Sentry makes it with `memfd_create`,
+  grows it, maps it shared into its own region, and gives pages back with
+  `fallocate`. These are system calls of the Sentry that the supervisor
+  serves with memory objects.
+- **`MapFile`.** The platform passes the file's descriptor, the offset and
+  the access on to the supervisor, which calls `map_object` on the
+  application's gate. This is what gVisor's ptrace platform does with
+  `mmap` in the application's process.
+
+Access matters here for the first time. gVisor maps a page read-only to
+find out about the first write to it (copy-on-write), so a read-only page
+has to fault on a store.
+
+### Running application code
+
+The Sentry reaches the supervisor by system calls with numbers Linux does
+not use. Proposed:
+
+| Call | Does |
+|---|---|
+| `space_new()` | A sandbox for an address space. Returns its number |
+| `space_free(space)` | Gives it back |
+| `space_map(space, addr, len, fd, offset, access)` | `MapFile` |
+| `space_unmap(space, addr, len)` | `Unmap` |
+| `switch(space, context, state)` | Runs the registers in `state` in the sandbox. Writes them back with the reason: system call, fault (address, kind of access), interrupted, instruction not supported |
+| `interrupt(context)` | The next or the running `switch` of this context comes back |
+
+`state` is a block in the Sentry's memory: `x0` to `x30`, stack pointer,
+program counter, flags, thread pointer, and the SIMD registers. The
+supervisor copies it into the application's context block and back, through
+the two gates. That is about 100 words each way; gVisor's interface has
+hooks to copy less (`PullFullState`), for later.
+
+A switch between sandboxes goes through the host: the handler of the one
+sandbox returns "leave", the way out restores the host's registers, and the
+host enters the other sandbox through its prologue. No sandbox ever jumps
+into another. Each of these pieces is machine code that is already proven.
+
+### Threads
+
+The supervisor's guest threads are the Sentry's threads. A thread that
+called `switch` goes on in the application's sandbox; for the scheduler it
+is still the same thread. When its turn ends there, its application
+registers are put aside like any thread's, and another thread runs,
+wherever that one is.
+
+`interrupt` needs no host signal. With one host thread, the context to be
+interrupted is not running at that moment. The supervisor notes the
+request, and the context's thread returns from `switch` when it next gets
+its turn. Asking and switching cannot race, because the supervisor does one
+thing at a time.
+
+A signal for a Sentry thread that is in an application makes `switch`
+return early, and the Sentry calls it again after its handler.
+
+### Faults
+
+A fault in application code arrives as it does today: the fault handler
+sends the thread to the fault stub, and the supervisor finds the guest
+instruction. Then, in place of building a signal frame, it returns from
+`switch` with the address and the kind of access. The Sentry maps the page
+and switches back.
+
+Two things have to be better than they are:
+
+- **Exact registers.** After the Sentry has mapped the page, the
+  instruction runs again. So at a fault the guest's registers must be as
+  they were before the instruction, in every case. Today they are not in
+  every case (a pair of loads whose second one faults, for example). The
+  rule for the translator: within the code for one guest instruction, every
+  access to memory comes before any change to a guest register. gVisor
+  relies on the same thing for itself: its copy routines touch application
+  memory and recover from a fault in a signal handler that rewrites the
+  registers.
+- **Kind of access.** Read, write or execute. The supervisor can tell from
+  the translated instruction that faulted; no new trusted code.
+
+The supervisor's own accesses to guest memory (emulated floating-point
+loads and stores) must report a fault in the same way.
+
+### Code
+
+- **Execute permission.** The Sentry maps pages on demand, so a jump often
+  goes to a page that is not there yet. The translator then cannot read the
+  code; the supervisor reports an execute fault, the Sentry maps the page,
+  and the jump is tried again. The supervisor also keeps the access each
+  `MapFile` gave and translates only from pages that are executable. The
+  host never executes region memory in any case; this is about the
+  application seeing Linux's behaviour.
+- **Code that changes.** When `MapFile` or `Unmap` touches pages that code
+  was translated from, the translations are dropped. Before code is
+  translated from a page that is mapped writable, the supervisor maps the
+  page read-only; the first store faults, the supervisor drops the
+  translations and makes the page writable again, without the Sentry
+  noticing. Not caught: the Sentry writing into application code through
+  its own mapping (a `read` into a code page, `ptrace`). Mistakes here make
+  an application run stale code; they do not affect confinement.
+- **`fork` translates again.** The child is a new sandbox with an empty
+  code cache. Copying a cache through the gate is a later optimisation.
+
+## What changes where
+
+| Part | Change | Trust |
+|---|---|---|
+| gVisor | A platform package, a layout for a 4 GiB address space, registration | Untrusted, sandboxed |
+| `supervisor/` | Memory objects and the memfd calls; the six calls above; a thread can be in an application; faults and system calls of an application go to the Sentry; execute permission, dropped translations | Untrusted, safe Rust, no standard library |
+| `translator/` | Restartable code for every guest instruction | Untrusted |
+| `checker/src/gate.rs` | `map_object`, and the host operations behind it (make, grow, give back, map) | Proven |
+| `keep/` host layer | Memory objects on macOS | Trusted, assumed to do what the gate asked |
+| `keep/` glue | Several sandboxes; a loop that enters the one the supervisor names; the fault handler checks the program counter against the sandbox that was entered | Trusted, grows by a few lines |
+| The checker and the nucleus's 45 instructions | None | Proven |
+
+## Proofs
+
+What exists says, for one sandbox: from the setup to the return to the
+host, the machine is in confined sandboxed code, in the nucleus's 45
+instructions, or in the handler (`keep_run`); and whatever untrusted code
+calls on the gate, nothing outside the region and the code cache changes
+(`calls_keep`).
+
+What has to be added, in this order, each before the feature that needs it:
+
+1. **`map_object`.** As for `map` today: it reaches the host layer only
+   with a range of the gate's region, and the invariant holds afterwards.
+   Assumed of the host layer: mapping an object changes the range and
+   nothing else, and an object is mapped nowhere but through the gate.
+2. **Entering again.** `keep_run` ends at the first return to the host.
+   With switching, a sandbox is left and entered many times. The run gets
+   one more move: from "back in the host" through the prologue again. The
+   memory facts this needs are the ones `calls_keep` already keeps.
+3. **Sandboxes do not disturb each other.** A run in one sandbox changes
+   nothing that another sandbox's invariant rests on (its code cache, its
+   nucleus's page, the frame on the host's stack). This needs the layouts
+   to lie apart. Either the proven setup checks a new layout against the
+   existing ones, or it is assumed of the host's `mmap`; I would have it
+   checked.
+4. **One theorem about a container.** For any sequence of runs of its
+   sandboxes: at every moment the machine is in one sandbox's confined
+   code, in a nucleus's page, in the handler, or in the host with its
+   registers; and no byte outside the regions and code caches of the
+   container changes, apart from what the host layer does itself.
+
+**Shared memory and the model.** The Arm64 engine's memory is one array of
+bytes; a store changes one place. With an object mapped twice, a store
+changes two. The argument I intend to make formal:
+
+- The invariant does not depend on what is in a region. The theorem about
+  sandboxed code already lets the nucleus change a region in any way
+  between two steps (`Move.region` in `sfi-arm64/SfiArm64/Run.lean`).
+- So a step of the real machine can be taken as a step of the model,
+  followed by a change inside regions. Every run of the real machine is
+  then a run the theorem covers.
+- The whole-run theorem (`keep_run`) does not have that move yet. There a
+  region changes only while the handler runs. It has to get the move: a
+  change inside regions after any step. That is a fifth item of proof
+  work, and I expect it to be small for the reason in the first point, but
+  it is not done.
+- This holds as long as shared memory appears only inside regions. That is
+  proven for the gate (item 1) and assumed of the host layer.
+
+The assumption about the machine gets wider by this: "the model's step, or
+the model's step and a change inside regions". It stays an assumption, as
+the model itself is.
+
+**What the theorems will not say.** That an application cannot reach the
+Sentry. An application's code is confined to its own region, proven. What
+is in that region, and that its system calls go to the Sentry and nowhere
+else, is the supervisor's work, untrusted and tested. A bug there lets an
+application harm its own container. It does not let anything leave the
+container.
+
+## The patch to gVisor
+
+- **The platform package,** `pkg/sentry/platform/keep`: the interface above
+  on top of the six calls. By comparison with ptrace's, which manages
+  Linux processes and is about 2,000 lines, I expect a few hundred.
+- **A layout for a small address space.** `NewMmapLayout` takes its
+  constants from Linux for address spaces of 2^39 bytes and more. With
+  64 KiB pages the random offsets for `mmap` and the stack are larger than
+  4 GiB by themselves. It needs a set of constants for 4 GiB.
+- **Registration,** one import.
+
+gVisor installs seccomp filters on itself when it boots. They mean nothing
+here; the supervisor will accept and ignore them, or the patch leaves them
+out.
+
+## Order of work
+
+Each step ends with a test in the repository, and none needs the next.
+
+1. **Exact faults.** Translator and supervisor only. Test: a C program
+   whose `SIGSEGV` handler maps the missing page and returns, for every
+   form of load and store, and a store to a read-only page.
+2. **Memory objects.** `map_object` with its proof, the host layer on
+   macOS, the memfd calls. Test: a program maps an object twice and sees a
+   store at both addresses.
+3. **A second sandbox.** The six calls, the loop in `keep`, the proofs 2 to
+   4 above. Test: a small guest that plays the Sentry's part. It puts a
+   tiny program into a memory object, maps it into a new space, switches,
+   and sees its system call and its fault come back. This tests the whole
+   platform without gVisor.
+4. **gVisor.** The patch, then `sentry boot` step by step as with the
+   start-up: the container's description, the control socket, the file
+   systems. What it hits first there I do not know yet.
+
+## Limits this design accepts
+
+- 4 GiB of address space for each application; about 2 GiB of memory for
+  all applications of a container.
+- 64 KiB pages for applications on macOS.
+- One host thread: no parallelism.
+- Slow. Every system call of an application is two trips through the
+  nucleus and two copies of the registers, on top of translated Sentry code
+  and emulated floating point. Nothing is measured.
+- Memory of a sandbox that was given back is not returned to the host
+  until it is used again.
+
+## Not checked
+
+- **Memory objects on macOS.** They must grow, be mapped at a fixed
+  address in pieces of 16 KiB, in two places, and give pages back.
+  Candidates are Mach memory entries and an unlinked file. I have tried
+  neither. If pages cannot be given back, gVisor can zero them instead,
+  and the memory stays with the container.
+- **The layout patch.** Read, not run. There may be more places in gVisor
+  that expect a large address space.
+- **What `sentry boot` does before it reaches the platform.**
+- **Whether the memory file's 1 GiB pieces fit** beside the Go heap in the
+  Sentry's region in practice.
