@@ -22,7 +22,7 @@ use crate::{File, Sandboxes, Stop, Supervisor, emulate};
 use alloc::boxed::Box;
 use checker::DATA_SIZE;
 use checker::gate::Host;
-use translator::{CTX_EXCL, slot};
+use translator::{CTX, CTX_EXCL, slot};
 
 /// `space_new()`: a sandbox for an address space. Returns its number.
 pub const SPACE_NEW: u64 = 0x4B00;
@@ -81,6 +81,10 @@ const V: usize = 34;
 /// The lowest address a kernel can map in an application's space. Below
 /// it is the context block of the sandbox.
 pub const LOW: u64 = 0x10000;
+
+/// The size of the memory for the context block. The block fits, and its
+/// address is a multiple of this.
+const CTX_PAGE: u64 = 0x4000;
 
 /// How many sandboxes there can be.
 const MAX_SPACES: usize = 64;
@@ -179,8 +183,10 @@ impl Supervisor {
         let mut space = Space::new(&layout, gate)?;
         // Code is translated only from what the kernel maps as code.
         space.executable = Some(Ranges::default());
-        // Memory for the context block, which is the supervisor's.
-        if !gate.map(0, LOW) {
+        // Memory for the context block, which is the supervisor's: the
+        // one page it lies on. The addresses before it stay without
+        // memory, so that a null pointer faults in an application too.
+        if !gate.map(CTX, CTX_PAGE) {
             return Err(Stop::Denied);
         }
         self.spaces.push(space);

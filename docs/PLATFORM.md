@@ -2,8 +2,8 @@
 
 Design of 2026-11-20. The five decisions below were agreed that day, as
 recommended. Of the [order of work](#order-of-work), steps 1 to 3 are
-done: everything on this side of gVisor. Step 4, gVisor itself, is not
-begun. Where it says how gVisor
+done, and of step 4 the first half: gVisor's kernel runs programs on the
+platform. Starting a container with `sentry boot` is not begun. Where it says how gVisor
 works, that is from reading the source of its `go` branch (commit
 `6010e08`), not from running it.
 
@@ -351,14 +351,31 @@ Each step ends with a test in the repository, and none needs the next.
    its thread back, from the same thread and from another one, runs a
    second application with the first one's data to read only, and gets a
    sandbox back empty. This tests the whole platform without gVisor.
-4. **gVisor.** Begun. Done: gVisor's source and its Go modules are pinned
-   in `flake.nix`; `gvisor/` has the platform package, the layout patch and
-   a build script; the Sentry built from them starts in the sandbox, and a
-   test of the repository builds and runs it. Not done: the platform has
-   not run an application. Next is a small program inside gVisor's source
-   that boots gVisor's kernel on the platform and runs one static
-   program, without `runsc`'s plumbing; then `sentry boot` step by step:
-   the container's description, the control socket, the file systems.
+4. **gVisor.** Half done.
+   - Done: gVisor's source and its Go modules are pinned in `flake.nix`;
+     `gvisor/` has the platform package, the layout patch and a build
+     script; the Sentry built from them starts in the sandbox.
+   - Done: gVisor's kernel runs programs on the platform. `keepboot`
+     (`gvisor/overlay/runsc/cmd/keepboot`) is a small program inside
+     gVisor's source that does what `runsc`'s boot does without the
+     plumbing: it makes the platform, the memory file, the clocks and the
+     kernel, puts a static program into a file system in memory, and runs
+     it. Under it, assembly, C with and without musl, and Go programs
+     print what they print alone; faults and signals reach the program;
+     all 47 faulting instructions of `restart` run again. Tests:
+     `keep/tests/sentry.rs`.
+   - Not done: `sentry boot` step by step: the container's description,
+     the control socket, the file systems.
+
+   What it took beyond the platform package, all of it small:
+   - Programs have to be linked for pages of 64 KiB (decision 4). gVisor
+     refuses an ELF file whose segments do not fit its page size.
+   - A null pointer has to fault in an application: only the one page of
+     the context block is mapped below 64 KiB, not all of it.
+   - The timer's virtual counter (`cntvct_el0`), which I had matched
+     wrongly before.
+   - One test was wrong about Linux and gVisor was right: it called code
+     on a page it had mapped without permission to execute.
 
 ## Limits this design accepts
 
@@ -381,8 +398,9 @@ Each step ends with a test in the repository, and none needs the next.
   Pages cannot be given back by any call I tried (`F_PUNCHHOLE`, `msync`
   with `MS_KILLPAGES`, `madvise`), so memory the Sentry frees stays with
   the container until it ends.
-- **The layout patch.** Read, not run. There may be more places in gVisor
-  that expect a large address space.
+- **The layout patch.** Runs: programs load and run with it. Not looked
+  for: other places in gVisor that expect a large address space.
 - **What `sentry boot` does before it reaches the platform.**
 - **Whether the memory file's 1 GiB pieces fit** beside the Go heap in the
-  Sentry's region in practice.
+  Sentry's region in practice. The first one does, for `keepboot` and
+  programs that use up to about 130 MiB. More is not tried.

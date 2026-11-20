@@ -3,7 +3,12 @@
 # Run inside `nix develop`, which sets GVISOR_SRC (gVisor's source at the
 # pinned commit), GVISOR_VENDOR (its Go modules), GVISOR_PATCH and GUEST_GO.
 #
-#   gvisor/build.sh [OUTPUT-DIRECTORY]     default: gvisor/out
+#   gvisor/build.sh [OUTPUT-DIRECTORY [PROGRAMS]]     default: gvisor/out
+#
+# Two programs are built: `sentry`, gVisor's own, and `keepboot`, which
+# boots gVisor's kernel and runs a static Linux binary in it. The binaries
+# it can run are the files of the directory PROGRAMS, which are built into
+# it. Without PROGRAMS, only `sentry` is built.
 #
 # gVisor's source is copied, the files of gvisor/overlay are put into the
 # copy, and the patches of gvisor/patches are applied. Only the Go compiler
@@ -12,8 +17,11 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-$here/out}
-src=$out/src
 mkdir -p "$out"
+out=$(cd "$out" && pwd)
+# The programs' path, before the directory changes.
+programs=${2:+$(cd "$2" && pwd)}
+src=$out/src
 rm -rf "$src"
 cp -R "$GVISOR_SRC" "$src"
 chmod -R u+w "$src"
@@ -24,6 +32,16 @@ for p in "$here"/patches/*.patch; do
     "$GVISOR_PATCH" -s -p1 -d "$src" <"$p"
 done
 cd "$src"
-GOOS=linux GOARCH=arm64 CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off \
-    GOFLAGS="-mod=vendor -trimpath" GOCACHE="$out/.gocache" GOPATH="$out/.gopath" \
-    "$GUEST_GO" build -o "$out/sentry" ./runsc/cmd/sentry
+build() {
+    GOOS=linux GOARCH=arm64 CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off \
+        GOFLAGS="-mod=vendor -trimpath" GOCACHE="$out/.gocache" GOPATH="$out/.gopath" \
+        "$GUEST_GO" build -o "$out/$1" "./runsc/cmd/$1"
+}
+build sentry
+if [ -n "$programs" ]; then
+    mkdir "$src/runsc/cmd/keepboot/apps"
+    for f in "$programs"/*; do
+        [ -f "$f" ] && cp "$f" "$src/runsc/cmd/keepboot/apps/"
+    done
+    build keepboot
+fi

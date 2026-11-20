@@ -1242,7 +1242,7 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
     }
     // mrs xt, cntpct_el0|cntvct_el0: the timer's count is the guest's
     // time, which the supervisor keeps.
-    if w & 0xFFFF_FFA0 == 0xD53B_E020 {
+    if matches!(w & 0xFFFF_FFE0, 0xD53B_E020 | 0xD53B_E040) {
         o.mov_imm(T0, pc);
         o.store_ctx(T0, CTX_PC);
         o.b(o.entries.emulate);

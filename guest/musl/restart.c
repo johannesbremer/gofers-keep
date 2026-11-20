@@ -169,7 +169,8 @@ static const struct test {
 static unsigned char *pages;
 static struct regs start;
 static uint64_t start_sp;
-static volatile int faults, changed;
+static volatile int faults, changed, no_vectors;
+static const char *volatile current;
 
 // What the memory near the edge between the pages holds before an
 // instruction runs. The second page begins with a function that returns 42.
@@ -195,24 +196,32 @@ static void on_fault(int sig, siginfo_t *info, void *context) {
     changed += m->regs[29] != start.x29;
     if (start_sp)
         changed += m->sp != start_sp;
+    // The vector registers, if the kernel put them into the frame. Linux
+    // does; gVisor does not.
     struct fpsimd_context *fp = (void *)m->__reserved;
     if (fp->head.magic != FPSIMD_MAGIC)
-        changed++;
+        no_vectors = 1;
     else
         for (int i = 0; i < 4; i++)
             changed += fp->vregs[i] != start.v[i];
     // The page, if it is the missing one. Anything else is a bug here.
     unsigned char *page = (unsigned char *)((uintptr_t)info->si_addr & ~(PAGE - 1));
-    if (page != pages + PAGE || faults > 3)
+    if (page != pages + PAGE || faults > 3) {
+        dprintf(2, "%s: fault %d at %p, pc %#lx: not what was to happen\n", current,
+                (int)faults, info->si_addr, (unsigned long)m->pc);
         _exit(3);
-    mmap(page, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    }
+    // To run as well: one of the instructions is a call into the page.
+    mmap(page, PAGE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
+         -1, 0);
     fill(page, page + NEAR);
 }
 
 // Run test `t`, with the second page there or missing. Leaves the registers
 // in `r` and the memory near the edge in `near`.
 static void run(const struct test *t, int missing, struct regs *r, unsigned char *near) {
-    mmap(pages, 2 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    mmap(pages, 2 * PAGE, PROT_READ | PROT_WRITE | PROT_EXEC,
+         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
     fill(pages + PAGE - NEAR, pages + PAGE + NEAR);
     if (missing)
         munmap(pages + PAGE, PAGE);
@@ -229,6 +238,7 @@ static void run(const struct test *t, int missing, struct regs *r, unsigned char
     start = *r;
     start_sp = t->sp ? r->x[0] : 0;
     faults = changed = 0;
+    current = t->name;
     run_case(t->code, r);
     memcpy(near, pages + PAGE - NEAR, 2 * NEAR);
 }
@@ -266,5 +276,7 @@ int main(void) {
     }
     printf("%d of %d instructions ran again after a fault, as if there had been none\n", good,
            count);
+    if (no_vectors)
+        printf("the handler was not given the vector registers\n");
     return 0;
 }

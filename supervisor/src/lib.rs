@@ -1052,7 +1052,7 @@ impl Supervisor {
         w: u32,
     ) -> Result<(), emulate::Trouble> {
         // mrs xt, cntpct_el0|cntvct_el0: the guest's time
-        if w & 0xFFFF_FFA0 == 0xD53B_E020 {
+        if matches!(w & 0xFFFF_FFE0, 0xD53B_E020 | 0xD53B_E040) {
             if w & 31 == 31 || gate.write(slot(w & 31), self.threads.clock) {
                 return Ok(());
             }

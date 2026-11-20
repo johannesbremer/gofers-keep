@@ -527,6 +527,13 @@ machine at hand.
      `handling_keep`). Third step of [PLATFORM.md](PLATFORM.md); what is
      left is gVisor's side.
 
+   - **gVisor's kernel runs programs.** With a platform package in
+     gVisor's source (`gvisor/`), gVisor's kernel runs static programs in
+     further sandboxes: C and Go programs print under it what they print
+     alone, and faults and signals reach them. A small boot program
+     stands in for `runsc`'s, which needs a container's description, a
+     control socket and file systems that are not there yet.
+
    - **The gVisor Sentry starts.** The Sentry of gVisor (its `go` branch,
      compiled with the Go of the Nix shell, 48 MB) loads into the 4 GiB
      region and gets through its start-up: the Go runtime and the

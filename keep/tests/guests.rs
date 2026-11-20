@@ -1,43 +1,8 @@
 //! Runs the guest programs of `guest/` in the sandbox.
 
-use std::path::PathBuf;
-use std::process::{Command, Output};
-use std::sync::OnceLock;
-
-/// Build the guest programs once and give the directory they are in.
-fn guests() -> &'static PathBuf {
-    static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("guests");
-        assert!(
-            std::env::var_os("GUEST_CC").is_some() && std::env::var_os("GUEST_GO").is_some(),
-            "GUEST_CC or GUEST_GO is not set: run the tests inside `nix develop`"
-        );
-        let status = Command::new(root.join("guest/build.sh"))
-            .arg(&out)
-            .status()
-            .unwrap();
-        assert!(status.success(), "guest/build.sh failed");
-        out
-    })
-}
-
-fn run(name: &str) -> (Option<i32>, String, String) {
-    let Output {
-        status,
-        stdout,
-        stderr,
-    } = Command::new(env!("CARGO_BIN_EXE_keep"))
-        .arg(guests().join(name))
-        .output()
-        .unwrap();
-    (
-        status.code(),
-        String::from_utf8(stdout).unwrap(),
-        String::from_utf8(stderr).unwrap(),
-    )
-}
+mod common;
+use common::{guests, run};
+use std::process::Command;
 
 #[test]
 fn hello() {
