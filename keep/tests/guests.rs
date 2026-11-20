@@ -222,6 +222,32 @@ fn memory_is_shared_between_the_places_it_is_mapped() {
     assert_eq!(run("shared"), (Some(0), expected.into(), String::new()));
 }
 
+/// A program in the sandbox can be a kernel that runs an application in a
+/// second sandbox. The application's system calls and faults come back to
+/// the kernel, which answers them; the application cannot reach the
+/// kernel's memory; the kernel can ask for its thread back; and two
+/// applications can have the same memory, one of them to read only.
+#[test]
+fn a_kernel_in_the_sandbox_runs_applications() {
+    let expected = "a sandbox for the application: 1\n\
+        the application writes: hello from the application\n\
+        the application faults at 0x30000, to read\n\
+        the application faults at 0x40008, to write\n\
+        the application reaches for the kernel's memory, and has none there\n\
+        the application faults at 0x50070, to run\n\
+        the application exits with 37\n\
+        its data, as the kernel sees it: 27 and 1234\n\
+        its registers: x20 = 1234, x21 = 3, x24 = 7\n\
+        the kernel's memory: as it was\n\
+        asked for before: back at once\n\
+        asked for by another thread: back, still in its loop: yes\n\
+        at a word that is no instruction: back\n\
+        the second application stores to the first one's data: a fault at 0x20000, to write\n\
+        the first one's data: 27\n\
+        a sandbox handed out again: the same, and in it a fault at 0x10000, to run\n";
+    assert_eq!(run("kernel"), (Some(0), expected.into(), String::new()));
+}
+
 /// Go turns the fault of a nil pointer into a panic that the program
 /// recovers from.
 #[test]

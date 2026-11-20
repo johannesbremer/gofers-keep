@@ -23,6 +23,7 @@ DIR = ROOT / "refinement" / "CheckerProof"
 RUN = DIR / "WholeRun.lean"
 SETUP = DIR / "Setup.lean"
 GATE = DIR / "Gate.lean"
+LAYOUT = DIR / "Layout.lean"
 
 # (name, file, text to replace, replacement). The text must occur exactly
 # once in the file.
@@ -45,12 +46,37 @@ MUTANTS = [
     ("handler: need not keep sp", RUN, "  sp : r.sp = c.sp\n", "  sp : r.sp = r.sp\n"),
     ("handler: need not return to its caller", RUN,
      "  pc : r.pc = greg c 30\n", "  pc : r.pc = r.pc\n"),
-    ("handler: may change memory behind the gate's back", RUN,
-     "  after : r.mem = W.mem g'.host\n", "  after : r.mem = r.mem\n"),
+    ("handler: may change memory behind the gates' backs", RUN,
+     "  mem : Handling W.all c.mem r.mem\n", "  mem : True\n"),
+    ("handler: may call gates of sandboxes that are not the tenant's", RUN,
+     "  | calls {m m' m'' : Memory} {B : Box H} (hB : B ∈ bs) {g g' : Gate H}",
+     "  | calls {m m' m'' : Memory} {B : Box H} (hB : True) {g g' : Gate H}"),
     ("handler: may return an address the gate did not give", RUN,
-     "(hres : Gate.resume W.inst g' target = ok (some a)) (hx0 : greg r 0 = a.bv) : Move W c r",
-     "(hres : Gate.resume W.inst g' target = ok (some a)) (hx0 : greg r 0 = greg r 0) : "
+     "(hres : Gate.resume W.inst g target = ok (some a)) (hx0 : greg r 0 = a.bv) : Move W c r",
+     "(hres : Gate.resume W.inst g target = ok (some a)) (hx0 : greg r 0 = greg r 0) : "
      "Move W c r"),
+    ("world: the tenant's sandboxes need not lie apart", RUN,
+     "  apart : ∀ B ∈ W.all, ∀ B' ∈ W.all, B.L ≠ B'.L → Apart B.L B'.L\n", "  apart : True\n"),
+    ("world: the nucleus's stack may be memory of another sandbox", RUN,
+     "  stack : ∀ B ∈ W.others, ∀ i, i < 176 → ¬ Foot B.L (W.F + BitVec.ofNat 64 i).toNat\n",
+     "  stack : True\n"),
+    ("world: nothing is assumed of the other sandboxes", RUN,
+     "  others : ∀ B ∈ W.others, BoxOk B\n", "  others : True\n"),
+    ("set-up: does not rest on the nucleus's page", RUN,
+     "  SfiArm64.inGuardZone L a.toNat ∨ inCode L a.toNat ∨\n"
+     "    Within (BitVec.ofNat 64 (L.codeBase - 16384)) 180 a",
+     "  SfiArm64.inGuardZone L a.toNat ∨ inCode L a.toNat ∨ False"),
+    ("sandboxes: the nucleus's page is no byte of a sandbox", LAYOUT,
+     "    (L.codeBase - 16384 ≤ a ∧ a < L.codeBase + Sfi.codeSize)",
+     "    (L.codeBase ≤ a ∧ a < L.codeBase + Sfi.codeSize)"),
+    ("next run: the host may have changed what the set-up of a sandbox rests on", RUN,
+     "    (hmem : ∀ B ∈ W'.all, ∀ a : BitVec 64, Rests B.L a → s0.mem.cells a = d.mem.cells a)\n",
+     "    (hmem : True)\n"),
+    ("next run: in a sandbox the tenant did not have", RUN,
+     "    (hboxes : ∀ B ∈ W'.all, B ∈ W.all)\n", "    (hboxes : True)\n"),
+    ("one more sandbox: it need not lie apart from the others", RUN,
+     "        Apart L0 L → Setup prog L0 Hd0 (mem h0) → Setup prog L0 Hd0 (mem g.host) := by",
+     "        True → Setup prog L0 Hd0 (mem h0) → Setup prog L0 Hd0 (mem g.host) := by"),
     ("run: the host overwrites x18 at any time", RUN,
      "| host {s : State} (hin : inCode W.L s.pc.toNat) (v : BitVec 64) :",
      "| host {s : State} (hin : True) (v : BitVec 64) :"),
@@ -81,9 +107,18 @@ MUTANTS = [
      "s0.pc = (worldOf inst mem L prog handler F s0).E + 104#64 → s0.sp = F + 176#64 →",
      "s0.pc = (worldOf inst mem L prog handler F s0).E + 108#64 → s0.sp = F + 176#64 →"),
     ("host: reserved region memory may be accessible", SETUP,
-     "      ((mem h').perm x).r = false ∧ ((mem h').perm x).w = false ∧ "
-     "((mem h').perm x).x = false\n  reserve_code :",
-     "      True\n  reserve_code :"),
+     "        ((mem h').perm x).r = false ∧ ((mem h').perm x).w = false ∧\n"
+     "          ((mem h').perm x).x = false) ∧\n"
+     "      (∀ x : BitVec 64, ¬ (a.val ≤ x.toNat ∧ x.toNat < a.val + n.val) →\n"
+     "        (mem h').cells x = (mem h).cells x)\n  reserve_code :",
+     "        True) ∧\n"
+     "      (∀ x : BitVec 64, ¬ (a.val ≤ x.toNat ∧ x.toNat < a.val + n.val) →\n"
+     "        (mem h').cells x = (mem h).cells x)\n  reserve_code :"),
+    ("host: reserving a region may change other memory", SETUP,
+     "          ((mem h').perm x).x = false) ∧\n"
+     "      (∀ x : BitVec 64, ¬ (a.val ≤ x.toNat ∧ x.toNat < a.val + n.val) →\n"
+     "        (mem h').cells x = (mem h).cells x)\n  reserve_code :",
+     "          ((mem h').perm x).x = false) ∧\n      True\n  reserve_code :"),
     ("host: reserved code memory need not be empty", SETUP,
      "        (mem h').perm x = some Perm.rx ∧ (mem h').isLazyFree x = false ∧\n"
      "          (mem h').read8 x = 0#8) ∧\n"

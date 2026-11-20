@@ -1,8 +1,9 @@
 # A platform for the nucleus
 
 Design of 2026-11-20. The five decisions below were agreed that day, as
-recommended. Of the [order of work](#order-of-work), steps 1 and 2 are
-done; nothing else in this document is built or proven. Where it says how gVisor
+recommended. Of the [order of work](#order-of-work), steps 1 to 3 are
+done: everything on this side of gVisor. Step 4, gVisor itself, is not
+begun. Where it says how gVisor
 works, that is from reading the source of its `go` branch (commit
 `6010e08`), not from running it.
 
@@ -90,7 +91,11 @@ or a virtual machine. Here an address space is a second sandbox, and
 
 ### Sandboxes
 
-`NewAddressSpace` makes a sandbox, `Release` gives it back. A sandbox that
+`NewAddressSpace` makes a sandbox, `Release` gives it back. The supervisor
+cannot set one up, and none is set up while sandboxed code is under way:
+the supervisor asks, the handler leaves the sandbox, the host sets up the
+new one, and the kernel's call is made again. So the set of sandboxes is
+fixed during every run, which the proofs use. A sandbox that
 was given back is kept and used again: its region is unmapped, its table of
 translated blocks is dropped, and new code overwrites the old in the code
 cache. That is safe without a new rule, because every instruction in a code
@@ -147,6 +152,9 @@ not use. Proposed:
 | `space_unmap(space, addr, len)` | `Unmap` |
 | `switch(space, context, state)` | Runs the registers in `state` in the sandbox. Writes them back with the reason: system call, fault (address, kind of access), interrupted, instruction not supported |
 | `interrupt(context)` | The next or the running `switch` of this context comes back |
+
+Their numbers are `0x4B00` to `0x4B05`, and `supervisor/src/platform.rs`
+says what each takes and returns.
 
 `state` is a block in the Sentry's memory: `x0` to `x30`, stack pointer,
 program counter, flags, thread pointer, and the SIMD registers. The
@@ -248,21 +256,28 @@ What has to be added, in this order, each before the feature that needs it:
    with a range of the gate's region, and the invariant holds afterwards.
    Assumed of the host layer: mapping an object changes the range and
    nothing else, and an object is mapped nowhere but through the gate.
-2. **Entering again.** `keep_run` ends at the first return to the host.
-   With switching, a sandbox is left and entered many times. The run gets
-   one more move: from "back in the host" through the prologue again. The
-   memory facts this needs are the ones `calls_keep` already keeps.
-3. **Sandboxes do not disturb each other.** A run in one sandbox changes
-   nothing that another sandbox's invariant rests on (its code cache, its
-   nucleus's page, the frame on the host's stack). This needs the layouts
-   to lie apart. Either the proven setup checks a new layout against the
-   existing ones, or it is assumed of the host's `mmap`; I would have it
-   checked.
-4. **One theorem about a container.** For any sequence of runs of its
-   sandboxes: at every moment the machine is in one sandbox's confined
-   code, in a nucleus's page, in the handler, or in the host with its
-   registers; and no byte outside the regions and code caches of the
-   container changes, apart from what the host layer does itself.
+2. **Entering again.** Done (`again`). A run ends at the return to the
+   host. When it is there, every sandbox of the tenant is set up
+   (`Good.done_setup`), and a run from the prologue of any of them is good
+   again. Assumed: the host changes no byte in between that the set-up of
+   a sandbox rests on.
+3. **Sandboxes do not disturb each other.** Done. While a run is in one
+   sandbox, the others stay set up: under its instructions (they change
+   its own region only), under the nucleus's instructions (they change the
+   nucleus's stack only), and when the handler calls the gates of any of
+   them (`handling_keep`). This needs the sandboxes to lie apart. The
+   proven `apart` decides that (`apart_spec`), and the host asks it for
+   every pair before it uses a new sandbox. A new sandbox is set up by
+   the same proven `setup`, which changes no byte outside the new sandbox
+   (`grow`).
+4. **One theorem about a container.** Done as the three theorems above
+   with the theorem about one run: every run of a tenant with several
+   sandboxes is good, one after another. Not done as one sentence: that
+   no byte outside the tenant's sandboxes and the nucleus's stack changes
+   during all of it. It is proven of each instruction of sandboxed code
+   (`Good.confined`) and of the handler's calls (`handling_keep`), and
+   the nucleus's own 45 instructions store to the stack only, which their
+   proofs show for each stretch and no theorem says for a whole run.
 
 **Shared memory and the model.** The Arm64 engine's memory is one array of
 bytes; a store changes one place. With an object mapped twice, a store
@@ -324,11 +339,15 @@ Each step ends with a test in the repository, and none needs the next.
    places, sees a store at all of them, and a store to a read-only place
    faults and runs again once the handler made the place writable
    (`guest/musl/shared.c`).
-3. **A second sandbox.** The six calls, the loop in `keep`, the proofs 2 to
-   4 above. Test: a small guest that plays the Sentry's part. It puts a
-   tiny program into a memory object, maps it into a new space, switches,
-   and sees its system call and its fault come back. This tests the whole
-   platform without gVisor.
+3. **A second sandbox.** Done. The six calls
+   (`supervisor/src/platform.rs`), the loop in `keep`, the proofs 2 to 4
+   above. Test: a small guest that plays the Sentry's part
+   (`guest/musl/kernel.c`). It puts a tiny program into a memory object,
+   maps it into a new space, switches, and sees its system calls and its
+   faults come back, each fault with its kind of access. It also asks for
+   its thread back, from the same thread and from another one, runs a
+   second application with the first one's data to read only, and gets a
+   sandbox back empty. This tests the whole platform without gVisor.
 4. **gVisor.** The patch, then `sentry boot` step by step as with the
    start-up: the container's description, the control socket, the file
    systems. What it hits first there I do not know yet.

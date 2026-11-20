@@ -62,17 +62,17 @@ is older still and not connected to the core.
 | `checker/tests/model.rs` | Runs 240k instruction words (biased towards the whitelist and the reserved registers) through the checker and through the oracle, under four layouts | Passes, about 1 s |
 | `refinement/Checker/` | The Rust checker translated to Lean by Aeneas. Generated and checked in | Type-checks; no axioms added |
 | `refinement/CheckerProof/` | Proof that the translated checker never panics and decides as `Sfi.acceptsWord` | Checked by Lean, no `sorry`, same three axioms |
-| `tools/checker_mutants.py` | Puts one bug at a time into the checker, the layout constructor, `may_install`, `in_code`, the gate and its memory setup (76 mutants) and expects both the tests and the proof to fail | All 76 fail both |
+| `tools/checker_mutants.py` | Puts one bug at a time into the checker, the layout constructor, `may_install`, `in_code`, the gate, its memory setup and the check that two sandboxes lie apart (84 mutants) and expects both the tests and the proof to fail | All 84 fail both |
 | `sfi-arm64/` | The checker on real instruction words (`Sfi.acceptsWord`) against the Arm64 verification engine: its decoder agrees with the engine's on all 34 whitelist entries, and accepted code stays in its sandbox on the engine's arm64 semantics, over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only (the build fails otherwise) |
 | `refinement/CheckerProof/Arm64.lean` | The two results joined (`rust_run_safe`): confinement on the engine's arm64 semantics for runs in which the nucleus writes a word into the code cache only after the Rust checker returned `true` for it | Checked by Lean in one session with both proofs, no `sorry`, same three axioms (the build fails otherwise) |
 | `checker/src/gate.rs` | The gate. `setup` is the only way to make one: it reserves the region and the code cache, checks where the host put them, and writes the nucleus's page of machine code (the entry code, the way out, the prologue and the start code, 45 words that are constants of this file) and the entry slot. After that the gate is the only way to write to the code cache (`install`, which asks the checker and never touches the entry slot), to the tenant's region (`read`, `write`, `output`), to give the tenant memory and take it away (`map`, `unmap`), to make memory without an address and give it addresses in the region, more than one if asked (`new_object`, `map_object`), and to choose where sandboxed code starts and goes on (`start`, `resume`). Untrusted code holds a gate and has nothing else | `cargo test` passes |
 | `refinement/CheckerProof/Gate.lean` | Proof that whatever is called on the gate, in any order and with any arguments, the invariant of the sandbox proof holds afterwards (`calls_keep`, `start_inv`, `resume_inv`). The host layer behind the gate is an assumption (`HostOk`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
-| `refinement/CheckerProof/Setup.lean` | Proof of the memory setup (`setup_spec`): a gate from `Gate::setup` has a layout of the rules, and memory is as the run theorems assume. `page_words` proves that the 45 words of the Rust constant are the words the machine-code proofs are about. What the host layer's calls do during setup is an assumption (`SetupOk`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
-| `refinement/CheckerProof/WholeRun.lean` | One theorem about a whole run (`keep_run`), from a gate that `Gate::setup` made to the return to the host: every state of every run is in sandboxed code with the invariant, stopped there, at the handler, back in the host with its registers, or on the nucleus's page on the way to one of these | Checked by Lean in one session with all the proofs it joins, no `sorry`, same three axioms (the build fails otherwise) |
-| `tools/run_mutants.py` | Weakens one assumption of the whole-run theorem at a time, or lets the model of a run do more (28 mutants), and expects the proof to fail | All 28 fail |
+| `refinement/CheckerProof/Setup.lean` | Proof of the memory setup (`setup_spec`): a gate from `Gate::setup` has a layout of the rules, and memory is as the run theorems assume. `page_words` proves that the 45 words of the Rust constant are the words the machine-code proofs are about. The setup changes no byte that is not one of the new sandbox. What the host layer's calls do during setup is an assumption (`SetupOk`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
+| `refinement/CheckerProof/WholeRun.lean` | One theorem about a whole run (`keep_run`), from a gate that `Gate::setup` made to the return to the host: every state of every run is in sandboxed code with the invariant, stopped there, at the handler, back in the host with its registers, or on the nucleus's page on the way to one of these. For a tenant with several sandboxes: while a run is in one of them the others stay set up, also when the handler calls their gates (`handling_keep`); when the run is back in the host every sandbox can be entered, and the next run is good again, whichever sandbox it is in (`again`); and one more sandbox can be set up between two runs (`grow`) | Checked by Lean in one session with all the proofs it joins, no `sorry`, same three axioms (the build fails otherwise) |
+| `tools/run_mutants.py` | Weakens one assumption of the whole-run theorem at a time, or lets the model of a run do more (38 mutants), and expects the proof to fail | All 38 fail |
 | `translator/` | Rewrites guest arm64 code, a block at a time, into code the checker accepts, and makes the stubs that move the guest's registers, stack pointer and flags to the tenant's own memory and back around each entry into the nucleus. Floating-point and SIMD instructions it sends to the supervisor. Untrusted; Rust without `unsafe` and without the standard library | `cargo test` passes: for 200k random guest blocks, and for the stubs, the checker accepts every emitted word |
-| `supervisor/` | Loads the program (ELF reader, initial stack), finds or translates the block for a guest address, emulates the guest's system calls and its floating-point and SIMD instructions, and runs the guest's threads one at a time on the sandbox's one host thread, with a clock of its own. Untrusted; Rust without `unsafe` and without the standard library, acts only through the gate | `cargo test` passes (the address space; floating point against the machine's own, 600k cases); also tested through `keep/` |
-| `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. What is trusted and not proven is here: the host layer (the host's system calls for memory and output, as the gate asks), the handler the entry code calls, the call of the prologue, and the fault handler. No machine code is written here any more | `cargo test` passes in the debug and the optimised build: twenty-two tests with guest programs pass, and the gate's setup and `install` are tried on real memory |
+| `supervisor/` | Loads the program (ELF reader, initial stack), finds or translates the block for a guest address, emulates the guest's system calls and its floating-point and SIMD instructions, and, for a program that is a kernel of its own, further sandboxes for its applications (`platform.rs`: six calls to get a sandbox, map memory objects into it, and let a thread go on in it until the application makes a system call or faults); it runs the guest's threads one at a time on the sandbox's one host thread, with a clock of its own. Untrusted; Rust without `unsafe` and without the standard library, acts only through the gate | `cargo test` passes (the address space; floating point against the machine's own, 600k cases); also tested through `keep/` |
+| `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. What is trusted and not proven is here: the host layer (the host's system calls for memory and output, as the gate asks), the handler the entry code calls, the call of the prologue, and the fault handler. No machine code is written here any more | `cargo test` passes in the debug and the optimised build: twenty-three tests with guest programs pass, and the gate's setup and `install` are tried on real memory |
 | `sfi-arm64/SfiArm64/EntryCode.lean` | The instruction words of the nucleus's page: the entry code (10), the way out (13), the prologue (11) and the start code (8), and the word of the entry slot | Proven equal to the Rust constants the setup writes (`page_words`, `slot_word`) |
 | `sfi-arm64/SfiArm64/Entry.lean` | The entry code and the start code run on the engine's arm64 semantics: from the entry slot to the call of the handler (`entry_call`), from its return back into the sandbox (`entry_return`), that an entry into the nucleus and back keeps the invariant if the handler does its part (`entry_inv`), and what the start code does to the registers (`start_run`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
 | `sfi-arm64/SfiArm64/Exit.lean` | The rest of the machine code run on the engine: the prologue saves the host's registers and the start code follows (`enter_run`); the way out loads them and returns to the host (`exit_run`); a handler that returned 0 leads to the way out (`leave_run`). Each also says that the machine stays on the nucleus's page meanwhile | Checked by Lean, same three axioms (the build fails otherwise) |
@@ -383,6 +383,7 @@ What the guest programs in `guest/` show:
 | `segv` | C with musl: a load faults, and the handler is told the address and jumps out; another handler changes the interrupted registers and returns; a fault without a handler ends the program |
 | `restart` | C with musl: 47 instructions each reach into a missing page. The handler finds the registers as they were before the instruction, maps the page and returns, and the instruction runs again: loads and stores of every form, pairs whose second half faults, vectors, and a call to where no code is |
 | `shared` | C with musl: memory without an address (`memfd_create`) mapped at three places. A store at one shows at the others; a store to a read-only place faults, the handler makes the place writable, and the store runs again; plain memory put over a place is the program's own |
+| `kernel` | C with musl: a small kernel that runs an application in a second sandbox. It prints what the application writes, maps pages when the application reaches for them (to read, to write, to run), and gets its thread back when it asks, also from another thread. The application cannot reach the kernel's memory. A second application has the first one's data to read only, and a sandbox that was given back is empty when it is handed out again |
 | `gonil` | Go: a nil pointer becomes a panic, and the program recovers from it, twice |
 | `goargs` | Go: prints its arguments and a variable of its environment |
 | `goatomic` | Go: eight goroutines add to one counter and swap another, 160,000 times in all. No update is lost |
@@ -396,11 +397,14 @@ the gate's `start`. From there a run is any sequence of these moves:
 
 - the machine executes an instruction, on the nucleus's page or in the code
   cache;
-- the handler runs: untrusted code calls the gate as it likes, and the
-  handler returns an address that the gate's `resume` gave, or 0;
+- the handler runs: untrusted code calls the gates of the tenant's
+  sandboxes as it likes, and the handler returns an address that the gate's
+  `resume` gave, or 0;
 - a thread that stopped in sandboxed code continues at the way out, or in
   sandboxed code at an address that the gate's `resume` gave;
-- the host overwrites `x18` while sandboxed code runs.
+- the host overwrites `x18` while sandboxed code runs;
+- bytes of the tenant's region change while sandboxed code runs (memory
+  that is at more than one place).
 
 The theorem says that every state of every such run is one of:
 
@@ -415,6 +419,22 @@ The theorem says that every state of every such run is one of:
 - the machine on the nucleus's page, on its way to one of the four by
   machine steps alone.
 
+A tenant can have several sandboxes: a kernel in the first one runs its
+applications in the others. Sandboxed code gets from one to another only
+through the host: out by the way out, in by the prologue. So the life of
+such a tenant is one run after another, each in one sandbox, and the
+theorem above holds for each of them:
+
+- while a run is in one sandbox, the others stay set up, also when the
+  handler calls their gates (`handling_keep`);
+- when the run is back in the host, every sandbox of the tenant can be
+  entered, and a run from the prologue of any of them is good again
+  (`Good.done_setup`, `again`);
+- the host sets up one more sandbox between two runs with the same proven
+  `setup`. It changes no byte of a sandbox that lies apart from the new
+  one (`grow`), and the proven `apart` decides whether one does
+  (`apart_spec`).
+
 The table says what the theorem rests on.
 
 | What the run needs | Supplied by | Status |
@@ -426,12 +446,13 @@ The table says what the theorem rests on.
 | Words enter the code cache only through `may_install`, and the entry slot stays | The gate's `install` | Proven, of the Rust code |
 | Whatever untrusted code does in the nucleus keeps the code cache, the permissions outside the tenant's region and the nucleus's memory as the invariant asks | The gate | Proven, of the Rust code (`calls_keep`) |
 | Memory is given to the tenant and taken away only in the tenant's region, also memory that is at more than one place | The gate's `map`, `unmap` and `map_object` | Proven, of the Rust code (`map_spec`, `unmap_spec`, `map_object_spec`) |
+| Two sandboxes of a tenant share no byte: region, guard zone, nucleus's page and code cache of the one and of the other | `apart`, which the host asks for every pair before it uses a new sandbox | Proven, of the Rust code (`apart_spec`); that the host asks is three lines in `keep/`, assumed |
 | The sandbox starts with the right registers and goes on only at an address of the code cache | The gate's `start` and `resume` | Proven, of the Rust code |
 | Only a thread whose pc is in the code cache is taken out of the sandbox after a fault | `in_code` | Proven, of the Rust code (`in_code_spec`) |
 | The host layer does what the gate asks: reserved region memory cannot be accessed; reserved code memory is zero, executable, and written only through the gate; mapping changes the region only; making a memory object changes no memory that has an address; and a memory object is mapped nowhere but where the gate said | `keep/src/host.rs`, about 300 lines with `unsafe`, on macOS | Assumed (`SetupOk`, `HostOk`), tested |
 | A store to memory that is at more than one place shows at the other places, all of them in the tenant's region | macOS's shared memory, mapped by the host layer where the gate said | Assumed (`Move.share`: while sandboxed code runs, bytes of the region may change in any way) |
-| The handler returns the address the gate's `resume` gave, or 0; keeps `sp` and `x25` to `x28` as the host's calling convention says; and changes the memory the theorem is about only through the gate | About ten lines of Rust in `keep/`, compiled, and the supervisor behind them | Assumed (`Handled`; the Rust compiler) |
-| The host calls the prologue with the gate's `start` values, with 176 bytes of stack below `sp` that lie outside the region and the code cache | A call through a function pointer in `keep/`, compiled | Assumed (the Rust compiler), tested in the debug and the optimised build |
+| The handler returns the address the gate's `resume` gave, or 0; keeps `sp` and `x25` to `x28` as the host's calling convention says; and changes the memory the theorem is about only through the gates of the tenant's sandboxes | About ten lines of Rust in `keep/`, compiled, and the supervisor behind them | Assumed (`Handled`; the Rust compiler) |
+| The host calls the prologue with the gate's `start` values, with 176 bytes of stack below `sp` that are no byte of any sandbox of the tenant; between two runs it changes no byte that the set-up of a sandbox rests on, and sets up a new sandbox only then | A call through a function pointer in `keep/`, compiled | Assumed (the Rust compiler), tested in the debug and the optimised build |
 | A thread that stopped in sandboxed code continues, with nothing else changed, at the way out or at the address the gate's `resume` gave for the supervisor's fault stub | The fault handler in `keep/`, about 40 lines, and macOS's delivery of the fault | Assumed (`Move.fault`, `Move.refault`), tested |
 | Untrusted code can do nothing but call the gate | Rust: no `unsafe` and no standard library in translator and supervisor (so no files, network, clock or threads to call), private fields | Assumed (the Rust compiler); `tools/no_std_check.sh` builds them for a target without a standard library |
 | The CPU behaves as the engine's model | Hardware | Assumed by design |
@@ -490,6 +511,15 @@ What the run does not have yet:
   last load first. A store of several parts is different: its first part
   may be in memory when the second faults. A real CPU allows itself the
   same, and running the store again gives the right result.
+- **A kernel and its applications.** That an application cannot reach its
+  kernel is not a theorem. An application's code is confined to its own
+  region, proven as for any sandboxed code. What is mapped into that
+  region, and that its system calls go to the kernel and nowhere else, is
+  the supervisor's work, untrusted and tested (`kernel`). A bug there lets
+  an application harm its own tenant, and nothing outside it.
+- **Sandboxes stay.** A sandbox that a kernel gives back is emptied and
+  handed out again, but its 20 GiB of address space are not returned to
+  the host. There can be 64 in a tenant.
 - **Memory objects stay.** A memory object is never given back to the
   host, and neither are its pages: macOS has no call for that on shared
   memory that I found. `fallocate` says so to the guest, which then has to

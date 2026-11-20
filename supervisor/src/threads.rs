@@ -12,7 +12,7 @@
 //! waits for it. The same program with the same input takes the same turns
 //! every time.
 
-use crate::Stop;
+use crate::{Sandboxes, Stop};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use checker::gate::{Gate, Host};
@@ -81,8 +81,25 @@ impl Wait {
     }
 }
 
+/// A thread that is in an application of the kernel in the sandbox.
+pub struct Inside {
+    /// The kernel's number for what it runs there.
+    pub context: u64,
+    /// Guest address, in the kernel's sandbox, of the block for the
+    /// application's registers.
+    pub state: u64,
+    /// The thread's own registers, and where it goes on with them.
+    pub home: Registers,
+    pub home_pc: u64,
+}
+
 pub struct Thread {
     pub tid: u64,
+    /// The sandbox the thread is in: 0, the program's own, or that of an
+    /// application.
+    pub space: usize,
+    /// What the thread comes back to, while it is in an application.
+    pub inside: Option<Inside>,
     /// Guest address at which the thread goes on.
     pub pc: u64,
     /// The thread's registers, while they are not in the context block.
@@ -126,6 +143,8 @@ impl Threads {
         Threads {
             threads: alloc::vec![Thread {
                 tid: 1,
+                space: 0,
+                inside: None,
                 pc: 0,
                 saved: None,
                 wait: None,
@@ -154,6 +173,8 @@ impl Threads {
         let sigmask = self.current().sigmask;
         self.threads.push(Thread {
             tid,
+            space: 0,
+            inside: None,
             pc,
             saved: Some(registers),
             wait: None,
@@ -289,7 +310,7 @@ impl Threads {
     /// Decide which thread runs next, and have its registers in the
     /// context block. Called once for each entry into the nucleus, after
     /// the entry has been served.
-    pub fn schedule<H: Host>(&mut self, gate: &mut Gate<H>) -> Result<(), Stop> {
+    pub fn schedule<H: Host, S: Sandboxes<H>>(&mut self, boxes: &mut S) -> Result<(), Stop> {
         self.clock += TICK;
         self.slice += 1;
         let cur = self.current;
@@ -308,13 +329,15 @@ impl Threads {
             // Not between an exclusive load and the store that belongs to
             // it: the pair has to stay atomic. A thread that leaves a pair
             // open is waited for a little while only.
-            let open = gate.read(CTX_EXCL).is_some_and(|x| x != 0);
+            let gate = boxes.gate(self.threads[cur].space);
+            let open = gate.is_some_and(|g| g.read(CTX_EXCL).is_some_and(|x| x != 0));
             if open && self.slice < SLICE + PATIENCE {
                 return Ok(());
             }
         }
         // The current thread leaves the context block, unless it is over.
         if !self.threads[cur].dead && self.threads[cur].saved.is_none() {
+            let gate = boxes.gate(self.threads[cur].space).ok_or(Stop::Denied)?;
             self.threads[cur].saved = Some(save(gate).ok_or(Stop::Denied)?);
         }
         let next = loop {
@@ -338,6 +361,7 @@ impl Threads {
         };
         self.slice = 0;
         let registers = self.threads[next].saved.take().ok_or(Stop::Denied)?;
+        let gate = boxes.gate(self.threads[next].space).ok_or(Stop::Denied)?;
         load(gate, &registers).ok_or(Stop::Denied)?;
         self.current = next;
         Ok(())

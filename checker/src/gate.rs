@@ -24,6 +24,10 @@
 //!   [`Gate::map_object`] gives it one, in the tenant's region and nowhere
 //!   else. Memory that is mapped in two places is the same in both.
 //!
+//! A tenant can have several sandboxes, each with a gate of its own.
+//! [`apart`] says whether two of them share no memory; the host asks it
+//! before it lets a new sandbox be used.
+//!
 //! The fields of a `Gate` are private, and this crate and its users outside
 //! the host layer have no `unsafe`, so Rust's rules keep untrusted code to
 //! these methods. `refinement/CheckerProof/Gate.lean` proves that whatever
@@ -32,7 +36,7 @@
 //!
 //! The host layer behind [`Host`] is trusted and assumed.
 
-use crate::{CODE_SIZE, DATA_SIZE, Layout, layout, may_install, valid_pc};
+use crate::{ADDR_LIMIT, CODE_SIZE, DATA_SIZE, Layout, layout, may_install, valid_pc};
 
 /// Size of the guard zone behind the tenant's region.
 pub const GUARD: u64 = 65536;
@@ -219,6 +223,41 @@ fn placed(base: u64, page: u64) -> Option<Layout> {
     } else {
         Some(l)
     }
+}
+
+/// Does the sandbox with the layout `l` lie where the proofs apply, with
+/// room for the nucleus's page before its code cache? The layout of every
+/// gate does: `setup` has checked it.
+fn bounded(l: &Layout) -> bool {
+    l.guard <= ADDR_LIMIT - DATA_SIZE
+        && l.base <= ADDR_LIMIT - DATA_SIZE - l.guard
+        && l.code_base >= PAGE_SIZE
+        && l.code_base <= ADDR_LIMIT - CODE_SIZE
+}
+
+/// Do the `n` bytes at `x` and the `m` bytes at `y` share no byte? For
+/// stretches that end below [`ADDR_LIMIT`].
+fn disjoint(x: u64, n: u64, y: u64, m: u64) -> bool {
+    x + n <= y || y + m <= x
+}
+
+/// Do the sandboxes with the layouts `a` and `b` lie apart? A sandbox
+/// takes two stretches of memory: its region with the guard zone behind
+/// it, and the nucleus's page with the code cache behind it. No byte of
+/// the one sandbox may be a byte of the other.
+pub fn apart(a: &Layout, b: &Layout) -> bool {
+    if !bounded(a) || !bounded(b) {
+        return false;
+    }
+    let an = DATA_SIZE + a.guard;
+    let bn = DATA_SIZE + b.guard;
+    let ac = a.code_base - PAGE_SIZE;
+    let bc = b.code_base - PAGE_SIZE;
+    let cn = PAGE_SIZE + CODE_SIZE;
+    disjoint(a.base, an, b.base, bn)
+        && disjoint(a.base, an, bc, cn)
+        && disjoint(ac, cn, b.base, bn)
+        && disjoint(ac, cn, bc, cn)
 }
 
 impl<H: Host> Gate<H> {

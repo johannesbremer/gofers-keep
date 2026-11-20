@@ -20,8 +20,8 @@ use translator::{CTX_FLAGS, CTX_SP, slot, vslot};
 struct Cpu<'a, H: Host> {
     gate: &'a mut Gate<H>,
     /// The guest address at which the instruction reached for memory that
-    /// is not there.
-    fault: Option<u64>,
+    /// is not there, and whether that was to write.
+    fault: Option<(u64, bool)>,
 }
 
 /// Why an instruction was not emulated.
@@ -29,9 +29,9 @@ struct Cpu<'a, H: Host> {
 pub enum Trouble {
     /// It is not known here.
     Unknown,
-    /// It reaches for memory at this guest address, and the guest has none
-    /// there. No register has changed.
-    Fault(u64),
+    /// It reaches for memory at this guest address, to write or to read,
+    /// and the guest has none there. No register has changed.
+    Fault { addr: u64, write: bool },
 }
 
 /// What a register field of value 31 means.
@@ -117,7 +117,7 @@ impl<H: Host> Cpu<'_, H> {
                     .map(|v| (v >> 56) as u8),
             };
             let Some(got) = got else {
-                self.fault = Some(a);
+                self.fault = Some((a, false));
                 return None;
             };
             *b = got;
@@ -139,7 +139,7 @@ impl<H: Host> Cpu<'_, H> {
                 },
             };
             if !done {
-                self.fault = Some(a);
+                self.fault = Some((a, true));
                 return None;
             }
         }
@@ -973,7 +973,7 @@ pub fn emulate<H: Host>(gate: &mut Gate<H>, w: u32) -> Result<(), Trouble> {
     };
     match (done, cpu.fault) {
         (Some(()), _) => Ok(()),
-        (None, Some(addr)) => Err(Trouble::Fault(addr)),
+        (None, Some((addr, write))) => Err(Trouble::Fault { addr, write }),
         (None, None) => Err(Trouble::Unknown),
     }
 }

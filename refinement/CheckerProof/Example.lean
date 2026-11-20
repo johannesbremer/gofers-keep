@@ -52,9 +52,11 @@ def toyHost : Host Memory where
 theorem toy_setupOk : SetupOk toyHost id := by
   refine ⟨fun h n => ⟨_, _, rfl, ?_⟩, fun h n => ⟨_, _, rfl, ?_⟩, fun h a ws _ => ⟨_, rfl, rfl⟩,
     fun h a v _ => ⟨_, rfl, rfl⟩, fun h a w _ => ⟨_, rfl, rfl⟩⟩
-  · intro a ha x h1 h2
+  · intro a ha
     cases ha
-    simp [Memory.perm, h1, h2]
+    refine ⟨fun x h1 h2 => ?_, fun x hx => ?_⟩
+    · simp [Memory.perm, h1, h2]
+    · simp [hx]
   · intro a ha
     cases ha
     refine ⟨fun x h1 h2 => ?_, fun x hx => ?_⟩

@@ -616,6 +616,24 @@ pub fn supported(w: u32) -> bool {
     goes_on || o.words.last() != Some(&to_unsupported)
 }
 
+/// Does the guest instruction word `w` store to memory? For telling what a
+/// fault was about. Loads, and everything that is neither, give `false`.
+pub fn is_store(w: u32) -> bool {
+    // Loads and stores have bit 27 set and bit 25 clear.
+    if w & 0x0A00_0000 != 0x0800_0000 {
+        return false;
+    }
+    match fld(w, 28, 2) {
+        // One register: SIMD has the direction in bit 22 alone.
+        3 if fld(w, 26, 1) == 1 => fld(w, 22, 1) == 0,
+        3 => fld(w, 22, 2) == 0,
+        // A word near the code is only ever loaded.
+        1 => false,
+        // Pairs, exclusives and SIMD structures.
+        _ => fld(w, 22, 1) == 0,
+    }
+}
+
 fn unsupported(o: &mut Out, pc: u64) {
     o.mov_imm(T0, pc);
     o.store_ctx(T0, CTX_PC);

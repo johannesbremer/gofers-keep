@@ -3,10 +3,14 @@
 //! continue at, and emulates the guest's system calls.
 //!
 //! The supervisor is untrusted. It has no `unsafe` and acts on the system
-//! only through the [`Gate`] it is handed: `install` for the code cache,
-//! `read`, `write`, `output`, `map` and `unmap` for the tenant's region.
-//! Where sandboxed code goes on is its proposal; the gate's `resume`
-//! decides. A bug here breaks the guest program and nothing else.
+//! only through the [`Gate`]s it is handed, one for each sandbox of the
+//! tenant: `install` for the code cache, `read`, `write`, `output`, `map`,
+//! `unmap` and `map_object` for the region. Where sandboxed code goes on
+//! is its proposal; the gate's `resume` decides. A bug here breaks the
+//! guest program and nothing else.
+//!
+//! The program can be a kernel that runs applications of its own, each in
+//! a further sandbox ([`platform`]).
 //!
 //! The crate has no standard library (`no_std`), so the gate is not only
 //! the one way it is meant to reach the system but the one way it can:
@@ -27,16 +31,41 @@ pub mod elf;
 pub mod emulate;
 pub mod loader;
 pub mod memory;
+pub mod platform;
 pub mod signals;
+pub mod space;
 pub mod threads;
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use checker::gate::{Gate, Host};
 use checker::{DATA_SIZE, Layout};
 pub use loader::{Loaded, load};
 pub use memory::Memory;
+use space::{Space, read_u32};
 use threads::{Threads, Wait};
-use translator::{CTX_KIND, CTX_NEXT, CTX_PC, CTX_SP, Entries, slot};
+use translator::{CTX_KIND, CTX_PC, CTX_SP, slot};
+
+/// The sandboxes of one container, as the supervisor reaches them. The
+/// first one, number 0, is the program's own. A kernel in the sandbox asks
+/// for more, one for each address space of its applications.
+pub trait Sandboxes<H: Host> {
+    /// The gate of sandbox `i`, if there is such a sandbox.
+    fn gate(&mut self, i: usize) -> Option<&mut Gate<H>>;
+    /// Ask for one more sandbox. The supervisor cannot set one up, and no
+    /// sandbox is set up while sandboxed code is under way: the host does
+    /// it before sandboxed code next goes on. `false` if there is no room
+    /// for another one.
+    fn want(&mut self) -> bool;
+}
+
+/// Where sandboxed code is to go on: the supervisor's proposal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Go {
+    /// In which sandbox.
+    pub sandbox: usize,
+    /// At which address of its code cache.
+    pub target: u64,
+}
 
 /// Why sandboxed code stopped.
 #[derive(Debug, PartialEq)]
@@ -67,22 +96,11 @@ pub enum Stop {
 }
 
 pub struct Supervisor {
-    code_base: u64,
-    /// The stubs through which blocks leave for the nucleus.
-    entries: Entries,
-    /// The stub the nucleus comes back to.
-    restore: u64,
-    /// Next free address of the code cache.
-    next: u64,
-    /// Guest address of a block's first instruction to its address in the
-    /// code cache.
-    blocks: BTreeMap<u64, u64>,
-    /// The blocks by their address in the code cache, to find the guest
-    /// instruction that a piece of translated code belongs to.
-    spans: BTreeMap<u64, Span>,
-    /// The stub a thread is sent to after a fault in translated code, and
-    /// the address behind it.
-    fault_stub: (u64, u64),
+    /// The translated code of each sandbox, by the sandbox's number.
+    spaces: alloc::vec::Vec<Space>,
+    /// The contexts a kernel in the sandbox asked to have back from their
+    /// applications.
+    interrupts: BTreeSet<u64>,
     /// The fault the host layer reported, until the thread arrives from the
     /// fault stub.
     fault: Option<Fault>,
@@ -103,16 +121,6 @@ pub struct Supervisor {
     random: u64,
     /// The guest's open descriptors, apart from the three standard streams.
     files: BTreeMap<u64, File>,
-}
-
-/// A block of translated code.
-struct Span {
-    /// Guest address of its first instruction.
-    pc: u64,
-    /// For each guest instruction, the index of the first word of its code.
-    starts: alloc::vec::Vec<u32>,
-    /// How many words it has.
-    len: u32,
 }
 
 /// A fault in translated code, as the host layer saw it.
@@ -188,29 +196,18 @@ enum Outcome {
 }
 
 impl Supervisor {
-    /// A supervisor for a sandbox whose entry slot is the first word of
-    /// the code cache. Installs the stubs through which translated code
-    /// enters the nucleus and comes back. `memory` says where the guest's
-    /// memory can grow.
+    /// A supervisor for a program in a sandbox whose entry slot is the
+    /// first word of the code cache. Installs the stubs through which
+    /// translated code enters the nucleus and comes back. `memory` says
+    /// where the guest's memory can grow.
     pub fn new<H: Host>(
         layout: &Layout,
         gate: &mut Gate<H>,
         memory: Memory,
     ) -> Result<Supervisor, Stop> {
-        let slot = layout.code_base;
-        let mut s = Supervisor {
-            code_base: layout.code_base,
-            entries: Entries {
-                syscall: 0,
-                resolve: 0,
-                unsupported: 0,
-                emulate: 0,
-            },
-            restore: 0,
-            next: slot + 4,
-            blocks: BTreeMap::new(),
-            spans: BTreeMap::new(),
-            fault_stub: (0, 0),
+        Ok(Supervisor {
+            spaces: alloc::vec![Space::new(layout, gate)?],
+            interrupts: BTreeSet::new(),
             fault: None,
             memory,
             trace: None,
@@ -219,110 +216,20 @@ impl Supervisor {
             actions: alloc::vec![[0; 4]; 65],
             random: 0x9E37_79B9_7F4A_7C15,
             files: BTreeMap::new(),
-        };
-        let at = s.next;
-        s.entries.syscall = s.place(gate, &translator::save_stub(at, 0, slot))?;
-        let at = s.next;
-        s.entries.resolve = s.place(gate, &translator::save_stub(at, 1, slot))?;
-        let at = s.next;
-        s.entries.unsupported = s.place(gate, &translator::save_stub(at, 2, slot))?;
-        let at = s.next;
-        s.entries.emulate = s.place(gate, &translator::save_stub(at, 3, slot))?;
-        let at = s.next;
-        s.place(gate, &translator::save_stub(at, 4, slot))?;
-        s.fault_stub = (at, s.next);
-        s.restore = s.place(gate, &translator::restore_stub())?;
-        Ok(s)
+        })
     }
 
-    /// Install `words` at the next free address of the code cache.
-    fn place<H: Host>(&mut self, gate: &mut Gate<H>, words: &[u32]) -> Result<u64, Stop> {
-        let at = self.next;
-        for (i, w) in words.iter().enumerate() {
-            if !gate.install(at + 4 * i as u64, *w) {
-                return Err(Stop::Refused { at, word: *w });
-            }
-        }
-        self.next = at + 4 * words.len() as u64;
-        Ok(at)
-    }
-
-    /// The guest instruction word at guest address `g`.
-    fn read_u32<H: Host>(gate: &Gate<H>, g: u64) -> Option<u32> {
-        // The gate reads eight bytes. For the last word of a stretch of
-        // memory, take it as the upper half of the eight bytes before.
-        match gate.read(g) {
-            Some(v) => Some(v as u32),
-            None => gate.read(g.checked_sub(4)?).map(|v| (v >> 32) as u32),
-        }
-    }
-
-    /// The code-cache address of the block for guest address `pc`,
-    /// translating and installing it first if there is none yet.
-    fn block<H: Host>(&mut self, gate: &mut Gate<H>, pc: u64) -> Result<u64, Stop> {
-        if pc >= DATA_SIZE || pc % 4 != 0 {
-            return Err(Stop::BadJump { pc });
-        }
-        if let Some(a) = self.blocks.get(&pc) {
-            return Ok(*a);
-        }
-        let (words, starts) = translator::translate_block(
-            &mut |g| Self::read_u32(gate, g),
-            pc,
-            self.next,
-            &self.entries,
-        );
-        let at = self.place(gate, &words)?;
-        self.blocks.insert(pc, at);
-        let len = words.len() as u32;
-        self.spans.insert(at, Span { pc, starts, len });
-        Ok(at)
-    }
-
-    /// Drop the translations of the guest code at `addr..addr + len`: the
-    /// memory there is no longer what they were made from. No thread is in
-    /// the middle of a block while the supervisor runs, so none is in use.
-    /// Their words stay in the code cache, out of reach.
-    fn forget(&mut self, addr: u64, len: u64) {
-        let end = addr.saturating_add(len);
-        let from = addr.saturating_sub(4 * translator::MAX_BLOCK as u64);
-        let stale: alloc::vec::Vec<u64> = self
-            .blocks
-            .range(from..end)
-            .filter(|(pc, at)| {
-                let count = self.spans.get(*at).map_or(1, |s| s.starts.len() as u64);
-                **pc + 4 * count > addr
-            })
-            .map(|(pc, _)| *pc)
-            .collect();
-        for pc in stale {
-            self.blocks.remove(&pc);
-        }
-    }
-
-    /// The stub to send a thread to after a fault in translated code: its
-    /// code-cache address, and the address behind it. It saves the thread
-    /// as the fault left it and enters the nucleus.
-    pub fn fault_stub(&self) -> (u64, u64) {
-        self.fault_stub
+    /// The stub of sandbox `sandbox` to send a thread to after a fault in
+    /// translated code: its code-cache address, and the address behind it.
+    /// It saves the thread as the fault left it and enters the nucleus.
+    pub fn fault_stub(&self, sandbox: usize) -> Option<(u64, u64)> {
+        self.spaces.get(sandbox).map(Space::fault_stub)
     }
 
     /// The host layer reports a fault in translated code. The thread is on
     /// its way to the fault stub.
     pub fn faulted(&mut self, fault: Fault) {
         self.fault = Some(fault);
-    }
-
-    /// The guest address of the instruction whose translated code has the
-    /// code-cache address `at` in it.
-    fn guest_pc(&self, at: u64) -> Option<u64> {
-        let (start, span) = self.spans.range(..=at).next_back()?;
-        let word = u32::try_from((at - start) / 4).ok()?;
-        if word >= span.len {
-            return None;
-        }
-        let i = span.starts.partition_point(|s| *s <= word).checked_sub(1)?;
-        Some(span.pc + 4 * i as u64)
     }
 
     /// A thread faulted in translated code and came here through the fault
@@ -339,7 +246,7 @@ impl Supervisor {
             addr: fault.addr,
             in_region: fault.in_region,
         };
-        let pc = match self.guest_pc(fault.pc) {
+        let pc = match self.spaces[0].guest_pc(fault.pc) {
             Some(pc) if fault.in_region => pc,
             _ => return Err(stop),
         };
@@ -392,16 +299,6 @@ impl Supervisor {
         Ok(handler)
     }
 
-    /// Have the restore stub continue in the block for guest address `pc`.
-    /// Returns the code-cache address to enter the sandbox at.
-    fn continue_at<H: Host>(&mut self, gate: &mut Gate<H>, pc: u64) -> Result<u64, Stop> {
-        let at = self.block(gate, pc)?;
-        if !gate.write(CTX_NEXT, (at - self.code_base) / 4) {
-            return Err(Stop::Denied);
-        }
-        Ok(self.restore)
-    }
-
     /// Where to enter the sandbox to start the program at guest address
     /// `entry`, with its stack pointer at guest address `stack`.
     pub fn start<H: Host>(
@@ -414,7 +311,7 @@ impl Supervisor {
         if !gate.write(CTX_SP, stack) {
             return Err(Stop::Denied);
         }
-        self.continue_at(gate, entry)
+        self.spaces[0].continue_at(gate, entry)
     }
 
     /// Write the four bytes `v` at guest address `addr`.
@@ -834,7 +731,7 @@ impl Supervisor {
             // futex(addr, op, value, timeout): wait while the word at
             // `addr` is `value`, or wake those who wait there
             98 => match a1 & 0x7F {
-                0 => match Self::read_u32(gate, a0) {
+                0 => match read_u32(gate, a0) {
                     None => err(EFAULT),
                     Some(v) if v != a2 as u32 => err(EAGAIN),
                     Some(_) if a3 == 0 => Outcome::Wait(Wait::Futex {
@@ -983,13 +880,13 @@ impl Supervisor {
             214 => {
                 let old = self.memory.brk(gate, 0);
                 let new = self.memory.brk(gate, a0);
-                self.forget(new.min(old), new.abs_diff(old));
+                self.spaces[0].forget(new.min(old), new.abs_diff(old));
                 Outcome::Value(new)
             }
             215 => {
                 let result = self.memory.munmap(gate, a0, a1);
                 if result == 0 {
-                    self.forget(a0, a1);
+                    self.spaces[0].forget(a0, a1);
                 }
                 Outcome::Value(result)
             }
@@ -1010,7 +907,7 @@ impl Supervisor {
                     }
                 };
                 if at < DATA_SIZE {
-                    self.forget(at, a1);
+                    self.spaces[0].forget(at, a1);
                 }
                 Outcome::Value(at)
             }
@@ -1147,31 +1044,58 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Sandboxed code has entered the nucleus. Propose the code-cache
-    /// address at which it goes on.
-    pub fn entered<H: Host>(&mut self, gate: &mut Gate<H>) -> Result<u64, Stop> {
+    /// Emulate the guest instruction `w` on the thread whose registers are
+    /// in the context block of `gate`'s sandbox.
+    pub(crate) fn emulated<H: Host>(
+        &mut self,
+        gate: &mut Gate<H>,
+        w: u32,
+    ) -> Result<(), emulate::Trouble> {
+        // mrs xt, cntpct_el0|cntvct_el0: the guest's time
+        if w & 0xFFFF_FFA0 == 0xD53B_E020 {
+            if w & 31 == 31 || gate.write(slot(w & 31), self.threads.clock) {
+                return Ok(());
+            }
+            return Err(emulate::Trouble::Unknown);
+        }
+        emulate::emulate(gate, w)
+    }
+
+    /// Sandboxed code has entered the nucleus. Propose where it goes on:
+    /// in which sandbox, and at which address of its code cache.
+    pub fn entered<H: Host, S: Sandboxes<H>>(&mut self, boxes: &mut S) -> Result<Go, Stop> {
+        let k = self.threads.current().space;
+        let gate = boxes.gate(k).ok_or(Stop::Denied)?;
         // Why it entered and where it wants to continue. The sandbox wrote
         // both, so they can be anything.
         let kind = gate.read(CTX_KIND).ok_or(Stop::Denied)?;
         let mut pc = gate.read(CTX_PC).ok_or(Stop::Denied)?;
+        // A thread in an application: its kernel serves it, not this.
+        if k != 0 {
+            self.entered_app(boxes, k, kind, pc)?;
+            return self.go_on(boxes);
+        }
         match kind {
-            0 => pc = self.syscall(gate, pc)?,
+            0 => {
+                let nr = gate.read(slot(8)).ok_or(Stop::Denied)?;
+                pc = if Self::is_platform(nr) {
+                    self.platform(boxes, nr, pc)?
+                } else {
+                    self.syscall(gate, pc)?
+                }
+            }
             1 => {}
             // An instruction to emulate here, on the guest's registers in
             // the context block. The guest goes on behind it.
             3 => {
-                let word = Self::read_u32(gate, pc);
+                let word = read_u32(gate, pc);
                 let done = match word {
-                    // mrs xt, cntpct_el0|cntvct_el0: the guest's time
-                    Some(w) if w & 0xFFFF_FFA0 == 0xD53B_E020 => {
-                        w & 31 == 31 || gate.write(slot(w & 31), self.threads.clock)
-                    }
-                    Some(w) => match emulate::emulate(gate, w) {
+                    Some(w) => match self.emulated(gate, w) {
                         Ok(()) => true,
                         Err(emulate::Trouble::Unknown) => false,
                         // It reached for memory that is not there, and has
                         // changed no register: a fault like any other.
-                        Err(emulate::Trouble::Fault(addr)) => {
+                        Err(emulate::Trouble::Fault { addr, .. }) => {
                             let stop = Stop::Fault {
                                 signal: 11,
                                 addr,
@@ -1179,7 +1103,7 @@ impl Supervisor {
                             };
                             let to = self.fault_signal(gate, pc, 11, addr, stop)?;
                             self.threads.current().pc = to;
-                            return self.go_on(gate);
+                            return self.go_on(boxes);
                         }
                     },
                     None => false,
@@ -1195,33 +1119,56 @@ impl Supervisor {
             _ => {
                 return Err(Stop::Unsupported {
                     pc,
-                    word: Self::read_u32(gate, pc),
+                    word: read_u32(gate, pc),
                 });
             }
         }
         // The thread that entered goes on at `pc` when it has its turn.
         // Which thread has the next turn is the scheduler's choice.
         self.threads.current().pc = pc;
-        self.go_on(gate)
+        self.go_on(boxes)
     }
 
     /// The thread that entered is served. Give the next thread its turn:
-    /// the result is the code-cache address at which the sandbox goes on.
-    fn go_on<H: Host>(&mut self, gate: &mut Gate<H>) -> Result<u64, Stop> {
-        self.threads.schedule(gate)?;
-        self.deliver_signals(gate)?;
+    /// the result is where sandboxed code goes on.
+    fn go_on<H: Host, S: Sandboxes<H>>(&mut self, boxes: &mut S) -> Result<Go, Stop> {
+        self.threads.schedule(boxes)?;
         loop {
+            let t = self.threads.current();
+            let (k, pc) = (t.space, t.pc);
+            let gate = boxes.gate(k).ok_or(Stop::Denied)?;
+            let aligned = pc < DATA_SIZE && pc % 4 == 0;
+            if k != 0 {
+                // In an application. Its kernel wants the thread back, or
+                // the thread has a signal to take.
+                let context = t.inside.as_ref().map(|i| i.context);
+                let wanted = context.is_some_and(|c| self.interrupts.remove(&c));
+                if wanted || t.pending & !t.sigmask != 0 {
+                    self.leave_app(boxes, platform::INTERRUPTED, 0, 0)?;
+                    continue;
+                }
+                // No code where it is to go on: a fault for its kernel.
+                let space = &mut self.spaces[k];
+                if !space.translated(pc) && !(aligned && space.code(gate, pc).is_some()) {
+                    self.leave_app(boxes, platform::FAULT, pc, platform::EXEC)?;
+                    continue;
+                }
+                let target = space.continue_at(gate, pc)?;
+                return Ok(Go { sandbox: k, target });
+            }
+            self.deliver_signals(gate)?;
             let pc = self.threads.current().pc;
+            let aligned = pc < DATA_SIZE && pc % 4 == 0;
             // No memory where the thread is to go on: a fault of the
             // instruction there, before it has done anything.
-            let translated = self.blocks.contains_key(&pc);
-            if !translated && pc < DATA_SIZE && pc % 4 == 0 && Self::read_u32(gate, pc).is_none() {
+            if !self.spaces[0].translated(pc) && aligned && read_u32(gate, pc).is_none() {
                 let stop = Stop::Unsupported { pc, word: None };
                 let to = self.fault_signal(gate, pc, 11, pc, stop)?;
                 self.threads.current().pc = to;
                 continue;
             }
-            return self.continue_at(gate, pc);
+            let target = self.spaces[0].continue_at(gate, pc)?;
+            return Ok(Go { sandbox: 0, target });
         }
     }
 }

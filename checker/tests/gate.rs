@@ -1,8 +1,8 @@
 //! The gate, over a host layer that does nothing. Each test is about one
 //! way untrusted code could try to get past the gate.
 
-use checker::gate::{GUARD, Gate, Host, PAGE, PAGE_SIZE, SLOT};
-use checker::{CODE_SIZE, DATA_SIZE};
+use checker::gate::{GUARD, Gate, Host, PAGE, PAGE_SIZE, SLOT, apart};
+use checker::{ADDR_LIMIT, CODE_SIZE, DATA_SIZE, Layout, layout};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -354,4 +354,86 @@ fn resume_goes_on_only_in_the_code_cache() {
     assert_eq!(g.resume(CODE - 4), None);
     assert_eq!(g.resume(CODE + CODE_SIZE), None);
     assert_eq!(g.resume(0), None);
+}
+
+/// The layout of a sandbox with its region at `base` and its code cache at
+/// `code`.
+fn at(base: u64, code: u64) -> Layout {
+    layout(base, GUARD, code).unwrap()
+}
+
+#[test]
+fn sandboxes_lie_apart_only_if_they_share_no_byte() {
+    let a = at(BASE, CODE);
+    // What `a` takes: its region with the guard zone, and the nucleus's
+    // page with the code cache.
+    let (region_end, page) = (BASE + DATA_SIZE + GUARD, CODE - PAGE_SIZE);
+    let code_end = CODE + CODE_SIZE;
+    let both = |b: &Layout| (apart(&a, b), apart(b, &a));
+    // Itself.
+    assert_eq!(both(&a), (false, false));
+    // Right behind it on both sides, and one step too near on either.
+    let behind = at(region_end, code_end + PAGE_SIZE);
+    assert_eq!(both(&behind), (true, true));
+    assert_eq!(
+        both(&at(region_end - 8, code_end + PAGE_SIZE)),
+        (false, false)
+    );
+    assert_eq!(
+        both(&at(region_end, code_end + PAGE_SIZE - 4)),
+        (false, false)
+    );
+    // Right before it, and one step too near.
+    let far = code_end + (1 << 36);
+    assert_eq!(both(&at(BASE - DATA_SIZE - GUARD, far)), (true, true));
+    assert_eq!(both(&at(BASE - DATA_SIZE - GUARD + 8, far)), (false, false));
+    // The other's region up to the nucleus's page, and onto it.
+    assert_eq!(both(&at(page - DATA_SIZE - GUARD, far)), (true, true));
+    assert_eq!(both(&at(page - DATA_SIZE - GUARD + 8, far)), (false, false));
+    // The other's region in the code cache, and right behind it.
+    assert_eq!(both(&at(CODE + 4096, far)), (false, false));
+    assert_eq!(both(&at(code_end, far)), (true, true));
+    // The other's code cache over the region: its page reaches the first
+    // byte, or its last word the guard zone.
+    let far_region = far + CODE_SIZE + (1 << 36);
+    assert_eq!(both(&at(far_region, region_end + PAGE_SIZE)), (true, true));
+    assert_eq!(
+        both(&at(far_region, region_end + PAGE_SIZE - 4)),
+        (false, false)
+    );
+    assert_eq!(both(&at(far_region, BASE - CODE_SIZE)), (true, true));
+    assert_eq!(both(&at(far_region, BASE - CODE_SIZE + 4)), (false, false));
+}
+
+#[test]
+fn a_layout_that_no_gate_has_lies_apart_from_nothing() {
+    let a = at(BASE, CODE);
+    let far = Layout {
+        base: 1 << 44,
+        guard: GUARD,
+        code_base: 1 << 45,
+    };
+    assert!(apart(&a, &far));
+    // No room for the nucleus's page before the code cache.
+    let b = Layout {
+        code_base: PAGE_SIZE - 4,
+        ..far
+    };
+    assert!(!apart(&a, &b) && !apart(&b, &a));
+    // Past the addresses the proofs apply to.
+    let b = Layout {
+        base: ADDR_LIMIT - DATA_SIZE,
+        ..far
+    };
+    assert!(!apart(&a, &b) && !apart(&b, &a));
+    let b = Layout {
+        guard: u64::MAX,
+        ..far
+    };
+    assert!(!apart(&a, &b) && !apart(&b, &a));
+    let b = Layout {
+        code_base: ADDR_LIMIT - CODE_SIZE + 4,
+        ..far
+    };
+    assert!(!apart(&a, &b) && !apart(&b, &a));
 }

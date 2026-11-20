@@ -23,6 +23,12 @@
 //!   have no `unsafe` and no standard library, and reach the system only
 //!   through the gate.
 //!
+//! A program in the sandbox can be a kernel that runs applications of its
+//! own. Each address space it asks for is one more sandbox of the same
+//! kind, set up by the same gate code, and sandboxed code only ever gets
+//! from one sandbox to another through the host: out by the way out, in by
+//! the prologue.
+//!
 //! One thread, one tenant, no linking of blocks: a first run, not a fast
 //! one.
 
@@ -32,40 +38,89 @@ compile_error!("keep runs on macOS on Apple Silicon only, so far");
 pub mod host;
 
 use checker::DATA_SIZE;
-use checker::gate::{ENTER_OFFSET, EXIT_OFFSET, GUARD, Gate, PAGE_SIZE, Start};
+use checker::gate::{ENTER_OFFSET, EXIT_OFFSET, GUARD, Gate, PAGE_SIZE, Start, apart};
 use host::{HostLayer, PAGE};
 use std::sync::atomic::{AtomicPtr, Ordering};
 pub use supervisor::Stop;
-use supervisor::{Fault, Supervisor};
+use supervisor::{Fault, Go, Sandboxes, Supervisor};
 
 /// The page size the guest is told. The host's is 16 KiB, which Linux on
 /// arm64 does not have and gVisor does not accept; 64 KiB is a multiple of
 /// it that both know.
 const GUEST_PAGE: u64 = 65536;
 
-/// One sandbox with one program in it.
+/// The sandboxes of the tenant: the program's own, and one for each
+/// address space that a kernel in the sandbox asked for.
+struct Boxes {
+    gates: Vec<Gate<HostLayer>>,
+    /// The supervisor asked for one more. `run` sets it up before
+    /// sandboxed code goes on.
+    want: bool,
+    /// There is no room for another one.
+    full: bool,
+}
+
+impl Sandboxes<HostLayer> for Boxes {
+    fn gate(&mut self, i: usize) -> Option<&mut Gate<HostLayer>> {
+        self.gates.get_mut(i)
+    }
+
+    fn want(&mut self) -> bool {
+        self.want = !self.full;
+        self.want
+    }
+}
+
+impl Boxes {
+    /// Set up one more sandbox, as the first one: the gate reserves and
+    /// checks the memory and writes the nucleus's machine code. Called
+    /// only while no sandboxed code is under way.
+    fn grow(&mut self) {
+        match Gate::setup(HostLayer::new(), handler as *const () as u64) {
+            // Only a sandbox that shares no memory with the others, which
+            // the proven `apart` decides.
+            Some(gate)
+                if self
+                    .gates
+                    .iter()
+                    .all(|g| apart(&g.layout(), &gate.layout())) =>
+            {
+                self.gates.push(gate)
+            }
+            _ => self.full = true,
+        }
+    }
+}
+
+/// A tenant: a program in its sandbox, and the sandboxes of the
+/// applications it runs, if it is a kernel.
 pub struct Keep {
-    gate: Gate<HostLayer>,
+    boxes: Boxes,
     supervisor: Supervisor,
     /// Guest address of the program's first instruction.
     entry: u64,
     /// Guest address of the initial stack pointer.
     stack: u64,
     stop: Option<Stop>,
-    /// Where a thread that faulted in sandboxed code goes on, so that the
-    /// guest can be told of the fault: the supervisor's fault stub, at an
-    /// address the gate's `resume` gave. `None` if the gate gave none; a
-    /// fault then ends the program.
+    /// The sandbox whose code runs, or is about to.
+    current: usize,
+    /// Where sandboxed code is to go on, when that is in another sandbox
+    /// than the current one: the handler left the current one for it.
+    next: Option<Go>,
+    /// Where a thread that faulted in sandboxed code of the current
+    /// sandbox goes on, so that the guest can be told of the fault: the
+    /// supervisor's fault stub, at an address the gate's `resume` gave.
+    /// `None` if the gate gave none; a fault then ends the program.
     fault_entry: Option<u64>,
-    /// The code-cache addresses of the fault stub. A fault in the stub
+    /// The code-cache addresses of that fault stub. A fault in the stub
     /// itself ends the program.
     fault_stub: (u64, u64),
     /// A fault that is on its way to the supervisor.
     fault: Option<Fault>,
 }
 
-// For the handler and the fault handler: the sandbox that is running. One
-// sandbox per process.
+// For the handler and the fault handler: the tenant that is running. One
+// tenant per process.
 static RUNNING: AtomicPtr<Keep> = AtomicPtr::new(core::ptr::null_mut());
 
 impl Keep {
@@ -82,25 +137,28 @@ impl Keep {
         let program = supervisor::load(&mut gate, file, args, env, PAGE, GUEST_PAGE)?;
         let supervisor = Supervisor::new(&layout, &mut gate, program.memory)
             .map_err(|stop| format!("{stop:?}"))?;
-        // The supervisor proposes where a faulted thread goes on, and the
-        // gate decides, as for every other way into sandboxed code.
-        let fault_stub = supervisor.fault_stub();
-        let fault_entry = gate.resume(fault_stub.0);
         Ok(Keep {
-            gate,
+            boxes: Boxes {
+                gates: vec![gate],
+                want: false,
+                full: false,
+            },
             supervisor,
             entry: program.entry,
             stack: program.stack,
             stop: None,
-            fault_entry,
-            fault_stub,
+            current: 0,
+            next: None,
+            fault_entry: None,
+            fault_stub: (0, 0),
             fault: None,
         })
     }
 
-    /// Address of the nucleus's page of machine code.
+    /// Address of the nucleus's page of machine code of the current
+    /// sandbox.
     pub fn page(&self) -> u64 {
-        self.gate.layout().code_base - PAGE_SIZE
+        self.boxes.gates[self.current].layout().code_base - PAGE_SIZE
     }
 
     /// Note the guest's system calls from here on.
@@ -119,28 +177,57 @@ impl Keep {
         &self.supervisor.missing
     }
 
-    /// The gate of this sandbox.
+    /// The gate of the program's own sandbox.
     pub fn gate(&mut self) -> &mut Gate<HostLayer> {
-        &mut self.gate
+        &mut self.boxes.gates[0]
     }
 
     /// Run the program until it stops.
     pub fn run(&mut self) -> Stop {
         let target = match self
             .supervisor
-            .start(&mut self.gate, self.entry, self.stack)
+            .start(&mut self.boxes.gates[0], self.entry, self.stack)
         {
             Ok(a) => a,
             Err(stop) => return stop,
         };
-        // The registers the sandbox relies on come from the gate.
-        let Some(regs) = self.gate.start(self.stack, target) else {
-            return Stop::Denied;
-        };
+        let mut go = Go { sandbox: 0, target };
         install_fault_handler();
         self.stop = None;
         RUNNING.store(self, Ordering::SeqCst);
-        unsafe { enter(self.page() + ENTER_OFFSET, regs) };
+        // Sandboxed code runs in one sandbox at a time. When the
+        // supervisor wants it to go on in another one, the handler leaves
+        // the sandbox, and the next round here enters the other.
+        loop {
+            // No sandboxed code is under way: the time to set up a
+            // sandbox the supervisor asked for.
+            if self.boxes.want {
+                self.boxes.want = false;
+                self.boxes.grow();
+            }
+            let Some(gate) = self.boxes.gates.get(go.sandbox) else {
+                self.stop = Some(Stop::Denied);
+                break;
+            };
+            self.current = go.sandbox;
+            // The supervisor proposes where a faulted thread goes on, and
+            // the gate decides, as for every other way into sandboxed
+            // code.
+            self.fault_stub = self.supervisor.fault_stub(go.sandbox).unwrap_or((0, 0));
+            self.fault_entry = gate.resume(self.fault_stub.0);
+            // The registers the sandbox relies on come from the gate. The
+            // guest's own, its stack pointer among them, are in its
+            // context block, and the code at the target loads them.
+            let Some(regs) = gate.start(0, go.target) else {
+                self.stop = Some(Stop::Denied);
+                break;
+            };
+            unsafe { enter(self.page() + ENTER_OFFSET, regs) };
+            match self.next.take() {
+                Some(next) => go = next,
+                None => break,
+            }
+        }
         RUNNING.store(core::ptr::null_mut(), Ordering::SeqCst);
         self.stop
             .take()
@@ -148,9 +235,9 @@ impl Keep {
     }
 
     /// For a fault at host address `addr`: the guest address, if it lies
-    /// in the region or its guard zone.
+    /// in the region of the current sandbox or its guard zone.
     fn guest_addr(&self, addr: u64) -> Option<u64> {
-        let off = addr.wrapping_sub(self.gate.layout().base);
+        let off = addr.wrapping_sub(self.boxes.gates[self.current].layout().base);
         (off < DATA_SIZE + GUARD).then_some(off)
     }
 }
@@ -168,8 +255,11 @@ unsafe fn enter(prologue: u64, r: Start) {
 }
 
 /// Called by the entry code, on the nucleus's stack. The supervisor
-/// proposes where the sandbox goes on, and the gate decides: the result is
-/// an address from `Gate::resume`, or 0 to leave the sandbox.
+/// proposes where sandboxed code goes on, and the gate decides: the result
+/// is an address from `Gate::resume` of the current sandbox, or 0 to leave
+/// it. It is left when the program is over, when sandboxed code is to go
+/// on in another sandbox, which `run` then enters, and when the supervisor
+/// asked for one more sandbox, which `run` then sets up.
 extern "C" fn handler() -> u64 {
     let keep = unsafe { &mut *RUNNING.load(Ordering::SeqCst) };
     // A fault brought the thread here, through the fault stub: tell the
@@ -177,11 +267,17 @@ extern "C" fn handler() -> u64 {
     if let Some(fault) = keep.fault.take() {
         keep.supervisor.faulted(fault);
     }
-    let stop = match keep.supervisor.entered(&mut keep.gate) {
-        Ok(target) => match keep.gate.resume(target) {
-            Some(addr) => return addr,
-            None => Stop::Denied,
-        },
+    let stop = match keep.supervisor.entered(&mut keep.boxes) {
+        Ok(go) if go.sandbox == keep.current && !keep.boxes.want => {
+            match keep.boxes.gates[keep.current].resume(go.target) {
+                Some(addr) => return addr,
+                None => Stop::Denied,
+            }
+        }
+        Ok(go) => {
+            keep.next = Some(go);
+            return 0;
+        }
         Err(stop) => stop,
     };
     keep.stop = Some(stop);
@@ -191,7 +287,7 @@ extern "C" fn handler() -> u64 {
 /// A fault in sandboxed code. The handler runs on the nucleus's stack,
 /// since `sp` never leaves it. Sandboxed code is recognised by the program
 /// counter alone, and the proven `in_code` says whether it is one of the
-/// code cache.
+/// code cache of the sandbox that was entered.
 ///
 /// The thread goes on in one of two places, with all its registers as the
 /// fault left them: in the supervisor's fault stub, at the address the
@@ -203,7 +299,9 @@ extern "C" fn on_fault(signal: i32, info: *mut libc::siginfo_t, uc: *mut libc::c
         let uc = uc as *mut libc::ucontext_t;
         let ss = &mut (*(*uc).uc_mcontext).__ss;
         let keep = RUNNING.load(Ordering::SeqCst);
-        if keep.is_null() || !checker::in_code(&(*keep).gate.layout(), ss.__pc) {
+        if keep.is_null()
+            || !checker::in_code(&(&(*keep).boxes.gates)[(*keep).current].layout(), ss.__pc)
+        {
             // Not sandboxed code: a bug of the nucleus. Die the usual way.
             libc::signal(signal, libc::SIG_DFL);
             return;

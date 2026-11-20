@@ -45,15 +45,19 @@ theorem slot_word : checker.gate.SLOT.bv = slotWord := by
 says which memory a state of the host layer stands for.
 
 * `reserve_region` gives address space that cannot be read, written or
-  executed.
+  executed, and changes no other memory.
 * `reserve_code` gives memory that is zero, can be executed and cannot be
   written, and changes no other memory.
 * `write_page`, `write_addr` and `write_code` write what they are given
   into memory that can be executed, and nothing else. -/
 structure SetupOk {H : Type} (inst : Host H) (mem : H → Memory) : Prop where
   reserve_region : ∀ h (n : U64), ∃ o h', inst.reserve_region h n = ok (o, h') ∧
-    ∀ a : U64, o = some a → ∀ x : BitVec 64, a.val ≤ x.toNat → x.toNat < a.val + n.val →
-      ((mem h').perm x).r = false ∧ ((mem h').perm x).w = false ∧ ((mem h').perm x).x = false
+    ∀ a : U64, o = some a →
+      (∀ x : BitVec 64, a.val ≤ x.toNat → x.toNat < a.val + n.val →
+        ((mem h').perm x).r = false ∧ ((mem h').perm x).w = false ∧
+          ((mem h').perm x).x = false) ∧
+      (∀ x : BitVec 64, ¬ (a.val ≤ x.toNat ∧ x.toNat < a.val + n.val) →
+        (mem h').cells x = (mem h).cells x)
   reserve_code : ∀ h (n : U64), ∃ o h', inst.reserve_code h n = ok (o, h') ∧
     ∀ a : U64, o = some a →
       (∀ x : BitVec 64, a.val ≤ x.toNat → x.toNat < a.val + n.val →
@@ -116,10 +120,12 @@ theorem placed_spec (base page : U64) :
 
 theorem SetupOk.region_spec {H : Type} {inst : Host H} {mem : H → Memory}
     (hs : SetupOk inst mem) (h : H) (n : U64) :
-    inst.reserve_region h n ⦃ o h' => ∀ a : U64, o = some a → ∀ x : BitVec 64,
-      a.val ≤ x.toNat → x.toNat < a.val + n.val →
-      ((mem h').perm x).r = false ∧ ((mem h').perm x).w = false ∧
-        ((mem h').perm x).x = false ⦄ := by
+    inst.reserve_region h n ⦃ o h' => ∀ a : U64, o = some a →
+      (∀ x : BitVec 64, a.val ≤ x.toNat → x.toNat < a.val + n.val →
+        ((mem h').perm x).r = false ∧ ((mem h').perm x).w = false ∧
+          ((mem h').perm x).x = false) ∧
+      (∀ x : BitVec 64, ¬ (a.val ≤ x.toNat ∧ x.toNat < a.val + n.val) →
+        (mem h').cells x = (mem h).cells x) ⦄ := by
   obtain ⟨o, h', e, p⟩ := hs.reserve_region h n
   rw [e]
   simp only [WP.spec_ok, WP.uncurry'_pair]
@@ -172,11 +178,14 @@ theorem u64_bv (x : U64) : x.bv = BitVec.ofNat 64 x.val := by
 /-- `setup` does not panic. A gate it gives has a layout of the rules,
 placed as the proofs assume, and memory is as `Ready` says: the layout's
 permissions, an empty code cache with the entry slot at its start, and the
-nucleus's page of machine code with the handler's address. -/
+nucleus's page of machine code with the handler's address. And no byte
+has changed that is not one of the new sandbox (`Foot`): setting up a
+sandbox leaves the memory of every other sandbox as it was. -/
 theorem setup_spec {H : Type} {inst : Host H} {mem : H → Memory} (hs : SetupOk inst mem)
     (h0 : H) (handler : U64) :
     Gate.setup inst h0 handler ⦃ o => ∀ g, o = some g →
-      ∃ L, LayoutRel g.layout L ∧ Placed L ∧ Ready L handler.bv (mem g.host) ⦄ := by
+      ∃ L, LayoutRel g.layout L ∧ Placed L ∧ Ready L handler.bv (mem g.host) ∧
+        ∀ x : BitVec 64, ¬ Foot L x.toNat → (mem g.host).cells x = (mem h0).cells x ⦄ := by
   unfold Gate.setup
   have hds : checker.DATA_SIZE.val = 4294967296 := by simp [checker.DATA_SIZE]
   have hcs : checker.CODE_SIZE.val = 17179869184 := by simp [checker.CODE_SIZE]
@@ -235,16 +244,39 @@ theorem setup_spec {H : Type} {inst : Host H} {mem : H → Memory} (hs : SetupOk
         step with hs.word_spec h4 l.code_base checker.gate.SLOT hx5 as ⟨h5, m5⟩
         intro g hg
         cases hg
-        refine ⟨L, hl, hp, ?_⟩
-        show Ready L handler.bv (mem h5)
-        have e2 : i2.bv = BitVec.ofNat 64 page.val + 96#64 := by
-          rw [u64_bv, hi2, hho, BitVec.ofNat_add]
-        have e3 : l.code_base.bv = BitVec.ofNat 64 L.codeBase := by rw [u64_bv, hlc]
-        rw [m5, m4, m3, page_words, slot_word, e2, e3, u64_bv page]
-        exact SfiArm64.ready_of_setup hp.fits hLc hap handler.bv
-          (fun x a b => p1 base rfl x (by omega) (by omega))
-          (fun x a b => pc x a (by omega))
-          (fun x hx => pr x fun hc => hx ⟨hc.1, by omega⟩)
+        obtain ⟨p1a, p1r⟩ := p1 base rfl
+        refine ⟨L, hl, hp, ?_, ?_⟩
+        · show Ready L handler.bv (mem h5)
+          have e2 : i2.bv = BitVec.ofNat 64 page.val + 96#64 := by
+            rw [u64_bv, hi2, hho, BitVec.ofNat_add]
+          have e3 : l.code_base.bv = BitVec.ofNat 64 L.codeBase := by rw [u64_bv, hlc]
+          rw [m5, m4, m3, page_words, slot_word, e2, e3, u64_bv page]
+          exact SfiArm64.ready_of_setup hp.fits hLc hap handler.bv
+            (fun x a b => p1a x (by omega) (by omega))
+            (fun x a b => pc x a (by omega))
+            (fun x hx => pr x fun hc => hx ⟨hc.1, by omega⟩)
+        · -- the three writes and the two reservations are bytes of the sandbox
+          intro x hx
+          show (mem h5).cells x = (mem h0).cells x
+          simp only [Foot, hds', hcs', hLb, hLg, ← hLc] at hx
+          have hcb : l.code_base.val = page.val + 16384 := by omega
+          rw [m5, SfiArm64.cells_write32, m4, SfiArm64.cells_write64, m3,
+            SfiArm64.cells_writeWords, pr x (by omega), p1r x (by omega)]
+          · intro k hk heq
+            have hk' : k < 180 := by simpa using hk
+            have e := congrArg BitVec.toNat heq
+            rw [hpg k (by omega)] at e
+            omega
+          · intro k hk heq
+            have e := congrArg BitVec.toNat heq
+            rw [SfiArm64.toNat_add_ofNat _ _ (by simp; omega)] at e
+            simp at e
+            omega
+          · intro k hk heq
+            have e := congrArg BitVec.toNat heq
+            rw [SfiArm64.toNat_add_ofNat _ _ (by simp; omega)] at e
+            simp at e
+            omega
 
 /-- info: 'CheckerProof.setup_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
