@@ -21,7 +21,7 @@ set_option maxRecDepth 2048
 namespace checker
 
 /-- Trait declaration: [checker::gate::Host]
-    Source: 'src/gate.rs', lines 124:0-165:1
+    Source: 'src/gate.rs', lines 127:0-181:1
     Visibility: public -/
 structure gate.Host (Self : Type _) where
   reserve_region : Self → Std.U64 → Result ((Option Std.U64) × Self)
@@ -35,6 +35,9 @@ structure gate.Host (Self : Type _) where
     Self)
   map : Self → Std.U64 → Std.U64 → Result (Bool × Self)
   unmap : Self → Std.U64 → Std.U64 → Result (Bool × Self)
+  new_object : Self → Result ((Option Std.U64) × Self)
+  map_object : Self → Std.U64 → Std.U64 → Std.U64 → Std.U64 → Bool
+    → Result (Bool × Self)
 
 /-- [checker::Layout]
     Source: 'src/lib.rs', lines 51:0-58:1
@@ -45,14 +48,14 @@ structure Layout where
   code_base : Std.U64
 
 /-- [checker::gate::Gate]
-    Source: 'src/gate.rs', lines 168:0-171:1
+    Source: 'src/gate.rs', lines 184:0-187:1
     Visibility: public -/
 structure gate.Gate (H : Type _) where
   layout : Layout
   host : H
 
 /-- [checker::gate::Start]
-    Source: 'src/gate.rs', lines 175:0-186:1
+    Source: 'src/gate.rs', lines 191:0-202:1
     Visibility: public -/
 structure gate.Start where
   rt : Std.U64

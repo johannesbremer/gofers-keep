@@ -142,6 +142,12 @@ enum File {
     /// other end.
     PipeOut(alloc::vec::Vec<u8>),
     PipeIn(u64),
+    /// Memory without an address (`memfd_create`): the gate's number for
+    /// the memory object, and the size the guest gave it.
+    Memory {
+        object: u64,
+        size: u64,
+    },
 }
 
 /// The files there are. A program reads a few entries of `/proc` and `/sys`
@@ -528,6 +534,8 @@ impl Supervisor {
         const EINVAL: u64 = 22;
         const ENOTTY: u64 = 25;
         const ENOSYS: u64 = 38;
+        const ENOMEM: u64 = 12;
+        const EOPNOTSUPP: u64 = 95;
         /// Seconds from 1970 to the moment the guest's clock starts at.
         const EPOCH: u64 = 1_700_000_000;
         let err = |e: u64| Outcome::Value(e.wrapping_neg());
@@ -540,6 +548,7 @@ impl Supervisor {
         };
         let reg = |r: u32| gate.read(slot(r)).ok_or(Stop::Denied);
         let (nr, a0, a1, a2, a3, a4) = (reg(8)?, reg(0)?, reg(1)?, reg(2)?, reg(3)?, reg(4)?);
+        let a5 = reg(5)?;
         let now = self.threads.clock;
         let tid = self.threads.current().tid;
         let outcome = match nr {
@@ -701,7 +710,33 @@ impl Supervisor {
                     let size = data.len() as u64;
                     ok_or_fault(Self::stat(gate, a1, size))
                 }
+                Some(File::Memory { size, .. }) => ok_or_fault(Self::stat(gate, a1, *size)),
                 _ => err(EBADF),
+            },
+            // memfd_create(name, flags): memory without an address, to be
+            // mapped with `mmap`. It is empty until `ftruncate`.
+            279 => match gate.new_object() {
+                Some(object) => Outcome::Value(self.open(File::Memory { object, size: 0 })),
+                None => err(ENOMEM),
+            },
+            // ftruncate(fd, length), for such memory. All of it is there
+            // from the start, as zeros; this is the size the guest sees.
+            46 => match self.files.get_mut(&a0) {
+                Some(File::Memory { size, .. }) if a1 <= DATA_SIZE => {
+                    *size = a1;
+                    Outcome::Value(0)
+                }
+                Some(_) => err(EINVAL),
+                None => err(EBADF),
+            },
+            // fallocate(fd, mode, offset, length), for such memory. To ask
+            // for memory ahead of its use (mode 0) is granted and does
+            // nothing. Giving memory back is not possible: the guest has
+            // to write the zeros itself.
+            47 => match self.files.get(&a0) {
+                Some(File::Memory { .. }) if a1 == 0 => Outcome::Value(0),
+                Some(_) => err(EOPNOTSUPP),
+                None => err(EBADF),
             },
             // close
             57 => match self.files.remove(&a0) {
@@ -959,7 +994,21 @@ impl Supervisor {
                 Outcome::Value(result)
             }
             222 => {
-                let at = self.memory.mmap(gate, a0, a1, a2, a3);
+                const MAP_ANONYMOUS: u64 = 0x20;
+                let at = if a3 & MAP_ANONYMOUS != 0 {
+                    self.memory.mmap(gate, a0, a1, a2, a3)
+                } else {
+                    // Of files, only memory without an address can be
+                    // mapped.
+                    match self.files.get(&(a4 & 0xFFFF_FFFF)) {
+                        Some(File::Memory { object, .. }) => {
+                            let object = *object;
+                            self.memory.mmap_object(gate, a0, a1, a2, a3, object, a5)
+                        }
+                        Some(_) => EINVAL.wrapping_neg(),
+                        None => EBADF.wrapping_neg(),
+                    }
+                };
                 if at < DATA_SIZE {
                     self.forget(at, a1);
                 }

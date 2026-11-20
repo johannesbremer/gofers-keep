@@ -2,7 +2,7 @@
 //! are mapped.
 
 use checker::gate::{Gate, Host, PAGE_SIZE};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use supervisor::Memory;
 
 const BASE: u64 = 1 << 36;
@@ -21,9 +21,11 @@ const RW: u64 = 3;
 const ANON: u64 = 0x22;
 
 /// A host layer that notes which pages are mapped. `read` says whether the
-/// page of an address is.
+/// page of an address is. For a page of a memory object it gives the
+/// object's number, the page of the object, and whether it is writable, as
+/// `object << 32 | page << 1 | writable`.
 #[derive(Default)]
-struct Pages(HashSet<u64>);
+struct Pages(HashSet<u64>, HashMap<u64, u64>, u64);
 
 impl Host for Pages {
     fn reserve_region(&mut self, _len: u64) -> Option<u64> {
@@ -36,7 +38,10 @@ impl Host for Pages {
     fn write_addr(&mut self, _addr: u64, _value: u64) {}
     fn write_code(&mut self, _addr: u64, _word: u32) {}
     fn read(&self, addr: u64) -> Option<u64> {
-        self.0.contains(&(addr / PAGE)).then_some(0)
+        let page = addr / PAGE;
+        self.0
+            .contains(&page)
+            .then(|| self.1.get(&page).copied().unwrap_or(0))
     }
     fn write(&mut self, _addr: u64, _value: u64) -> bool {
         false
@@ -48,7 +53,10 @@ impl Host for Pages {
         if len == 0 || addr % PAGE != 0 || len % PAGE != 0 {
             return false;
         }
-        self.0.extend(addr / PAGE..(addr + len) / PAGE);
+        for p in addr / PAGE..(addr + len) / PAGE {
+            self.0.insert(p);
+            self.1.remove(&p);
+        }
         true
     }
     fn unmap(&mut self, addr: u64, len: u64) -> bool {
@@ -57,6 +65,32 @@ impl Host for Pages {
         }
         for p in addr / PAGE..(addr + len) / PAGE {
             self.0.remove(&p);
+            self.1.remove(&p);
+        }
+        true
+    }
+    fn new_object(&mut self) -> Option<u64> {
+        self.2 += 1;
+        Some(self.2)
+    }
+    fn map_object(
+        &mut self,
+        addr: u64,
+        len: u64,
+        object: u64,
+        offset: u64,
+        writable: bool,
+    ) -> bool {
+        if len == 0 || addr % PAGE != 0 || len % PAGE != 0 || offset % PAGE != 0 {
+            return false;
+        }
+        if object == 0 || object > self.2 {
+            return false;
+        }
+        for (i, p) in (addr / PAGE..(addr + len) / PAGE).enumerate() {
+            self.0.insert(p);
+            let at = offset / PAGE + i as u64;
+            self.1.insert(p, object << 32 | at << 1 | writable as u64);
         }
         true
     }
@@ -176,5 +210,62 @@ fn brk_moves_in_its_space() {
     assert_eq!(m.brk(&mut g, LO - 1), LO + PAGE);
     assert_eq!(m.brk(&mut g, ARENA + 1), LO + PAGE);
     assert_eq!(m.brk(&mut g, ARENA), ARENA);
+    assert_eq!(m.mmap(&mut g, 0, PAGE, RW, ANON), ARENA);
+}
+
+/// What the fake host layer says of a page of a memory object.
+fn shared(object: u64, at: u64, writable: bool) -> Option<u64> {
+    Some(object << 32 | at << 1 | writable as u64)
+}
+
+#[test]
+fn a_memory_object_is_mapped_where_and_how_the_guest_asks() {
+    const SHARED: u64 = 0x01;
+    const FIXED: u64 = 0x10;
+    let (mut g, mut m) = setup();
+    let o = g.new_object().unwrap();
+    // Two pages from the object's page 3 on, writable.
+    let a = m.mmap_object(&mut g, 0, 2 * PAGE, RW, SHARED, o, 3 * PAGE);
+    assert_eq!(a, ARENA);
+    assert_eq!(g.read(a), shared(o, 3, true));
+    assert_eq!(g.read(a + PAGE), shared(o, 4, true));
+    assert!(!has(&g, a + 2 * PAGE));
+    // The same pages again, somewhere else, to read only.
+    let b = m.mmap_object(&mut g, 0, 2 * PAGE, 1, SHARED, o, 3 * PAGE);
+    assert_eq!(b, ARENA + 2 * PAGE);
+    assert_eq!(g.read(b + PAGE), shared(o, 4, false));
+    // `mprotect` makes one page of it writable, and read-only again.
+    assert_eq!(m.mprotect(&mut g, b + PAGE, PAGE, RW), 0);
+    assert_eq!(g.read(b), shared(o, 3, false));
+    assert_eq!(g.read(b + PAGE), shared(o, 4, true));
+    assert_eq!(m.mprotect(&mut g, b + PAGE, PAGE, 1), 0);
+    assert_eq!(g.read(b + PAGE), shared(o, 4, false));
+    // At a fixed address, over what is there.
+    assert_eq!(m.mmap_object(&mut g, a, PAGE, RW, SHARED | FIXED, o, 0), a);
+    assert_eq!(g.read(a), shared(o, 0, true));
+    assert_eq!(g.read(a + PAGE), shared(o, 4, true));
+    // Plain memory over it is plain memory.
+    assert_eq!(m.mmap(&mut g, a, PAGE, RW, ANON | FIXED), a);
+    assert_eq!(g.read(a), Some(0));
+    // `munmap` takes it away, and the pages are free again.
+    assert_eq!(m.munmap(&mut g, a, 4 * PAGE), 0);
+    assert!(!has(&g, a + PAGE) && !has(&g, b));
+    assert_eq!(m.mmap(&mut g, 0, PAGE, RW, ANON), a);
+}
+
+#[test]
+fn a_memory_object_is_not_mapped_in_other_ways() {
+    const SHARED: u64 = 0x01;
+    const PRIVATE: u64 = 0x02;
+    let (mut g, mut m) = setup();
+    let o = g.new_object().unwrap();
+    // Not private, not without access, not from the middle of a page, and
+    // not an object that does not exist.
+    assert_eq!(m.mmap_object(&mut g, 0, PAGE, RW, PRIVATE, o, 0), EINVAL);
+    assert_eq!(m.mmap_object(&mut g, 0, PAGE, 0, SHARED, o, 0), EINVAL);
+    assert_eq!(m.mmap_object(&mut g, 0, PAGE, RW, SHARED, o, 4096), EINVAL);
+    assert_eq!(m.mmap_object(&mut g, 0, PAGE, RW, SHARED, o + 1, 0), ENOMEM);
+    assert_eq!(m.mmap_object(&mut g, 0, 0, RW, SHARED, o, 0), EINVAL);
+    // Nothing was taken.
     assert_eq!(m.mmap(&mut g, 0, PAGE, RW, ANON), ARENA);
 }

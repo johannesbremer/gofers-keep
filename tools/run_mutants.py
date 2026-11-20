@@ -54,6 +54,13 @@ MUTANTS = [
     ("run: the host overwrites x18 at any time", RUN,
      "| host {s : State} (hin : inCode W.L s.pc.toNat) (v : BitVec 64) :",
      "| host {s : State} (hin : True) (v : BitVec 64) :"),
+    ("run: shared memory changes memory anywhere", RUN,
+     "      (hcells : ∀ a : BitVec 64, ¬ Sfi.validAddr W.L a.toNat → m.cells a = s.mem.cells a) :\n"
+     "      Move W s { s with mem := m }",
+     "      (hcells : True) :\n      Move W s { s with mem := m }"),
+    ("run: shared memory changes memory at any time", RUN,
+     "| share {s : State} (hin : inCode W.L s.pc.toNat) (m : Memory)",
+     "| share {s : State} (hin : True) (m : Memory)"),
     ("run: the machine steps anywhere", RUN,
      "| step {s s' : State} (hat : Within W.E 180 s.pc ∨ inCode W.L s.pc.toNat)",
      "| step {s s' : State} (hat : True)"),
@@ -99,6 +106,13 @@ MUTANTS = [
      "    ∃ b h', inst.map h a len = ok (b, h') ∧\n"
      "      (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)",
      "    ∃ b h', inst.map h a len = ok (b, h') ∧\n      True"),
+    ("host: mapping an object may change memory outside the region", GATE,
+     "    ∃ b h', inst.map_object h a len obj off w = ok (b, h') ∧\n"
+     "      (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)",
+     "    ∃ b h', inst.map_object h a len obj off w = ok (b, h') ∧\n      True"),
+    ("host: making an object may change memory", GATE,
+     "∃ r h', inst.new_object h = ok (r, h') ∧ mem h' = mem h",
+     "∃ r h', inst.new_object h = ok (r, h') ∧ True"),
     ("host: writing code may write another word", GATE,
      "    ∃ h', inst.write_code h a w = ok h' ∧ mem h' = (mem h).write32 a.bv w.bv\n  read :",
      "    ∃ h', inst.write_code h a w = ok h' ∧ True\n  read :"),

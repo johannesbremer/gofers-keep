@@ -7,7 +7,21 @@
 
 use checker::DATA_SIZE;
 use checker::gate::Host;
+use std::ffi::CString;
 use std::io;
+use std::sync::Mutex;
+
+/// The memory objects of this process: memory without an address, as
+/// POSIX shared memory that has no name any more. An object's number is its
+/// place here. All of them are `OBJECT_SIZE` bytes long, which costs
+/// nothing until pages are touched. They are never given back.
+static OBJECTS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+/// The size of a memory object. macOS sets the size of shared memory once.
+const OBJECT_SIZE: u64 = DATA_SIZE;
+
+/// How many memory objects there can be.
+const MAX_OBJECTS: usize = 256;
 
 /// The host's page size.
 pub const PAGE: u64 = 16384;
@@ -48,6 +62,8 @@ pub struct HostLayer {
     code: bool,
     /// Which pages of the region the guest has: one bit for each page.
     mapped: Vec<u64>,
+    /// Which of them it can write.
+    writable: Vec<u64>,
 }
 
 impl HostLayer {
@@ -57,27 +73,35 @@ impl HostLayer {
     }
 
     /// Note that the guest has the pages at guest addresses `lo..hi`, or
-    /// has them no longer. Both are multiples of the page size.
-    fn mark(&mut self, lo: u64, hi: u64, has: bool) {
+    /// has them no longer, and whether it can write them. Both addresses
+    /// are multiples of the page size.
+    fn mark(&mut self, lo: u64, hi: u64, has: bool, writable: bool) {
         for page in lo / PAGE..hi / PAGE {
             let (word, bit) = ((page / 64) as usize, 1u64 << (page % 64));
-            if has {
-                self.mapped[word] |= bit;
-            } else {
-                self.mapped[word] &= !bit;
+            for (bits, set) in [
+                (&mut self.mapped, has),
+                (&mut self.writable, has && writable),
+            ] {
+                if set {
+                    bits[word] |= bit;
+                } else {
+                    bits[word] &= !bit;
+                }
             }
         }
     }
 
-    /// The `len` bytes at host address `addr` are memory the guest has.
-    fn committed(&self, addr: u64, len: u64) -> bool {
+    /// The `len` bytes at host address `addr` are memory the guest has,
+    /// and can write if `write` asks for that.
+    fn committed(&self, addr: u64, len: u64, write: bool) -> bool {
         let Some(base) = self.region else {
             return false;
         };
+        let bits = if write { &self.writable } else { &self.mapped };
         let g = addr.wrapping_sub(base);
         match g.checked_add(len) {
             Some(end) if end <= DATA_SIZE => (g / PAGE..end.div_ceil(PAGE))
-                .all(|page| self.mapped[(page / 64) as usize] & (1 << (page % 64)) != 0),
+                .all(|page| bits[(page / 64) as usize] & (1 << (page % 64)) != 0),
             _ => false,
         }
     }
@@ -96,7 +120,8 @@ impl HostLayer {
             return false;
         }
         let g = addr - base;
-        self.mark(g, g + len, prot != libc::PROT_NONE);
+        let has = prot != libc::PROT_NONE;
+        self.mark(g, g + len, has, has);
         true
     }
 }
@@ -110,6 +135,7 @@ impl Host for HostLayer {
         let base = mmap(0, len, libc::PROT_NONE, 0)?;
         self.region = Some(base);
         self.mapped = vec![0; (DATA_SIZE / PAGE / 64) as usize];
+        self.writable = self.mapped.clone();
         Some(base)
     }
 
@@ -147,7 +173,7 @@ impl Host for HostLayer {
     }
 
     fn read(&self, addr: u64) -> Option<u64> {
-        if self.committed(addr, 8) {
+        if self.committed(addr, 8, false) {
             Some(unsafe { core::ptr::read_unaligned(addr as *const u64) })
         } else {
             None
@@ -155,7 +181,7 @@ impl Host for HostLayer {
     }
 
     fn write(&mut self, addr: u64, value: u64) -> bool {
-        if self.committed(addr, 8) {
+        if self.committed(addr, 8, true) {
             unsafe { core::ptr::write_unaligned(addr as *mut u64, value) };
             true
         } else {
@@ -166,7 +192,7 @@ impl Host for HostLayer {
     fn output(&mut self, fd: u32, addr: u64, len: u64) -> u64 {
         const EFAULT: u64 = 14;
         const EIO: u64 = 5;
-        if !self.committed(addr, len) {
+        if !self.committed(addr, len, false) {
             return EFAULT.wrapping_neg();
         }
         let n = unsafe { libc::write(fd as i32, addr as *const libc::c_void, len as usize) };
@@ -189,6 +215,83 @@ impl Host for HostLayer {
         // The gate has checked that the range lies in the region. The
         // address space stays reserved: nothing else can come to lie there.
         self.remap(addr, len, libc::PROT_NONE)
+    }
+
+    fn new_object(&mut self) -> Option<u64> {
+        let mut objects = OBJECTS.lock().ok()?;
+        if objects.len() >= MAX_OBJECTS {
+            return None;
+        }
+        // Shared memory under a name of this process, which is taken away
+        // at once: nothing else can open it.
+        let name = format!("/keep-{}-{}", unsafe { libc::getpid() }, objects.len());
+        let name = CString::new(name).ok()?;
+        let fd = unsafe {
+            libc::shm_open(
+                name.as_ptr(),
+                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
+                0o600,
+            )
+        };
+        if fd < 0 {
+            return None;
+        }
+        unsafe { libc::shm_unlink(name.as_ptr()) };
+        if unsafe { libc::ftruncate(fd, OBJECT_SIZE as i64) } != 0 {
+            unsafe { libc::close(fd) };
+            return None;
+        }
+        objects.push(fd);
+        Some(objects.len() as u64 - 1)
+    }
+
+    fn map_object(
+        &mut self,
+        addr: u64,
+        len: u64,
+        object: u64,
+        offset: u64,
+        writable: bool,
+    ) -> bool {
+        // The gate has checked that the range lies in the region.
+        let Some(base) = self.region else {
+            return false;
+        };
+        if len == 0 || addr % PAGE != 0 || len % PAGE != 0 || offset % PAGE != 0 {
+            return false;
+        }
+        if offset > OBJECT_SIZE || len > OBJECT_SIZE - offset {
+            return false;
+        }
+        // Only an object made here: never another file of this process.
+        let fd = match OBJECTS.lock() {
+            Ok(objects) => match usize::try_from(object).ok().and_then(|i| objects.get(i)) {
+                Some(fd) => *fd,
+                None => return false,
+            },
+            Err(_) => return false,
+        };
+        let prot = if writable {
+            libc::PROT_READ | libc::PROT_WRITE
+        } else {
+            libc::PROT_READ
+        };
+        let p = unsafe {
+            libc::mmap(
+                addr as *mut libc::c_void,
+                len as usize,
+                prot,
+                libc::MAP_SHARED | libc::MAP_FIXED,
+                fd,
+                offset as i64,
+            )
+        };
+        if p == libc::MAP_FAILED {
+            return false;
+        }
+        let g = addr - base;
+        self.mark(g, g + len, true, writable);
+        true
     }
 }
 

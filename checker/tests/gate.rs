@@ -39,6 +39,12 @@ impl Host for Yes {
     fn unmap(&mut self, _addr: u64, _len: u64) -> bool {
         true
     }
+    fn new_object(&mut self) -> Option<u64> {
+        Some(7)
+    }
+    fn map_object(&mut self, _addr: u64, _len: u64, _o: u64, _off: u64, _w: bool) -> bool {
+        true
+    }
 }
 
 /// A host layer that says yes to one range of memory only: `0x4000` bytes
@@ -69,6 +75,19 @@ impl Host for Only {
     }
     fn unmap(&mut self, addr: u64, len: u64) -> bool {
         addr == BASE + 0x8000 && len == 0x4000
+    }
+    fn new_object(&mut self) -> Option<u64> {
+        None
+    }
+    fn map_object(
+        &mut self,
+        addr: u64,
+        len: u64,
+        object: u64,
+        offset: u64,
+        writable: bool,
+    ) -> bool {
+        addr == BASE + 0x8000 && len == 0x4000 && object == 7 && offset == 0xC000 && !writable
     }
 }
 
@@ -125,6 +144,12 @@ impl Host for Places {
         false
     }
     fn unmap(&mut self, _addr: u64, _len: u64) -> bool {
+        false
+    }
+    fn new_object(&mut self) -> Option<u64> {
+        None
+    }
+    fn map_object(&mut self, _addr: u64, _len: u64, _o: u64, _off: u64, _w: bool) -> bool {
         false
     }
 }
@@ -272,6 +297,36 @@ fn map_and_unmap_reach_the_host_at_the_region() {
     assert!(!g.map(0xC000, 0x4000));
     assert!(g.unmap(0x8000, 0x4000));
     assert!(!g.unmap(0x8000, 0x8000));
+}
+
+#[test]
+fn objects_are_mapped_in_the_region_only() {
+    let mut g = gate();
+    assert_eq!(g.new_object(), Some(7));
+    assert!(g.map_object(0, 0x4000, 7, 0, true));
+    assert!(g.map_object(DATA_SIZE - 0x4000, 0x4000, 7, 0x8000, false));
+    assert!(g.map_object(0, DATA_SIZE, 7, 0, true));
+    // Into the guard zone, past it, and around the end of the address space.
+    assert!(!g.map_object(DATA_SIZE - 0x4000, 0x8000, 7, 0, true));
+    assert!(!g.map_object(DATA_SIZE, 0x4000, 7, 0, true));
+    assert!(!g.map_object(0, DATA_SIZE + 1, 7, 0, true));
+    assert!(!g.map_object(0x4000, u64::MAX, 7, 0, true));
+    assert!(!g.map_object(u64::MAX, 0x4000, 7, 0, true));
+    // To where the code cache lies, as a guest address.
+    assert!(!g.map_object(CODE - BASE, 0x4000, 7, 0, true));
+}
+
+#[test]
+fn map_object_reaches_the_host_with_what_was_asked() {
+    let mut g = Gate::setup(Only, 0).unwrap();
+    assert_eq!(g.new_object(), None);
+    assert!(g.map_object(0x8000, 0x4000, 7, 0xC000, false));
+    // Another address, length, object, offset, or writable.
+    assert!(!g.map_object(0xC000, 0x4000, 7, 0xC000, false));
+    assert!(!g.map_object(0x8000, 0x8000, 7, 0xC000, false));
+    assert!(!g.map_object(0x8000, 0x4000, 8, 0xC000, false));
+    assert!(!g.map_object(0x8000, 0x4000, 7, 0x8000, false));
+    assert!(!g.map_object(0x8000, 0x4000, 7, 0xC000, true));
 }
 
 #[test]

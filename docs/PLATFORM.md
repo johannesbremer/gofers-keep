@@ -1,8 +1,8 @@
 # A platform for the nucleus
 
 Design of 2026-11-20. The five decisions below were agreed that day, as
-recommended. Of the [order of work](#order-of-work), step 1 is done;
-nothing else in this document is built or proven. Where it says how gVisor
+recommended. Of the [order of work](#order-of-work), steps 1 and 2 are
+done; nothing else in this document is built or proven. Where it says how gVisor
 works, that is from reading the source of its `go` branch (commit
 `6010e08`), not from running it.
 
@@ -107,8 +107,8 @@ addresses start at 64 KiB, as on Linux, so it never maps over them.
 ### Memory
 
 A *memory object* is host memory without an address: on Linux a memfd, on
-macOS to be found out (see [Not checked](#not-checked)). The gate gets one
-new operation:
+macOS POSIX shared memory whose name is taken away at once. The gate has
+(since step 2) an operation to make one, `new_object`, and this one:
 
 ```
 map_object(addr, len, object, offset, writable)
@@ -123,7 +123,8 @@ Two users:
 - **The Sentry's memory file.** The Sentry makes it with `memfd_create`,
   grows it, maps it shared into its own region, and gives pages back with
   `fallocate`. These are system calls of the Sentry that the supervisor
-  serves with memory objects.
+  serves with memory objects (done in step 2). Pages cannot be given back
+  on macOS; `fallocate` refuses, and gVisor then writes zeros itself.
 - **`MapFile`.** The platform passes the file's descriptor, the offset and
   the access on to the supervisor, which calls `map_object` on the
   application's gate. This is what gVisor's ptrace platform does with
@@ -242,7 +243,8 @@ calls on the gate, nothing outside the region and the code cache changes
 
 What has to be added, in this order, each before the feature that needs it:
 
-1. **`map_object`.** As for `map` today: it reaches the host layer only
+1. **`map_object`.** Done (`map_object_spec`, `calls_keep`). As for
+   `map`: it reaches the host layer only
    with a range of the gate's region, and the invariant holds afterwards.
    Assumed of the host layer: mapping an object changes the range and
    nothing else, and an object is mapped nowhere but through the gate.
@@ -272,11 +274,10 @@ changes two. The argument I intend to make formal:
 - So a step of the real machine can be taken as a step of the model,
   followed by a change inside regions. Every run of the real machine is
   then a run the theorem covers.
-- The whole-run theorem (`keep_run`) does not have that move yet. There a
-  region changes only while the handler runs. It has to get the move: a
-  change inside regions after any step. That is a fifth item of proof
-  work, and I expect it to be small for the reason in the first point, but
-  it is not done.
+- The whole-run theorem (`keep_run`) has that move since step 2
+  (`Move.share`): while sandboxed code runs, bytes of the region may
+  change in any way. Before, a region changed only while the handler
+  ran.
 - This holds as long as shared memory appears only inside regions. That is
   proven for the gate (item 1) and assumed of the host layer.
 
@@ -317,9 +318,12 @@ Each step ends with a test in the repository, and none needs the next.
    step 2, which brings read-only memory. Found on the way: translations
    outlived their memory, so they are now dropped when it is unmapped or
    mapped anew.
-2. **Memory objects.** `map_object` with its proof, the host layer on
-   macOS, the memfd calls. Test: a program maps an object twice and sees a
-   store at both addresses.
+2. **Memory objects.** Done. `new_object` and `map_object` with their
+   proofs, the move for shared memory in the run theorem, the host layer
+   on macOS, the memfd calls. Test: a program maps an object at three
+   places, sees a store at all of them, and a store to a read-only place
+   faults and runs again once the handler made the place writable
+   (`guest/musl/shared.c`).
 3. **A second sandbox.** The six calls, the loop in `keep`, the proofs 2 to
    4 above. Test: a small guest that plays the Sentry's part. It puts a
    tiny program into a memory object, maps it into a new space, switches,
@@ -343,11 +347,13 @@ Each step ends with a test in the repository, and none needs the next.
 
 ## Not checked
 
-- **Memory objects on macOS.** They must grow, be mapped at a fixed
-  address in pieces of 16 KiB, in two places, and give pages back.
-  Candidates are Mach memory entries and an unlinked file. I have tried
-  neither. If pages cannot be given back, gVisor can zero them instead,
-  and the memory stays with the container.
+- **Memory objects on macOS.** Tried in step 2. POSIX shared memory does
+  what is needed: an object of 4 GiB costs nothing until it is touched,
+  and maps at fixed addresses, at several places, in steps of 16 KiB. Its
+  size can be set only once, so every object is 4 GiB from the start.
+  Pages cannot be given back by any call I tried (`F_PUNCHHOLE`, `msync`
+  with `MS_KILLPAGES`, `madvise`), so memory the Sentry frees stays with
+  the container until it ends.
 - **The layout patch.** Read, not run. There may be more places in gVisor
   that expect a large address space.
 - **What `sentry boot` does before it reaches the platform.**

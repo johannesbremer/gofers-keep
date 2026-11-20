@@ -19,7 +19,10 @@
 //! * [`Gate::read`], [`Gate::write`] and [`Gate::output`] reach the
 //!   tenant's region and nothing else;
 //! * [`Gate::map`] and [`Gate::unmap`] give the tenant memory and take it
-//!   away, in the tenant's region and nowhere else.
+//!   away, in the tenant's region and nowhere else;
+//! * [`Gate::new_object`] makes memory that has no address, and
+//!   [`Gate::map_object`] gives it one, in the tenant's region and nowhere
+//!   else. Memory that is mapped in two places is the same in both.
 //!
 //! The fields of a `Gate` are private, and this crate and its users outside
 //! the host layer have no `unsafe`, so Rust's rules keep untrusted code to
@@ -162,6 +165,19 @@ pub trait Host {
     /// nothing if the range is not whole pages. The gate calls this only
     /// for ranges of the region.
     fn unmap(&mut self, addr: u64, len: u64) -> bool;
+    /// Make a memory object: memory without an address, filled with zeros.
+    /// It gets addresses through `map_object`, and nothing else reaches
+    /// it. Returns its number, or `None` if there is none to be had.
+    fn new_object(&mut self) -> Option<u64>;
+    /// Put the `len` bytes at `offset` of the memory object `object` at
+    /// host address `addr`: readable, writable if `writable` says so, not
+    /// executable. What was there before is gone. The same bytes of the
+    /// object can be at other addresses too; a store through one of them
+    /// shows at all. Returns whether it did; it does nothing if the range
+    /// or the offset is not whole pages, or there is no such object or it
+    /// is too small. The gate calls this only for ranges of the region.
+    fn map_object(&mut self, addr: u64, len: u64, object: u64, offset: u64, writable: bool)
+    -> bool;
 }
 
 /// The layout and the host layer, behind the gate's methods.
@@ -292,6 +308,32 @@ impl<H: Host> Gate<H> {
     pub fn unmap(&mut self, g: u64, len: u64) -> bool {
         if g <= DATA_SIZE && len <= DATA_SIZE - g {
             self.host.unmap(self.layout.base + g, len)
+        } else {
+            false
+        }
+    }
+
+    /// Make a memory object: memory without an address, to be given
+    /// addresses with `map_object`. Returns its number.
+    pub fn new_object(&mut self) -> Option<u64> {
+        self.host.new_object()
+    }
+
+    /// Put the `len` bytes at `offset` of the memory object `object` at
+    /// guest addresses `g..g + len`, readable, and writable if `writable`
+    /// says so. What was there before is gone. Returns whether it did: not
+    /// if the range is not the tenant's, or the host refused.
+    pub fn map_object(
+        &mut self,
+        g: u64,
+        len: u64,
+        object: u64,
+        offset: u64,
+        writable: bool,
+    ) -> bool {
+        if g <= DATA_SIZE && len <= DATA_SIZE - g {
+            self.host
+                .map_object(self.layout.base + g, len, object, offset, writable)
         } else {
             false
         }

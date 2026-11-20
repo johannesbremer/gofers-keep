@@ -49,6 +49,12 @@ impl Host for Page {
     fn unmap(&mut self, _addr: u64, _len: u64) -> bool {
         false
     }
+    fn new_object(&mut self) -> Option<u64> {
+        None
+    }
+    fn map_object(&mut self, _addr: u64, _len: u64, _o: u64, _off: u64, _w: bool) -> bool {
+        false
+    }
 }
 
 fn gate() -> Gate<Page> {

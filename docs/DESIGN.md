@@ -246,11 +246,18 @@ Mathlib. Only `aarch64-darwin` is set up so far.
 - **The host OS.** It separates processes, and its calls behave as the
   nucleus expects: memory mapping and protection, threads, fault delivery.
   In particular, sandboxed code cannot write the code cache.
-- **The host layer.** About 200 lines of Rust with `unsafe` in `keep/`
+- **The host layer.** About 300 lines of Rust with `unsafe` in `keep/`
   that turn the gate's requests into the host's system calls. The proofs
   assume what `SetupOk` and `HostOk` say of it: reserved region memory
   cannot be accessed; reserved code memory is zero, executable, and
-  written only through the gate; mapping changes the region only.
+  written only through the gate; mapping changes the region only, also
+  when it maps a memory object.
+- **Memory at more than one place.** A memory object can be mapped at
+  several places of a region, and a store shows at all of them. The
+  engine's memory has no such thing. The run theorem allows for it with a
+  move: while sandboxed code runs, bytes of the region may change in any
+  way. Assumed: such memory appears at places of regions only, which is
+  proven for the gate and assumed of the host layer and of macOS.
 - **The Rust compiler and Aeneas**, until machine-code proofs exist for
   the Rust too. That covers the translator: it is untrusted for what it
   outputs, but as safe Rust it is assumed not to corrupt the process. It
@@ -498,6 +505,14 @@ machine at hand.
      needs to give memory on demand, and the first step of
      [PLATFORM.md](PLATFORM.md). Translations are dropped when their
      memory is unmapped or mapped anew.
+
+   - **Memory at more than one place.** The gate has two more methods:
+     `new_object` makes memory without an address, and `map_object` gives
+     it addresses, in the tenant's region only (`map_object_spec`), to
+     read or to read and write. With them the supervisor does Linux's
+     `memfd_create` and a shared `mmap`. Second step of
+     [PLATFORM.md](PLATFORM.md). On macOS a memory object is POSIX shared
+     memory without a name.
 
    - **The gVisor Sentry starts.** The Sentry of gVisor (its `go` branch,
      compiled with the Go of the Nix shell, 48 MB) loads into the 4 GiB

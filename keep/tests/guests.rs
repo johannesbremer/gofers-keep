@@ -208,6 +208,20 @@ fn an_instruction_runs_again_after_a_fault() {
     );
 }
 
+/// Memory without an address is the same bytes at every place it is
+/// mapped, and a store to a read-only mapping of it faults.
+#[test]
+fn memory_is_shared_between_the_places_it_is_mapped() {
+    let expected = "at the second place: written at the first place\n\
+        at the first and the second place: written at the third place, written at the third place\n\
+        a store to the read-only place: 1 fault, then at the first place: x\n\
+        after plain memory was put at the first place: written at the first place\n\
+        after the first place is gone: written at the third place\n\
+        giving a page back: Not supported\n\
+        asking for a page ahead: done\n";
+    assert_eq!(run("shared"), (Some(0), expected.into(), String::new()));
+}
+
 /// Go turns the fault of a nil pointer into a panic that the program
 /// recovers from.
 #[test]

@@ -9,7 +9,8 @@
     `install` is the only method that writes to it and asks the checker;
   * no permission outside the tenant's region changes, and no byte outside
     the code cache and the tenant's region changes (`calls_keep`). Inside
-    the region `map` and `unmap` change what memory the tenant has;
+    the region `map`, `unmap` and `map_object` change what memory the
+    tenant has;
   * the registers `start` gives are those the sandbox relies on, and the
     address `resume` gives is an address of the code cache (`start_spec`,
     `resume_spec`).
@@ -40,7 +41,13 @@ open checker.gate (Gate Host Start)
 state of the host layer stands for. Writing code writes that word and
 nothing else; writing data changes bytes of the region only; reading and
 output change no memory; mapping and unmapping change bytes and permissions
-of the region only (`cells` holds both); none of them fails.
+of the region only (`cells` holds both), also when it is a memory object
+that is mapped; making a memory object changes no memory that has an
+address; none of them fails.
+
+That memory of an object is the same bytes at every place it is mapped is
+not said here: the engine's memory has no such thing. It is the move
+`share` of the run theorem (`WholeRun.lean`).
 
 Each is assumed only for the arguments the gate is meant to pass: an
 address of the code cache, eight bytes of the region, a range of the region
@@ -62,6 +69,11 @@ structure HostOk {H : Type} (inst : Host H) (mem : H → Memory) (L : Sfi.Layout
       (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)
   unmap : ∀ h (a len : U64), L.base ≤ a.val → a.val + len.val ≤ L.base + Sfi.dataSize →
     ∃ b h', inst.unmap h a len = ok (b, h') ∧
+      (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)
+  new_object : ∀ h, ∃ r h', inst.new_object h = ok (r, h') ∧ mem h' = mem h
+  map_object : ∀ h (a len obj off : U64) (w : Bool), L.base ≤ a.val →
+    a.val + len.val ≤ L.base + Sfi.dataSize →
+    ∃ b h', inst.map_object h a len obj off w = ok (b, h') ∧
       (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)
 
 /-! ## Registers -/
@@ -221,6 +233,34 @@ theorem unmap_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
   simp
   exact hcells
 
+/-- `new_object` does not panic and changes no memory. -/
+theorem new_object_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) (g : Gate H) :
+    Gate.new_object inst g ⦃ _ g' => g'.layout = g.layout ∧ mem g'.host = mem g.host ⦄ := by
+  unfold Gate.new_object
+  obtain ⟨r, h', he, hm⟩ := hok.new_object g.host
+  simp [he, hm]
+
+/-- `map_object` does not panic. Outside the tenant's region it changes no
+byte and no permission, whatever object, offset and access it is asked
+for. -/
+theorem map_object_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) {g : Gate H} (hl : LayoutRel g.layout L) (hp : Placed L)
+    (x len obj off : U64) (w : Bool) :
+    Gate.map_object inst g x len obj off w ⦃ _ g' => g'.layout = g.layout ∧
+      (∀ a : BitVec 64, ¬ Sfi.validAddr L a.toNat →
+        (mem g'.host).cells a = (mem g.host).cells a) ⦄ := by
+  unfold Gate.map_object
+  have hds : checker.DATA_SIZE.val = 4294967296 := by simp [checker.DATA_SIZE]
+  have hlim := hp.dataLimit
+  simp only [Sfi.dataSize, hl.base, hl.guard] at hlim
+  step*
+  obtain ⟨b, h', he, hcells⟩ := hok.map_object g.host i1 len obj off w
+    (by rw [hl.base]; scalar_tac) (by rw [hl.base]; simp only [Sfi.dataSize]; scalar_tac)
+  simp only [he]
+  simp
+  exact hcells
+
 /-! ## Any use of the gate -/
 
 /-- Any number of calls of the gate's methods that can change it, with any
@@ -238,6 +278,11 @@ inductive Calls {H : Type} (inst : Host H) : Gate H → Gate H → Prop where
       (h : Gate.map inst g x len = ok (b, g')) (hr : Calls inst g' g'') : Calls inst g g''
   | unmap {g g' g'' : Gate H} (x len : U64) (b : Bool)
       (h : Gate.unmap inst g x len = ok (b, g')) (hr : Calls inst g' g'') : Calls inst g g''
+  | new_object {g g' g'' : Gate H} (r : Option U64)
+      (h : Gate.new_object inst g = ok (r, g')) (hr : Calls inst g' g'') : Calls inst g g''
+  | map_object {g g' g'' : Gate H} (x len obj off : U64) (w b : Bool)
+      (h : Gate.map_object inst g x len obj off w = ok (b, g')) (hr : Calls inst g' g'') :
+      Calls inst g g''
 
 /-- Whatever is called on the gate: the layout stays, the code cache still
 holds only what may be there, no permission outside the tenant's region has
@@ -317,6 +362,25 @@ theorem calls_keep {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
       fun i hi => by rw [i5 i hi, hcells _ (hslot i hi)]⟩
   | unmap x len b h _ ih =>
     have hs := unmap_spec hok hl hp x len
+    rw [h] at hs
+    simp only [WP.spec_ok, WP.uncurry'_pair] at hs
+    obtain ⟨hlay, hcells⟩ := hs
+    obtain ⟨i1, i2, i3, i4, i5⟩ := ih (hlay ▸ hl) (hc.of_outside hp.fits hcells)
+    exact ⟨i1.trans hlay, i2,
+      fun b hr => by rw [i3 b hr, SfiArm64.perm_of_cells (hcells b hr)],
+      fun b hb hr => by rw [i4 b hb hr, hcells b hr],
+      fun i hi => by rw [i5 i hi, hcells _ (hslot i hi)]⟩
+
+  | @new_object g1 _ _ r h _ ih =>
+    have hs := new_object_spec hok g1
+    rw [h] at hs
+    simp only [WP.spec_ok, WP.uncurry'_pair] at hs
+    obtain ⟨hlay, hm⟩ := hs
+    obtain ⟨i1, i2, i3, i4, i5⟩ := ih (hlay ▸ hl) (hm ▸ hc)
+    exact ⟨i1.trans hlay, i2, fun b hr => by rw [i3 b hr, hm],
+      fun b hb hr => by rw [i4 b hb hr, hm], fun i hi => by rw [i5 i hi, hm]⟩
+  | map_object x len obj off w b h _ ih =>
+    have hs := map_object_spec hok hl hp x len obj off w
     rw [h] at hs
     simp only [WP.spec_ok, WP.uncurry'_pair] at hs
     obtain ⟨hlay, hcells⟩ := hs

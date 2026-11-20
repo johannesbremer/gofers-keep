@@ -16,7 +16,10 @@
   * a thread that stopped in sandboxed code (a fault, or a word that is no
     instruction) continues at the way out, or in sandboxed code at an
     address the gate's `resume` gave, so that the guest can be told;
-  * the host overwrites `x18` while sandboxed code runs.
+  * the host overwrites `x18` while sandboxed code runs;
+  * bytes of the tenant's region change while sandboxed code runs. This is
+    memory that is mapped in more than one place: a store shows at all of
+    them, and the engine's memory knows one place only.
 
   `run_good` says that every state of every run from the call of the
   prologue is `Good`: the machine is at a milestone, or it is on the
@@ -340,6 +343,16 @@ inductive Move {H : Type} (W : World H) : State → State → Prop where
   /-- The host overwrites `x18` while sandboxed code runs. -/
   | host {s : State} (hin : inCode W.L s.pc.toNat) (v : BitVec 64) :
       Move W s { s with regs := s.regs.write 18#5 v }
+  /-- Memory of the tenant's region changes while sandboxed code runs, in
+  any way. Nothing outside the region changes. This stands for memory that
+  is mapped in more than one place (`Gate::map_object`): a store through
+  one place shows at the others, which a step of the engine does not do.
+  All the places are in the region, because only the gate maps such
+  memory, and it maps into the region only (`map_object_spec`). So a step
+  of the real machine is a step of the engine and then this move. -/
+  | share {s : State} (hin : inCode W.L s.pc.toNat) (m : Memory)
+      (hcells : ∀ a : BitVec 64, ¬ Sfi.validAddr W.L a.toNat → m.cells a = s.mem.cells a) :
+      Move W s { s with mem := m }
   /-- A thread that stopped in sandboxed code continues at the way out.
   This is the host's fault delivery and the fault handler, which asks the
   proven `in_code` about the pc. -/
@@ -529,6 +542,27 @@ theorem move_good {H : Type} {W : World H} (hW : W.Ok) {t t' : State} (hg : Good
         exact ⟨_, .refl _, .sandbox hrun (SfiArm64.host_inv hinv v) (hb.of_eq rfl rfl)⟩
       | stopped hst hinv hb =>
         exact ⟨_, .refl _, .stopped hst (SfiArm64.host_inv hinv v) (hb.of_eq rfl rfl)⟩
+      | handler _ hpc _ _ _ _ _ _ => rw [hpc] at hin; exact absurd hin hW.handler.1
+      | done hd => rw [hd.pc] at hin; exact absurd hin hW.ret.1
+  | share hin m hcells =>
+    have hfits := hW.placed.fits
+    cases hpath with
+    | step hp _ _ => exact absurd hin (hW.page_not_code hp)
+    | refl =>
+      -- neither the invariant nor `Base` rests on a byte of the region
+      have keep : Inv W.progS W.L t → Base W t →
+          Inv W.progS W.L { t with mem := m } ∧ Base W { t with mem := m } := fun hinv hb => by
+        have hmem : MemOk W.L m :=
+          hinv.mem.of_outside hfits fun a ha => SfiArm64.perm_of_cells (hcells a ha)
+        have hcode : CodeOk W.progS W.L m := hinv.code.of_outside hfits hcells
+        exact ⟨⟨hinv.rb, hinv.rc, hinv.ra, hinv.rs, hinv.rt, hinv.lr, hinv.pc, hmem, hcode⟩,
+          hb.congr hW hb.sp hmem hcode (fun a _ hr => hcells a hr)
+            (fun i hi => hcells _ (SfiArm64.code_not_region hfits (hW.slot_inCode hi)))⟩
+      cases hmile with
+      | sandbox hrun hinv hb =>
+        exact ⟨_, .refl _, .sandbox hrun (keep hinv hb).1 (keep hinv hb).2⟩
+      | stopped hst hinv hb =>
+        exact ⟨_, .refl _, .stopped hst (keep hinv hb).1 (keep hinv hb).2⟩
       | handler _ hpc _ _ _ _ _ _ => rw [hpc] at hin; exact absurd hin hW.handler.1
       | done hd => rw [hd.pc] at hin; exact absurd hin hW.ret.1
   | fault hst hin =>

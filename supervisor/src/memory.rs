@@ -10,9 +10,13 @@
 //! `mmap`. Memory the loader set up (the program, the stack, the context
 //! block) is outside both and can neither be mapped over nor unmapped.
 //!
-//! Protection is not kept: memory the guest has is readable and writable,
-//! whatever it asked for, except that memory mapped with `PROT_NONE` is
-//! address space only until `mprotect` asks for access.
+//! Protection is not kept for memory of the guest's own: it is readable
+//! and writable, whatever the guest asked for, except that memory mapped
+//! with `PROT_NONE` is address space only until `mprotect` asks for access.
+//!
+//! Memory of a memory object (`memfd_create`, mapped shared) is the same
+//! bytes wherever it is mapped, and is read-only where the guest asked for
+//! that.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -27,6 +31,7 @@ const EINVAL: u64 = 22;
 /// Linux's. Memory is to be had in the first 4 GiB of it only.
 const ADDRESS_SPACE: u64 = 1 << 39;
 
+const MAP_SHARED: u64 = 0x01;
 const MAP_PRIVATE: u64 = 0x02;
 const MAP_FIXED: u64 = 0x10;
 const MAP_ANONYMOUS: u64 = 0x20;
@@ -41,6 +46,20 @@ enum Page {
     Reserved,
     /// Memory.
     Mapped,
+    /// A page of a memory object: which object, which of its pages, and
+    /// whether the guest can write it.
+    Shared {
+        object: u32,
+        at: u32,
+        writable: bool,
+    },
+}
+
+impl Page {
+    /// Is there memory at the page?
+    fn has_memory(self) -> bool {
+        matches!(self, Page::Mapped | Page::Shared { .. })
+    }
 }
 
 pub struct Memory {
@@ -115,12 +134,12 @@ impl Memory {
         None
     }
 
-    /// The stretches of pages in `lo..hi` that are `what`.
-    fn runs(&self, lo: usize, hi: usize, what: Page) -> Vec<(usize, usize)> {
+    /// The stretches of pages in `lo..hi` of which `what` holds.
+    fn runs(&self, lo: usize, hi: usize, what: impl Fn(Page) -> bool) -> Vec<(usize, usize)> {
         let mut runs = Vec::new();
         let mut start = None;
         for i in lo..hi {
-            match (self.pages[i] == what, start) {
+            match (what(self.pages[i]), start) {
                 (true, None) => start = Some(i),
                 (false, Some(s)) => {
                     runs.push((s, i));
@@ -135,9 +154,9 @@ impl Memory {
         runs
     }
 
-    /// Take the memory of the mapped pages in `lo..hi` away.
+    /// Take the memory of the pages in `lo..hi` away.
     fn release<H: Host>(&mut self, gate: &mut Gate<H>, lo: usize, hi: usize) {
-        for (a, b) in self.runs(lo, hi, Page::Mapped) {
+        for (a, b) in self.runs(lo, hi, Page::has_memory) {
             gate.unmap(self.addr(a), (b - a) as u64 * self.page);
         }
     }
@@ -161,6 +180,46 @@ impl Memory {
         addr
     }
 
+    /// Where a mapping of `len` bytes goes: the guest's fixed address, or
+    /// free pages of the supervisor's choice. The first page and how many,
+    /// or the error for the guest.
+    fn place(&self, addr: u64, len: u64, flags: u64) -> Result<(usize, usize), u64> {
+        if len == 0 {
+            return Err(err(EINVAL));
+        }
+        let Some(n) = len
+            .checked_next_multiple_of(self.page)
+            .map(|l| l / self.page)
+            .filter(|n| *n <= self.pages.len() as u64)
+        else {
+            return Err(err(ENOMEM));
+        };
+        let n = n as usize;
+        if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) == 0 {
+            return self.find(n).map(|lo| (lo, n)).ok_or(err(ENOMEM));
+        }
+        // Linux says of an address that is not a page's: not valid, if
+        // it lies in the address space, and no memory, if beyond it.
+        // gVisor finds the size of the address space that way.
+        if addr % self.page != 0 && addr.checked_add(len).is_some_and(|e| e <= ADDRESS_SPACE) {
+            return Err(err(EINVAL));
+        }
+        let Some((lo, hi)) = self.range(addr, len) else {
+            return Err(err(ENOMEM));
+        };
+        if flags & MAP_FIXED_NOREPLACE != 0 && self.pages[lo..hi].iter().any(|p| *p != Page::Free) {
+            return Err(err(EEXIST));
+        }
+        Ok((lo, n))
+    }
+
+    /// Pages have been taken: move the start of the search for free ones.
+    fn taken(&mut self) {
+        while self.pages.get(self.next).is_some_and(|p| *p != Page::Free) {
+            self.next += 1;
+        }
+    }
+
     /// `mmap(addr, len, prot, flags, ...)`: memory that is not a file's and
     /// not shared. The address is the supervisor's choice unless the guest
     /// asks for a fixed one, and then it has to be in the arena.
@@ -172,38 +231,12 @@ impl Memory {
         prot: u64,
         flags: u64,
     ) -> u64 {
-        if flags & MAP_ANONYMOUS == 0 || flags & MAP_PRIVATE == 0 || len == 0 {
+        if flags & MAP_ANONYMOUS == 0 || flags & MAP_PRIVATE == 0 {
             return err(EINVAL);
         }
-        let Some(n) = len
-            .checked_next_multiple_of(self.page)
-            .map(|l| l / self.page)
-            .filter(|n| *n <= self.pages.len() as u64)
-        else {
-            return err(ENOMEM);
-        };
-        let n = n as usize;
-        let lo = if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0 {
-            // Linux says of an address that is not a page's: not valid, if
-            // it lies in the address space, and no memory, if beyond it.
-            // gVisor finds the size of the address space that way.
-            if addr % self.page != 0 && addr.checked_add(len).is_some_and(|e| e <= ADDRESS_SPACE) {
-                return err(EINVAL);
-            }
-            let Some((lo, hi)) = self.range(addr, len) else {
-                return err(ENOMEM);
-            };
-            if flags & MAP_FIXED_NOREPLACE != 0
-                && self.pages[lo..hi].iter().any(|p| *p != Page::Free)
-            {
-                return err(EEXIST);
-            }
-            lo
-        } else {
-            let Some(lo) = self.find(n) else {
-                return err(ENOMEM);
-            };
-            lo
+        let (lo, n) = match self.place(addr, len, flags) {
+            Ok(found) => found,
+            Err(e) => return e,
         };
         let hi = lo + n;
         if prot & 7 != 0 {
@@ -216,9 +249,57 @@ impl Memory {
             self.release(gate, lo, hi);
             self.pages[lo..hi].fill(Page::Reserved);
         }
-        while self.pages.get(self.next).is_some_and(|p| *p != Page::Free) {
-            self.next += 1;
+        self.taken();
+        self.addr(lo)
+    }
+
+    /// `mmap(addr, len, prot, flags, fd, offset)` for a memory object,
+    /// shared: the `len` bytes at `offset` of `object`. The guest can
+    /// write them if it asks for that.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mmap_object<H: Host>(
+        &mut self,
+        gate: &mut Gate<H>,
+        addr: u64,
+        len: u64,
+        prot: u64,
+        flags: u64,
+        object: u64,
+        offset: u64,
+    ) -> u64 {
+        // Shared only, with access, and whole pages of the object.
+        if flags & MAP_SHARED == 0 || flags & MAP_ANONYMOUS != 0 || prot & 3 == 0 {
+            return err(EINVAL);
         }
+        let (Ok(object32), Ok(at)) = (u32::try_from(object), u32::try_from(offset / self.page))
+        else {
+            return err(EINVAL);
+        };
+        if offset % self.page != 0 {
+            return err(EINVAL);
+        }
+        let (lo, n) = match self.place(addr, len, flags) {
+            Ok(found) => found,
+            Err(e) => return e,
+        };
+        let writable = prot & 2 != 0;
+        if !gate.map_object(
+            self.addr(lo),
+            n as u64 * self.page,
+            object,
+            offset,
+            writable,
+        ) {
+            return err(ENOMEM);
+        }
+        for (i, page) in self.pages[lo..lo + n].iter_mut().enumerate() {
+            *page = Page::Shared {
+                object: object32,
+                at: at.wrapping_add(i as u32),
+                writable,
+            };
+        }
+        self.taken();
         self.addr(lo)
     }
 
@@ -248,11 +329,32 @@ impl Memory {
             return err(ENOMEM);
         }
         if prot & 7 != 0 {
-            for (a, b) in self.runs(lo, hi, Page::Reserved) {
+            for (a, b) in self.runs(lo, hi, |p| p == Page::Reserved) {
                 if !gate.map(self.addr(a), (b - a) as u64 * self.page) {
                     return err(ENOMEM);
                 }
                 self.pages[a..b].fill(Page::Mapped);
+            }
+            // Pages of a memory object: writable or not, as asked.
+            let want = prot & 2 != 0;
+            for i in lo..hi {
+                if let Page::Shared {
+                    object,
+                    at,
+                    writable,
+                } = self.pages[i]
+                    && writable != want
+                {
+                    let offset = at as u64 * self.page;
+                    if !gate.map_object(self.addr(i), self.page, object as u64, offset, want) {
+                        return err(ENOMEM);
+                    }
+                    self.pages[i] = Page::Shared {
+                        object,
+                        at,
+                        writable: want,
+                    };
+                }
             }
         }
         0
