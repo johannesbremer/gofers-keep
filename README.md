@@ -72,7 +72,7 @@ is older still and not connected to the core.
 | `tools/run_mutants.py` | Weakens one assumption of the whole-run theorem at a time, or lets the model of a run do more (24 mutants), and expects the proof to fail | All 24 fail |
 | `translator/` | Rewrites guest arm64 code, a block at a time, into code the checker accepts, and makes the stubs that move the guest's registers, stack pointer and flags to the tenant's own memory and back around each entry into the nucleus. Floating-point and SIMD instructions it sends to the supervisor. Untrusted; Rust without `unsafe` and without the standard library | `cargo test` passes: for 200k random guest blocks, and for the stubs, the checker accepts every emitted word |
 | `supervisor/` | Loads the program (ELF reader, initial stack), finds or translates the block for a guest address, emulates the guest's system calls and its floating-point and SIMD instructions, and runs the guest's threads one at a time on the sandbox's one host thread, with a clock of its own. Untrusted; Rust without `unsafe` and without the standard library, acts only through the gate | `cargo test` passes (the address space; floating point against the machine's own, 600k cases); also tested through `keep/` |
-| `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. What is trusted and not proven is here: the host layer (the host's system calls for memory and output, as the gate asks), the handler the entry code calls, the call of the prologue, and the fault handler. No machine code is written here any more | `cargo test` passes in the debug and the optimised build: twenty tests with guest programs pass, and the gate's setup and `install` are tried on real memory |
+| `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. What is trusted and not proven is here: the host layer (the host's system calls for memory and output, as the gate asks), the handler the entry code calls, the call of the prologue, and the fault handler. No machine code is written here any more | `cargo test` passes in the debug and the optimised build: twenty-one tests with guest programs pass, and the gate's setup and `install` are tried on real memory |
 | `sfi-arm64/SfiArm64/EntryCode.lean` | The instruction words of the nucleus's page: the entry code (10), the way out (13), the prologue (11) and the start code (8), and the word of the entry slot | Proven equal to the Rust constants the setup writes (`page_words`, `slot_word`) |
 | `sfi-arm64/SfiArm64/Entry.lean` | The entry code and the start code run on the engine's arm64 semantics: from the entry slot to the call of the handler (`entry_call`), from its return back into the sandbox (`entry_return`), that an entry into the nucleus and back keeps the invariant if the handler does its part (`entry_inv`), and what the start code does to the registers (`start_run`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
 | `sfi-arm64/SfiArm64/Exit.lean` | The rest of the machine code run on the engine: the prologue saves the host's registers and the start code follows (`enter_run`); the way out loads them and returns to the host (`exit_run`); a handler that returned 0 leads to the way out (`leave_run`). Each also says that the machine stays on the nucleus's page meanwhile | Checked by Lean, same three axioms (the build fails otherwise) |
@@ -375,6 +375,7 @@ What the guest programs in `guest/` show:
 | `signal` | C with musl: a handler runs and returns with the registers as they were; a blocked signal arrives when it is unblocked, on the alternate stack; an ignored one does nothing; one without a handler ends the program |
 | `gopreempt` | Go: a goroutine spins without calling a function, and the runtime takes the processor back from it with a signal |
 | `segv` | C with musl: a load faults, and the handler is told the address and jumps out; another handler changes the interrupted registers and returns; a fault without a handler ends the program |
+| `restart` | C with musl: 47 instructions each reach into a missing page. The handler finds the registers as they were before the instruction, maps the page and returns, and the instruction runs again: loads and stores of every form, pairs whose second half faults, vectors, and a call to where no code is |
 | `gonil` | Go: a nil pointer becomes a panic, and the program recovers from it, twice |
 | `goargs` | Go: prints its arguments and a variable of its environment |
 | `goatomic` | Go: eight goroutines add to one counter and swap another, 160,000 times in all. No update is lost |
@@ -465,14 +466,16 @@ What the run does not have yet:
   steps, and jumps ahead when every thread waits for it. `getrandom`
   gives the same bytes on every run. Both are right for repeatable tests
   and wrong for real use; the real ones have to come through the gate.
-- **Exact registers at a fault.** A fault in the guest's code is its
-  signal: the supervisor finds the guest instruction that the faulting
-  translated code belongs to, and the handler gets the registers as they
-  were before that instruction. One translated instruction can be several
-  host instructions, though. Where a guest instruction changes a register
-  and then touches memory in a way the translator had to split, a handler
-  may see the register already changed. Base registers with write-back
-  are handled: they change only after the access went through.
+- **Stores that fault half way.** At a fault the guest's registers are as
+  they were before the instruction, so a handler that gives the missing
+  memory and returns makes the instruction run again (the `restart`
+  guest). For that, an instruction that loads more than once tries its
+  last load first. A store of several parts is different: its first part
+  may be in memory when the second faults. A real CPU allows itself the
+  same, and running the store again gives the right result.
+- **Code that changes in place.** Translations are dropped when their
+  memory is unmapped or mapped anew. A program that overwrites code it has
+  already run, without unmapping it, goes on running the old translation.
 - **Most of Linux.** The supervisor emulates what the Go runtime and a C
   library need to start and to run in memory: output, `exit`, memory
   (`brk`, `mmap` without a file, `munmap`, `mprotect`), threads (`clone`,

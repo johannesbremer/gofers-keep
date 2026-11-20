@@ -273,6 +273,27 @@ impl Supervisor {
         Ok(at)
     }
 
+    /// Drop the translations of the guest code at `addr..addr + len`: the
+    /// memory there is no longer what they were made from. No thread is in
+    /// the middle of a block while the supervisor runs, so none is in use.
+    /// Their words stay in the code cache, out of reach.
+    fn forget(&mut self, addr: u64, len: u64) {
+        let end = addr.saturating_add(len);
+        let from = addr.saturating_sub(4 * translator::MAX_BLOCK as u64);
+        let stale: alloc::vec::Vec<u64> = self
+            .blocks
+            .range(from..end)
+            .filter(|(pc, at)| {
+                let count = self.spans.get(*at).map_or(1, |s| s.starts.len() as u64);
+                **pc + 4 * count > addr
+            })
+            .map(|(pc, _)| *pc)
+            .collect();
+        for pc in stale {
+            self.blocks.remove(&pc);
+        }
+    }
+
     /// The stub to send a thread to after a fault in translated code: its
     /// code-cache address, and the address behind it. It saves the thread
     /// as the fault left it and enters the nucleus.
@@ -318,7 +339,25 @@ impl Supervisor {
         };
         // Linux's signal for it: SIGILL for a word that is no instruction
         // (signal 4 on the host too), SIGSEGV for memory that is not there.
-        let (signal, code) = if fault.signal == 4 { (4, 1) } else { (11, 1) };
+        let signal = if fault.signal == 4 { 4 } else { 11 };
+        self.fault_signal(gate, pc, signal, fault.addr, stop)
+    }
+
+    /// The instruction at guest address `pc` of the current thread, whose
+    /// registers are in the context block as they were before it, cannot
+    /// be done: it reaches for memory at guest address `addr` that is not
+    /// there (`signal` 11), or it is no instruction (4). If the guest has a
+    /// handler for that signal, the thread goes on in it; the result is
+    /// where. A handler that returns runs the instruction again. Otherwise
+    /// the program ends with `stop`.
+    fn fault_signal<H: Host>(
+        &mut self,
+        gate: &mut Gate<H>,
+        pc: u64,
+        signal: u64,
+        addr: u64,
+        stop: Stop,
+    ) -> Result<u64, Stop> {
         let action = self.actions[signal as usize];
         let t = self.threads.current();
         // A fault that the thread blocks or has no handler for ends the
@@ -333,10 +372,7 @@ impl Supervisor {
             &mut registers,
             pc,
             signal,
-            signals::Cause::Fault {
-                code,
-                addr: fault.addr,
-            },
+            signals::Cause::Fault { code: 1, addr },
             &action,
             mask,
             &altstack,
@@ -907,9 +943,28 @@ impl Supervisor {
             178 => Outcome::Value(tid),
             // Memory: brk, munmap, mmap, mprotect. madvise is advice, and
             // not taking it is allowed.
-            214 => Outcome::Value(self.memory.brk(gate, a0)),
-            215 => Outcome::Value(self.memory.munmap(gate, a0, a1)),
-            222 => Outcome::Value(self.memory.mmap(gate, a0, a1, a2, a3)),
+            // Where memory goes away or comes fresh, translations of what
+            // was there are no longer good.
+            214 => {
+                let old = self.memory.brk(gate, 0);
+                let new = self.memory.brk(gate, a0);
+                self.forget(new.min(old), new.abs_diff(old));
+                Outcome::Value(new)
+            }
+            215 => {
+                let result = self.memory.munmap(gate, a0, a1);
+                if result == 0 {
+                    self.forget(a0, a1);
+                }
+                Outcome::Value(result)
+            }
+            222 => {
+                let at = self.memory.mmap(gate, a0, a1, a2, a3);
+                if at < DATA_SIZE {
+                    self.forget(at, a1);
+                }
+                Outcome::Value(at)
+            }
             226 => Outcome::Value(self.memory.mprotect(gate, a0, a1, a2)),
             233 => Outcome::Value(0),
             // clone(flags, stack, parent_tid, tls, child_tid): a thread of
@@ -1062,7 +1117,22 @@ impl Supervisor {
                     Some(w) if w & 0xFFFF_FFA0 == 0xD53B_E020 => {
                         w & 31 == 31 || gate.write(slot(w & 31), self.threads.clock)
                     }
-                    Some(w) => emulate::emulate(gate, w).is_some(),
+                    Some(w) => match emulate::emulate(gate, w) {
+                        Ok(()) => true,
+                        Err(emulate::Trouble::Unknown) => false,
+                        // It reached for memory that is not there, and has
+                        // changed no register: a fault like any other.
+                        Err(emulate::Trouble::Fault(addr)) => {
+                            let stop = Stop::Fault {
+                                signal: 11,
+                                addr,
+                                in_region: true,
+                            };
+                            let to = self.fault_signal(gate, pc, 11, addr, stop)?;
+                            self.threads.current().pc = to;
+                            return self.go_on(gate);
+                        }
+                    },
                     None => false,
                 };
                 if !done {
@@ -1083,9 +1153,26 @@ impl Supervisor {
         // The thread that entered goes on at `pc` when it has its turn.
         // Which thread has the next turn is the scheduler's choice.
         self.threads.current().pc = pc;
+        self.go_on(gate)
+    }
+
+    /// The thread that entered is served. Give the next thread its turn:
+    /// the result is the code-cache address at which the sandbox goes on.
+    fn go_on<H: Host>(&mut self, gate: &mut Gate<H>) -> Result<u64, Stop> {
         self.threads.schedule(gate)?;
         self.deliver_signals(gate)?;
-        let pc = self.threads.current().pc;
-        self.continue_at(gate, pc)
+        loop {
+            let pc = self.threads.current().pc;
+            // No memory where the thread is to go on: a fault of the
+            // instruction there, before it has done anything.
+            let translated = self.blocks.contains_key(&pc);
+            if !translated && pc < DATA_SIZE && pc % 4 == 0 && Self::read_u32(gate, pc).is_none() {
+                let stop = Stop::Unsupported { pc, word: None };
+                let to = self.fault_signal(gate, pc, 11, pc, stop)?;
+                self.threads.current().pc = to;
+                continue;
+            }
+            return self.continue_at(gate, pc);
+        }
     }
 }

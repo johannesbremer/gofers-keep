@@ -1,8 +1,10 @@
 # A platform for the nucleus
 
-Proposal of 2026-11-20, for review. Nothing in this document is built or
-proven. Where it says how gVisor works, that is from reading the source of
-its `go` branch (commit `6010e08`), not from running it.
+Design of 2026-11-20. The five decisions below were agreed that day, as
+recommended. Of the [order of work](#order-of-work), step 1 is done;
+nothing else in this document is built or proven. Where it says how gVisor
+works, that is from reading the source of its `go` branch (commit
+`6010e08`), not from running it.
 
 ## What a platform is
 
@@ -80,8 +82,9 @@ or a virtual machine. Here an address space is a second sandbox, and
    covers it. For the platform I propose: a pinned commit of the `go`
    branch, fetched by Nix; our changes as patch files in this repository;
    built with the Go of the Nix shell; the binary run only inside the
-   sandbox. This goes beyond your rule for the gVisor clone ("read it, don't
-   build or run anything from it"), so I ask before doing it.
+   sandbox. This replaces the earlier rule for gVisor ("read it, don't
+   build or run anything from it"). The clone in `~/src/gvisor` stays
+   untouched.
 
 ## How it works
 
@@ -184,10 +187,10 @@ Two things have to be better than they are:
 
 - **Exact registers.** After the Sentry has mapped the page, the
   instruction runs again. So at a fault the guest's registers must be as
-  they were before the instruction, in every case. Today they are not in
-  every case (a pair of loads whose second one faults, for example). The
+  they were before the instruction, in every case. (Done in step 1; they
+  were not for a pair of loads whose second one faults, for example.) The
   rule for the translator: within the code for one guest instruction, every
-  access to memory comes before any change to a guest register. gVisor
+  load that can fault comes before any change to a guest register. gVisor
   relies on the same thing for itself: its copy routines touch application
   memory and recover from a fault in a signal handler that rewrites the
   registers.
@@ -307,9 +310,13 @@ out.
 
 Each step ends with a test in the repository, and none needs the next.
 
-1. **Exact faults.** Translator and supervisor only. Test: a C program
-   whose `SIGSEGV` handler maps the missing page and returns, for every
-   form of load and store, and a store to a read-only page.
+1. **Exact faults.** Done. Translator and supervisor only. Test: a C
+   program whose `SIGSEGV` handler maps the missing page and returns, for
+   every form of load and store and for a call into a missing page
+   (`guest/musl/restart.c`). The store to a read-only page waits for
+   step 2, which brings read-only memory. Found on the way: translations
+   outlived their memory, so they are now dropped when it is unmapped or
+   mapped anew.
 2. **Memory objects.** `map_object` with its proof, the host layer on
    macOS, the memfd calls. Test: a program maps an object twice and sees a
    store at both addresses.

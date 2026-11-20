@@ -192,6 +192,22 @@ fn a_fault_is_a_signal_for_the_guest() {
     );
 }
 
+/// A handler that gives the missing memory and returns makes the
+/// instruction run again. For that the registers at the fault have to be
+/// as they were before the instruction, for every kind of load and store,
+/// also when half of it was done, and for a jump to where no code is.
+#[test]
+fn an_instruction_runs_again_after_a_fault() {
+    assert_eq!(
+        run("restart"),
+        (
+            Some(0),
+            "47 of 47 instructions ran again after a fault, as if there had been none\n".into(),
+            String::new()
+        )
+    );
+}
+
 /// Go turns the fault of a nil pointer into a panic that the program
 /// recovers from.
 #[test]

@@ -146,7 +146,7 @@ fn in_host(r: u32) -> bool {
 }
 
 /// The longest run of guest instructions in one block.
-const MAX_BLOCK: usize = 32;
+pub const MAX_BLOCK: usize = 32;
 
 // Host registers with a fixed role.
 const T0: u32 = 16; // scratch
@@ -441,6 +441,22 @@ impl Out {
         }
     }
 
+    /// Try the load of `1 << size` bytes at `[x26, #off]` and drop what it
+    /// gives. An instruction that loads more than once tries its last load
+    /// first. All its bytes lie on the pages of its first and its last
+    /// byte, so once the last and the first load went through, none of its
+    /// loads faults: a fault comes before the instruction has changed any
+    /// register of the guest, and the instruction can run again.
+    fn probe(&mut self, size: u32, off: u32) {
+        self.emit(0x3940_0000 | size << 30 | (off >> size) << 10 | RA << 5 | T0);
+    }
+
+    /// As `probe`, for the last load of `vaccess` with the same `scale` and
+    /// `off`.
+    fn vprobe(&mut self, scale: u32, off: u32) {
+        self.probe(scale.min(3), if scale == 4 { off + 8 } else { off });
+    }
+
     /// Give SIMD register `v` the 128-bit value `hi:lo`.
     fn vset(&mut self, v: u32, lo: u64, hi: u64) {
         for (half, value) in [(0, lo), (8, hi)] {
@@ -554,7 +570,14 @@ pub fn translate_block(
     for _ in 0..MAX_BLOCK {
         starts.push(o.words.len() as u32);
         let Some(w) = read(pc) else {
-            unsupported(&mut o, pc);
+            // No memory here. After other instructions, leave that to the
+            // block that starts here, so that the guest may get the memory
+            // in the meantime.
+            if starts.len() == 1 {
+                unsupported(&mut o, pc);
+            } else {
+                o.exit_to(pc);
+            }
             return (o.words, starts);
         };
         if !instruction(&mut o, pc, w) {
@@ -845,6 +868,9 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
             o.add_imm(T1, b, imm);
             o.guard(T1);
         }
+        if k != Kind::Store {
+            o.probe(size, step);
+        }
         o.access(k, size, rd, RA, 0);
         o.access(k, size, rt2, RA, step);
         if pre {
@@ -882,6 +908,9 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
             let b = o.base(rn, T1);
             o.add_imm(T1, b, (fld(w, 10, 12) << scale) as i64);
             o.guard(T1);
+            if is_load && scale == 4 {
+                o.vprobe(scale, 0);
+            }
             o.vaccess(is_load, scale, rd, 0);
             return true;
         }
@@ -892,8 +921,12 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         let imm = sign_extend(fld(w, 12, 9), 9);
         let (pre, post) = (fld(w, 10, 2) == 3, fld(w, 10, 2) == 1);
         let b = o.base(rn, T1);
+        let probe = is_load && scale == 4;
         if post {
             o.guard(b);
+            if probe {
+                o.vprobe(scale, 0);
+            }
             o.vaccess(is_load, scale, rd, 0);
             let b = o.base(rn, T1);
             o.add_imm(T1, b, imm);
@@ -901,6 +934,9 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         } else {
             o.add_imm(T1, b, imm);
             o.guard(T1);
+            if probe {
+                o.vprobe(scale, 0);
+            }
             o.vaccess(is_load, scale, rd, 0);
             if pre {
                 o.set_base(rn, T1);
@@ -916,6 +952,9 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         let m = o.read31(rm, R31::Zr, T0);
         o.emit(0x8B20_0000 | m << 16 | fld(w, 13, 3) << 13 | shift << 10 | b << 5 | T1);
         o.guard(T1);
+        if is_load && scale == 4 {
+            o.vprobe(scale, 0);
+        }
         o.vaccess(is_load, scale, rd, 0);
         return true;
     }
@@ -932,6 +971,9 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         } else {
             o.add_imm(T1, b, imm);
             o.guard(T1);
+        }
+        if is_load {
+            o.vprobe(scale, 1 << scale);
         }
         o.vaccess(is_load, scale, rd, 0);
         o.vaccess(is_load, scale, rt2, 1 << scale);
@@ -950,6 +992,9 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         let from = pc.wrapping_add((sign_extend(fld(w, 5, 19), 19) * 4) as u64);
         o.mov_imm(T1, from);
         o.guard(T1);
+        if fld(w, 30, 2) == 2 {
+            o.vprobe(4, 0);
+        }
         o.vaccess(true, 2 + fld(w, 30, 2), rd, 0);
         return true;
     }

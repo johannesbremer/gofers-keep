@@ -490,6 +490,15 @@ machine at hand.
      of the registers the sandbox relies on. Go's nil-pointer panics work
      with this.
 
+   - **A faulting instruction can run again.** At a fault the guest's
+     registers are as they were before the instruction, for every form of
+     load and store, and a jump to where no memory is counts as a fault
+     of the instruction there. A handler that maps the page and returns
+     makes the instruction run again. This is what a kernel in the sandbox
+     needs to give memory on demand, and the first step of
+     [PLATFORM.md](PLATFORM.md). Translations are dropped when their
+     memory is unmapped or mapped anew.
+
    - **The gVisor Sentry starts.** The Sentry of gVisor (its `go` branch,
      compiled with the Go of the Nix shell, 48 MB) loads into the 4 GiB
      region and gets through its start-up: the Go runtime and the
@@ -515,8 +524,8 @@ machine at hand.
      ones gVisor has (systrap, KVM, ptrace) use host facilities that do
      not exist here. A platform for the nucleus runs the application in
      another region and comes back for its system calls and faults. This
-     is new Go code inside gVisor and a second sandbox. A design is
-     written and waits for review: [PLATFORM.md](PLATFORM.md).
+     is new Go code inside gVisor and a second sandbox. The design is
+     [PLATFORM.md](PLATFORM.md), agreed on 2026-11-20.
    - The container's description and file system. The Sentry gets its
      configuration, a control socket and its file systems as descriptors
      from the process that starts it, and files from a second process (the

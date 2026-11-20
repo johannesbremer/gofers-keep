@@ -114,7 +114,7 @@ fn run(g: &mut Gate<Page>, w: u32, v: [u64; 3]) -> u64 {
         assert!(g.write(vslot(1 + i as u32), *x));
         assert!(g.write(vslot(1 + i as u32) + 8, 0));
     }
-    assert!(emulate(g, w).is_some(), "{w:#010x} is not emulated");
+    assert!(emulate(g, w).is_ok(), "{w:#010x} is not emulated");
     assert_eq!(
         g.read(vslot(0) + 8),
         Some(0),
@@ -209,21 +209,21 @@ fn conversions_and_compares_are_the_machines() {
             (0x1E79_0020, a as u32 as u64),
         ] {
             run(&mut g, 0x1E60_4020, v);
-            assert!(emulate(&mut g, w).is_some());
+            assert!(emulate(&mut g, w).is_ok());
             assert_eq!(g.read(slot(0)), Some(want), "{w:#x} of {a:e}");
         }
         // scvtf d0, x1; ucvtf d0, x1; scvtf s0, w1
         let x = rng.next() >> (rng.next() % 64);
         assert!(g.write(slot(1), x));
-        assert!(emulate(&mut g, 0x9E62_0020).is_some());
+        assert!(emulate(&mut g, 0x9E62_0020).is_ok());
         assert_eq!(g.read(vslot(0)), Some((x as i64 as f64).to_bits()));
-        assert!(emulate(&mut g, 0x9E63_0020).is_some());
+        assert!(emulate(&mut g, 0x9E63_0020).is_ok());
         assert_eq!(g.read(vslot(0)), Some((x as f64).to_bits()));
-        assert!(emulate(&mut g, 0x1E22_0020).is_some());
+        assert!(emulate(&mut g, 0x1E22_0020).is_ok());
         assert_eq!(g.read(vslot(0)), Some((x as i32 as f32).to_bits() as u64));
         // fcmp d1, d2
         run(&mut g, 0x1E60_4020, v);
-        assert!(emulate(&mut g, 0x1E62_2020).is_some());
+        assert!(emulate(&mut g, 0x1E62_2020).is_ok());
         let want = if a.is_nan() || b.is_nan() {
             0b0011
         } else if a == b {

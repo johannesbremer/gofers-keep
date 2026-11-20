@@ -19,6 +19,19 @@ use translator::{CTX_FLAGS, CTX_SP, slot, vslot};
 /// The guest thread as the stubs left it in the context block.
 struct Cpu<'a, H: Host> {
     gate: &'a mut Gate<H>,
+    /// The guest address at which the instruction reached for memory that
+    /// is not there.
+    fault: Option<u64>,
+}
+
+/// Why an instruction was not emulated.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Trouble {
+    /// It is not known here.
+    Unknown,
+    /// It reaches for memory at this guest address, and the guest has none
+    /// there. No register has changed.
+    Fault(u64),
 }
 
 /// What a register field of value 31 means.
@@ -90,16 +103,24 @@ impl<H: Host> Cpu<'_, H> {
     }
 
     /// Bytes of guest memory. A guest address is its low 32 bits, as in
-    /// translated code.
-    fn load(&self, addr: u64, buf: &mut [u8]) -> Option<()> {
+    /// translated code. Where there is no memory, the address is noted.
+    fn load(&mut self, addr: u64, buf: &mut [u8]) -> Option<()> {
         for (i, b) in buf.iter_mut().enumerate() {
             let a = addr.wrapping_add(i as u64) & 0xFFFF_FFFF;
             // The gate reads eight bytes: at the end of memory, take the
             // byte from the eight that end there.
-            *b = match self.gate.read(a) {
-                Some(v) => v as u8,
-                None => (self.gate.read(a.checked_sub(7)?)? >> 56) as u8,
+            let got = match self.gate.read(a) {
+                Some(v) => Some(v as u8),
+                None => a
+                    .checked_sub(7)
+                    .and_then(|low| self.gate.read(low))
+                    .map(|v| (v >> 56) as u8),
             };
+            let Some(got) = got else {
+                self.fault = Some(a);
+                return None;
+            };
+            *b = got;
         }
         Some(())
     }
@@ -109,13 +130,18 @@ impl<H: Host> Cpu<'_, H> {
             let a = addr.wrapping_add(i as u64) & 0xFFFF_FFFF;
             let done = match self.gate.read(a) {
                 Some(v) => self.gate.write(a, v & !0xFF | *b as u64),
-                None => {
-                    let low = a.checked_sub(7)?;
-                    let v = self.gate.read(low)?;
-                    self.gate.write(low, v & !(0xFF << 56) | (*b as u64) << 56)
-                }
+                None => match a
+                    .checked_sub(7)
+                    .and_then(|low| Some((low, self.gate.read(low)?)))
+                {
+                    Some((low, v)) => self.gate.write(low, v & !(0xFF << 56) | (*b as u64) << 56),
+                    None => false,
+                },
             };
-            done.then_some(())?;
+            if !done {
+                self.fault = Some(a);
+                return None;
+            }
         }
         Some(())
     }
@@ -855,20 +881,24 @@ fn structure<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
         if fld(w, 21, 1) != 0 {
             return None;
         }
+        total = count as usize * bytes;
+        // All of memory first, then the registers: where there is no
+        // memory, no register has changed.
+        let mut all = [0u8; 64];
+        if is_load {
+            cpu.load(base, &mut all[..total])?;
+        }
         for k in 0..count {
-            let (r, at) = (
-                (rt + k) % 32,
-                base.wrapping_add((k as usize * bytes) as u64),
-            );
+            let (r, at) = ((rt + k) % 32, k as usize * bytes);
             if is_load {
                 let mut v = [0u8; 16];
-                cpu.load(at, &mut v[..bytes])?;
+                v[..bytes].copy_from_slice(&all[at..at + bytes]);
                 cpu.set_vec(r, v, bytes)?;
             } else {
-                cpu.store(at, &cpu.vec(r)?[..bytes])?;
+                let v = cpu.vec(r)?;
+                cpu.store(base.wrapping_add(at as u64), &v[..bytes])?;
             }
         }
-        total = count as usize * bytes;
     } else {
         let (replicate, opcode, s) = (fld(w, 21, 1), fld(w, 13, 3), fld(w, 12, 1));
         if opcode >= 0b110 {
@@ -878,19 +908,17 @@ fn structure<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
             }
             let count = 1 + 2 * (opcode - 0b110) + replicate;
             let esize = 1usize << size;
-            for k in 0..count {
-                let mut e = [0u8; 8];
-                cpu.load(
-                    base.wrapping_add((k as usize * esize) as u64),
-                    &mut e[..esize],
-                )?;
+            total = count as usize * esize;
+            let mut all = [0u8; 32];
+            cpu.load(base, &mut all[..total])?;
+            for k in 0..count as usize {
+                let e = &all[k * esize..(k + 1) * esize];
                 let mut v = [0u8; 16];
                 for i in 0..bytes / esize {
-                    v[i * esize..(i + 1) * esize].copy_from_slice(&e[..esize]);
+                    v[i * esize..(i + 1) * esize].copy_from_slice(e);
                 }
-                cpu.set_vec((rt + k) % 32, v, bytes)?;
+                cpu.set_vec((rt + k as u32) % 32, v, bytes)?;
             }
-            total = count as usize * esize;
         } else {
             // ld1, st1 of one lane
             if replicate != 0 {
@@ -910,7 +938,8 @@ fn structure<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
                 cpu.load(base, &mut v[at..at + esize])?;
                 cpu.set_v(rt, u128::from_le_bytes(v))?;
             } else {
-                cpu.store(base, &v[at..at + esize])?;
+                let e = v;
+                cpu.store(base, &e[at..at + esize])?;
             }
             total = esize;
         }
@@ -927,18 +956,24 @@ fn structure<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
 }
 
 /// Emulate the guest instruction `w` on the guest thread in the context
-/// block. `None` if this does not know the instruction, or the guest has
-/// no memory where it reaches.
-pub fn emulate<H: Host>(gate: &mut Gate<H>, w: u32) -> Option<()> {
-    let mut cpu = Cpu { gate };
+/// block.
+pub fn emulate<H: Host>(gate: &mut Gate<H>, w: u32) -> Result<(), Trouble> {
+    let mut cpu = Cpu { gate, fault: None };
     // Scalar floating point: 0 0 0 1 1 1 1 0 in bits 31 to 24, bit 30 free
     // for the conversions.
-    if (w & 0x5F00_0000 == 0x1E00_0000 && fld(w, 21, 1) == 1) || w & 0x5F00_0000 == 0x1F00_0000 {
-        return scalar(&mut cpu, w);
+    let done = if (w & 0x5F00_0000 == 0x1E00_0000 && fld(w, 21, 1) == 1)
+        || w & 0x5F00_0000 == 0x1F00_0000
+    {
+        scalar(&mut cpu, w)
+    } else if w & 0xBE00_0000 == 0x0C00_0000 {
+        // SIMD loads and stores of structures.
+        structure(&mut cpu, w)
+    } else {
+        vector(&mut cpu, w)
+    };
+    match (done, cpu.fault) {
+        (Some(()), _) => Ok(()),
+        (None, Some(addr)) => Err(Trouble::Fault(addr)),
+        (None, None) => Err(Trouble::Unknown),
     }
-    // SIMD loads and stores of structures.
-    if w & 0xBE00_0000 == 0x0C00_0000 {
-        return structure(&mut cpu, w);
-    }
-    vector(&mut cpu, w)
 }
