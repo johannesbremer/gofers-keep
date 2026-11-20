@@ -553,8 +553,7 @@ machine at hand.
        supervisor has a small built-in table of such files.
      - Arguments and an environment for the program.
 
-   What starting a container needs beyond that (`sentry boot`), none of it
-   there yet:
+   What starting a container needs beyond that, none of it there yet:
    - A platform: the part of the Sentry that runs application code. The
      ones gVisor has (systrap, KVM, ptrace) use host facilities that do
      not exist here. A platform for the nucleus runs the application in

@@ -253,8 +253,8 @@ inductive Handling {H : Type} (bs : List (Box H)) : Memory → Memory → Prop w
 
 /-- What a run is about: the host layer and the memory it stands for, the
 layout, the machine, the handler's address, where `sp` points while
-sandboxed code runs, the values the prologue saved, and the other
-sandboxes of the tenant. -/
+sandboxed code runs, the values the prologue saved, the other sandboxes of
+the tenant, and memory as it was at the call of the prologue. -/
 structure World (H : Type) where
   inst : Host H
   mem : H → Memory
@@ -264,6 +264,7 @@ structure World (H : Type) where
   F : BitVec 64
   vals : Nat → BitVec 64
   others : List (Box H)
+  m0 : Memory
 
 namespace World
 
@@ -283,6 +284,13 @@ def box : Box H := ⟨W.inst, W.mem, W.L, W.Hd⟩
 
 /-- All sandboxes of the tenant. -/
 def all : List (Box H) := W.box :: W.others
+
+/-- Memory outside the tenant is as it was at the call of the prologue:
+every byte that is no byte of a sandbox of the tenant, and not one of the
+176 bytes of the nucleus's stack. -/
+def Kept (m : Memory) : Prop :=
+  ∀ a : BitVec 64, (∀ B ∈ W.all, ¬ Foot B.L a.toNat) →
+    (∀ i, i < 176 → a ≠ W.F + BitVec.ofNat 64 i) → m.cells a = W.m0.cells a
 
 /-- What is assumed of a world.
 
@@ -389,7 +397,8 @@ end World
 to the way out: `sp` at the lowest 16 of the 176 bytes of stack, the host's
 registers saved above them, the layout's permissions, a code cache with
 only what may be there, and the nucleus's page and the entry slot in
-place. And the other sandboxes of the tenant are set up. -/
+place. The other sandboxes of the tenant are set up. And memory outside
+the tenant is as it was at the call of the prologue. -/
 structure Base {H : Type} (W : World H) (t : State) : Prop where
   sp : t.sp = W.F
   mem : MemOk W.L t.mem
@@ -399,6 +408,7 @@ structure Base {H : Type} (W : World H) (t : State) : Prop where
   stack : StackAt W.F 176 t.mem
   saved : SavedAt W.F W.vals t.mem
   others : ∀ B ∈ W.others, Setup W.prog B.L B.Hd t.mem
+  kept : W.Kept t.mem
 
 /-- Every sandbox of the tenant is set up. -/
 theorem Base.all {H : Type} {W : World H} {t : State} (hb : Base W t) :
@@ -420,7 +430,7 @@ theorem Base.congr {H : Type} {W : World H} (hW : W.Ok) {t t' : State} (hb : Bas
       t.mem.cells (W.F + BitVec.ofNat 64 i) :=
     fun i hi => hcells _ (hW.outF i hi).1 (hW.outF i hi).2
   refine ⟨hsp, hmem, hcode, hb.page.congr fun i hi => hcells _ (hW.outE i hi).1 (hW.outE i hi).2,
-    hb.slot.congr hslot, hb.stack.congr hF, fun i hi => ?_, fun B hB => ?_⟩
+    hb.slot.congr hslot, hb.stack.congr hF, fun i hi => ?_, fun B hB => ?_, fun a ha hf => ?_⟩
   · rw [← hb.saved i hi]
     refine SfiArm64.read64_congr fun k hk => ?_
     rw [SfiArm64.add_ofNat_add]
@@ -428,6 +438,9 @@ theorem Base.congr {H : Type} {W : World H} (hW : W.Ok) {t t' : State} (hb : Bas
   · -- another sandbox is the same place or lies apart
     exact (hb.others B hB).keep hW.outE (hW.others B hB).placed.fits (hW.others B hB).below
       (hW.rel (W.other_mem hB) W.box_mem) hcells hmem hcode hslot
+  · -- a byte outside the tenant is outside this sandbox
+    exact (hcells a (fun hc => ha W.box W.box_mem (foot_of_code hc))
+      (fun hr => ha W.box W.box_mem (foot_of_region hr))).trans (hb.kept a ha hf)
 
 /-- A store into the 16 bytes at `sp` keeps `Base`. -/
 theorem Base.store {H : Type} {W : World H} (hW : W.Ok) {t t' : State} (hb : Base W t)
@@ -445,7 +458,7 @@ theorem Base.store {H : Type} {W : World H} (hW : W.Ok) {t t' : State} (hb : Bas
     rw [heq, hb.stack.rw k hk] at h1
     exact absurd h1 (by decide)
   refine ⟨hsp, hm ▸ hmem, hm ▸ hcode, hb.page.congr_stack hb.stack hrest, hb.slot.congr hslot,
-    ?_, fun i hi => ?_, fun B hB => ?_⟩
+    ?_, fun i hi => ?_, fun B hB => ?_, fun a ha hf => (hrest a hf).trans (hb.kept a ha hf)⟩
   · rw [hm]; exact hb.stack.store _ _
   · rw [hm, ← hb.saved i hi]
     exact SfiArm64.slot_read_other hb.stack.fits _ (x := 0) v (by omega) (by omega) (by omega)
@@ -479,10 +492,10 @@ inductive Milestone {H : Type} (W : World H) : State → Prop where
       (hlr : greg c 30 = W.E + 16#64) (hrb : (greg c Sfi.RB).toNat = W.L.base)
       (hrc : (greg c Sfi.RC).toNat = W.L.codeBase) (hra : Sfi.validAddr W.L (greg c Sfi.RA).toNat)
       (hrs : Sfi.validAddr W.L (greg c Sfi.RS).toNat) : Milestone W c
-  /-- The machine is back in the host, and every sandbox of the tenant is
-  set up. -/
-  | done {d : State} (h : Done W d) (hset : ∀ B ∈ W.all, Setup W.prog B.L B.Hd d.mem) :
-      Milestone W d
+  /-- The machine is back in the host, every sandbox of the tenant is set
+  up, and memory outside the tenant is as it was. -/
+  | done {d : State} (h : Done W d) (hset : ∀ B ∈ W.all, Setup W.prog B.L B.Hd d.mem)
+      (hkept : W.Kept d.mem) : Milestone W d
 
 /-- At a milestone, or on the nucleus's page and on the way to one by
 machine steps alone. -/
@@ -561,7 +574,7 @@ theorem within_40 {E a : BitVec 64} (h : Within E 40 a) : Within E 180 a := by
 theorem Base.of_eq {H : Type} {W : World H} {t t' : State} (hb : Base W t) (hsp : t'.sp = t.sp)
     (hmem : t'.mem = t.mem) : Base W t' :=
   ⟨hsp.trans hb.sp, hmem ▸ hb.mem, hmem ▸ hb.code, hmem ▸ hb.page, hmem ▸ hb.slot,
-    hmem ▸ hb.stack, hmem ▸ hb.saved, fun B hB => hmem ▸ hb.others B hB⟩
+    hmem ▸ hb.stack, hmem ▸ hb.saved, fun B hB => hmem ▸ hb.others B hB, hmem ▸ hb.kept⟩
 
 /-- One instruction of sandboxed code: the sandbox theorem. The state after
 it is a milestone again, and the step is confined. -/
@@ -600,7 +613,7 @@ theorem exit_done {H : Type} {W : World H} {e : State} (hrun : e.status = .Runni
   obtain ⟨d, hst, hdrun, hdpc, hdsp, hdmem, hreg, -, hv⟩ :=
     SfiArm64.exit_run hrun hpc hb.page.exit hb.sp hb.stack
   refine ⟨d, hst.mono fun a h => h.shift (x := 40) (by omega), .done ⟨hdrun, ?_, hdsp, ?_, ?_⟩
-    fun B hB => by rw [hdmem]; exact hb.all B hB⟩
+    (fun B hB => by rw [hdmem]; exact hb.all B hB) (by rw [hdmem]; exact hb.kept)⟩
   · rw [hdpc]; exact hb.saved 11 (by omega)
   · intro k h19 hk
     rw [hreg k h19 hk]
@@ -643,7 +656,9 @@ theorem handler_base {H : Type} {W : World H} (hW : W.Ok) {c r : State}
       c.mem.cells (W.F + BitVec.ofNat 64 i) :=
     fun i hi => hcells _ fun B hB => hW.frame_free hB hi
   refine ⟨hh.sp.trans hb.sp, hown.mem, hown.code, hown.page, hown.slot, hb.stack.congr hF,
-    fun i hi => ?_, fun B hB => hset B (W.other_mem hB)⟩
+    fun i hi => ?_, fun B hB => hset B (W.other_mem hB), fun a ha hf =>
+      (hcells a fun B hB => ⟨fun hc => ha B hB (foot_of_code hc),
+        fun hr => ha B hB (foot_of_region hr)⟩).trans (hb.kept a ha hf)⟩
   rw [← hb.saved i hi]
   refine SfiArm64.read64_congr fun k hk => ?_
   rw [SfiArm64.add_ofNat_add]
@@ -726,7 +741,7 @@ theorem move_good {H : Type} {W : World H} (hW : W.Ok) {t t' : State} (hg : Good
       | handler _ hpc _ _ _ _ _ _ =>
         rw [hpc] at hat
         exact absurd hat (by simp [hW.handler.1, hW.handler.2])
-      | done hd _ =>
+      | done hd _ _ =>
         rw [hd.pc] at hat
         exact absurd hat (by simp [hW.ret.1, hW.ret.2.1])
     · exact ⟨u, hrest, hmile⟩
@@ -740,7 +755,7 @@ theorem move_good {H : Type} {W : World H} (hW : W.Ok) {t t' : State} (hg : Good
       | stopped hst hinv hb =>
         exact ⟨_, .refl _, .stopped hst (SfiArm64.host_inv hinv v) (hb.of_eq rfl rfl)⟩
       | handler _ hpc _ _ _ _ _ _ => rw [hpc] at hin; exact absurd hin hW.handler.1
-      | done hd _ => rw [hd.pc] at hin; exact absurd hin hW.ret.1
+      | done hd _ _ => rw [hd.pc] at hin; exact absurd hin hW.ret.1
   | share hin m hcells =>
     have hfits := hW.placed.fits
     cases hpath with
@@ -761,7 +776,7 @@ theorem move_good {H : Type} {W : World H} (hW : W.Ok) {t t' : State} (hg : Good
       | stopped hst hinv hb =>
         exact ⟨_, .refl _, .stopped hst (keep hinv hb).1 (keep hinv hb).2⟩
       | handler _ hpc _ _ _ _ _ _ => rw [hpc] at hin; exact absurd hin hW.handler.1
-      | done hd _ => rw [hd.pc] at hin; exact absurd hin hW.ret.1
+      | done hd _ _ => rw [hd.pc] at hin; exact absurd hin hW.ret.1
   | fault hst hin =>
     cases hpath with
     | step _ h1 _ => exact absurd (Step.running h1) hst
@@ -770,7 +785,7 @@ theorem move_good {H : Type} {W : World H} (hW : W.Ok) {t t' : State} (hg : Good
       | sandbox hrun _ _ => exact absurd hrun hst
       | stopped _ _ hb => exact exit_done rfl rfl (hb.of_eq rfl rfl)
       | handler hrun _ _ _ _ _ _ _ => exact absurd hrun hst
-      | done hd _ => exact absurd hd.run hst
+      | done hd _ _ => exact absurd hd.run hst
   | refault hst hin hl hres =>
     rename_i g target a
     cases hpath with
@@ -788,7 +803,7 @@ theorem move_good {H : Type} {W : World H} (hW : W.Ok) {t t' : State} (hg : Good
           ⟨hinv.rb, hinv.rc, hinv.ra, hinv.rs, hinv.rt, hinv.lr, hv, hinv.mem, hinv.code⟩
           (hb.of_eq rfl rfl)⟩
       | handler hrun _ _ _ _ _ _ _ => exact absurd hrun hst
-      | done hd _ => exact absurd hd.run hst
+      | done hd _ _ => exact absurd hd.run hst
   | resume hpc hrun hh hl hres hx0 =>
     cases hpath with
     | step hp _ _ => rw [hpc] at hp; exact absurd hp hW.handler.2
@@ -801,7 +816,7 @@ theorem move_good {H : Type} {W : World H} (hW : W.Ok) {t t' : State} (hg : Good
       | stopped hst _ _ => exact absurd hrun hst
       | handler _ _ hb hlr hrb hrc hra hrs =>
         exact handler_resume hW hb hlr hrb hrc hra hrs hh hl hres hx0
-      | done hd _ => exact absurd (hd.pc.symm.trans hpc) hW.ret.2.2
+      | done hd _ _ => exact absurd (hd.pc.symm.trans hpc) hW.ret.2.2
   | leave hpc hrun hh hx0 =>
     cases hpath with
     | step hp _ _ => rw [hpc] at hp; exact absurd hp hW.handler.2
@@ -813,7 +828,7 @@ theorem move_good {H : Type} {W : World H} (hW : W.Ok) {t t' : State} (hg : Good
         exact absurd this hW.handler.1
       | stopped hst _ _ => exact absurd hrun hst
       | handler _ _ hb hlr _ _ _ _ => exact handler_leave hW hb hlr hh hx0
-      | done hd _ => exact absurd (hd.pc.symm.trans hpc) hW.ret.2.2
+      | done hd _ _ => exact absurd (hd.pc.symm.trans hpc) hW.ret.2.2
 
 /-- Every state of a run from a good state is good. -/
 theorem run_good {H : Type} {W : World H} (hW : W.Ok) {s t : State} (hg : Good W s)
@@ -836,7 +851,7 @@ theorem Good.pc {H : Type} {W : World H} {t : State} (hg : Good W t) :
     | sandbox _ hinv _ => exact Or.inr (Or.inl ⟨hinv.pc.1, hinv.pc.2.1⟩)
     | stopped _ hinv _ => exact Or.inr (Or.inl ⟨hinv.pc.1, hinv.pc.2.1⟩)
     | handler _ hpc _ _ _ _ _ _ => exact Or.inr (Or.inr (Or.inl hpc))
-    | done hd _ => exact Or.inr (Or.inr (Or.inr hd))
+    | done hd _ _ => exact Or.inr (Or.inr (Or.inr hd))
 
 /-- While sandboxed code runs, the invariant of the sandbox theorem holds,
 and `sp` is on the nucleus's stack. -/
@@ -851,7 +866,7 @@ theorem Good.sandbox {H : Type} {W : World H} (hW : W.Ok) {t : State} (hg : Good
     | sandbox _ hinv hb => exact ⟨hinv, hb⟩
     | stopped hst _ _ => exact absurd hrun hst
     | handler _ hpc _ _ _ _ _ _ => rw [hpc] at hin; exact absurd hin hW.handler.1
-    | done hd _ => rw [hd.pc] at hin; exact absurd hin hW.ret.1
+    | done hd _ _ => rw [hd.pc] at hin; exact absurd hin hW.ret.1
 
 /-- An instruction of sandboxed code changes no byte and no permission
 outside the tenant's region, and neither `x18` nor `sp`. -/
@@ -879,7 +894,7 @@ theorem Good.returned {H : Type} {W : World H} (hW : W.Ok) {t : State} (hg : Goo
       rw [hpc] at this
       exact absurd this hW.ret.1
     | handler _ hpc' _ _ _ _ _ _ => exact absurd (hpc.symm.trans hpc') hW.ret.2.2
-    | done hd _ => exact hd
+    | done hd _ _ => exact hd
 
 /-! ## The start -/
 
@@ -889,7 +904,7 @@ that is set up, for this sandbox and for the others. Then the state is good: the
 the start code and arrives in sandboxed code with the invariant. -/
 theorem start_good {H : Type} {W : World H} (hW : W.Ok) {s0 : State}
     (hrun : s0.status = .Running) (hpc : s0.pc = W.E + 104#64) (hsp : s0.sp = W.F + 176#64)
-    (hstack : StackAt W.F 176 s0.mem) (hvals : W.vals = saved s0)
+    (hstack : StackAt W.F 176 s0.mem) (hvals : W.vals = saved s0) (hm0 : W.m0 = s0.mem)
     (hmem : MemOk W.L s0.mem) (hcode : CodeOk W.progS W.L s0.mem)
     (hpage : PageAt W.prog W.E W.Hd s0.mem) (hslot : SlotAt W.prog W.S s0.mem)
     (hothers : ∀ B ∈ W.others, Setup W.prog B.L B.Hd s0.mem)
@@ -916,7 +931,8 @@ theorem start_good {H : Type} {W : World H} (hW : W.Ok) {s0 : State}
       hcode.of_code hW.placed.fits codeB, hpaget,
       hslot.congr fun i hi => codeB _ (hW.slot_inCode hi), hstackt, hvals ▸ hsaved,
       fun B hB => (hothers B hB).congr (hW.others B hB).placed.fits fun a ha =>
-        hrest a fun i hi heq => hW.frame_out hB hi (heq ▸ ha)⟩
+        hrest a fun i hi heq => hW.frame_out hB hi (heq ▸ ha),
+      fun a _ hf => (hrest a hf).trans (by rw [hm0])⟩
   refine ⟨t, hst, .sandbox hrunt ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, base.mem, base.code⟩ base⟩
   · rw [hb, h4]; simpa using hr.rb
   · rw [hc, h3]; simpa using hr.rc
@@ -932,7 +948,7 @@ theorem start_good {H : Type} {W : World H} (hW : W.Ok) {s0 : State}
 tenant so far. -/
 def worldOf {H : Type} (inst : Host H) (mem : H → Memory) (L : Sfi.Layout) (prog : Program)
     (handler : U64) (F : BitVec 64) (s0 : State) : World H :=
-  ⟨inst, mem, L, prog, handler.bv, F, saved s0, []⟩
+  ⟨inst, mem, L, prog, handler.bv, F, saved s0, [], s0.mem⟩
 
 /-- A whole run, from the Rust.
 
@@ -1000,7 +1016,7 @@ theorem keep_run {H : Type} {inst : Host H} {mem : H → Memory} (hs : SetupOk i
   have hstartok := start_spec inst (hlay ▸ hl) hp sp target
   rw [hstart] at hstartok
   simp only [WP.spec_ok] at hstartok
-  exact start_good hW hrun hpc hsp hstack rfl
+  exact start_good hW hrun hpc hsp hstack rfl rfl
     (hmem ▸ hready.mem.of_outside hp.fits hperm) (hmem ▸ hcode)
     (hmem ▸ (hready.page.page hn).congr fun i hi =>
       hcells _ (hready.outside i hi).1 (hready.outside i hi).2)
@@ -1020,6 +1036,40 @@ theorem done_host {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layou
   · rw [hd.regs k h19 (by omega)]
     simp only [worldOf, saved, show k - 19 < 12 by omega, ↓reduceIte,
       show 19 + (k - 19) = k by omega]
+
+/-! ## Memory outside the tenant -/
+
+/-- Nothing outside the tenant changes. Whenever the machine is in
+sandboxed code, at the handler, or back in the host, every byte that is no
+byte of a sandbox of the tenant and not one of the 176 bytes of the
+nucleus's stack is as it was at the call of the prologue, contents and
+permission.
+
+This is one statement about everything a run does to memory: the
+instructions of sandboxed code, the nucleus's own instructions, whatever
+the handler calls on the gates, and memory that is at more than one place.
+It is about the states between the stretches of the nucleus's own code;
+inside such a stretch the machine is on its way to a state it holds for
+(`Good`). -/
+theorem Good.kept {H : Type} {W : World H} (hW : W.Ok) {t : State} (hg : Good W t)
+    (hat : inCode W.L t.pc.toNat ∨ t.pc = W.Hd ∨ t.pc = W.vals 11) : W.Kept t.mem := by
+  obtain ⟨u, hpath, hmile⟩ := hg
+  cases hpath with
+  | step hp _ _ =>
+    rcases hat with h | h | h
+    · exact absurd h (hW.page_not_code hp)
+    · rw [h] at hp; exact absurd hp hW.handler.2
+    · rw [h] at hp; exact absurd hp hW.ret.2.1
+  | refl =>
+    cases hmile with
+    | sandbox _ _ hb => exact hb.kept
+    | stopped _ _ hb => exact hb.kept
+    | handler _ _ hb _ _ _ _ _ => exact hb.kept
+    | done _ _ hk => exact hk
+
+/-- info: 'CheckerProof.Good.kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Good.kept
 
 /-! ## Several sandboxes, one run after another -/
 
@@ -1041,7 +1091,7 @@ theorem Good.done_setup {H : Type} {W : World H} (hW : W.Ok) {t : State} (hg : G
       rw [hpc] at this
       exact absurd this hW.ret.1
     | handler _ hpc' _ _ _ _ _ _ => exact absurd (hpc.symm.trans hpc') hW.ret.2.2
-    | done _ hset => exact hset
+    | done _ hset _ => exact hset
 
 /-- The next run. A run in the world `W` is back in the host, in the state
 `d`. The host then calls the prologue of a sandbox of the tenant, the same
@@ -1057,7 +1107,7 @@ theorem again {H : Type} {W W' : World H} (hW : W.Ok) (hW' : W'.Ok) {d s0 : Stat
     (hboxes : ∀ B ∈ W'.all, B ∈ W.all)
     (hmem : ∀ B ∈ W'.all, ∀ a : BitVec 64, Rests B.L a → s0.mem.cells a = d.mem.cells a)
     (hrun : s0.status = .Running) (hpc : s0.pc = W'.E + 104#64) (hsp : s0.sp = W'.F + 176#64)
-    (hstack : StackAt W'.F 176 s0.mem) (hvals : W'.vals = saved s0)
+    (hstack : StackAt W'.F 176 s0.mem) (hvals : W'.vals = saved s0) (hm0 : W'.m0 = s0.mem)
     {r : Start} (hr : StartOk W'.L r)
     (h0 : greg s0 0 = r.rt.bv) (h1 : greg s0 1 = r.rs.bv) (h2 : greg s0 2 = r.ra.bv)
     (h3 : greg s0 3 = r.rc.bv) (h4 : greg s0 4 = r.rb.bv) : Good W' s0 := by
@@ -1065,7 +1115,7 @@ theorem again {H : Type} {W W' : World H} (hW : W.Ok) (hW' : W'.Ok) {d s0 : Stat
     rw [hprog]
     exact (hg.done_setup hW hd B (hboxes B hB)).congr (hW'.boxOk hB).placed.fits (hmem B hB)
   have hown := hset W'.box W'.box_mem
-  exact start_good hW' hrun hpc hsp hstack hvals hown.mem hown.code hown.page hown.slot
+  exact start_good hW' hrun hpc hsp hstack hvals hm0 hown.mem hown.code hown.page hown.slot
     (fun B hB => hset B (W'.other_mem hB)) hr h0 h1 h2 h3 h4
 
 /-- One more sandbox. The host sets it up with the Rust `setup`, between

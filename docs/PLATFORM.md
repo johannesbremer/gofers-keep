@@ -3,9 +3,13 @@
 Design of 2026-11-20. The five decisions below were agreed that day, as
 recommended. Of the [order of work](#order-of-work), steps 1 to 3 are
 done, and of step 4 the first half: gVisor's kernel runs programs on the
-platform. Starting a container with `sentry boot` is not begun. Where it says how gVisor
+platform. Starting a container is not begun. Where it says how gVisor
 works, that is from reading the source of its `go` branch (commit
 `6010e08`), not from running it.
+
+On words: the aim is to start a container from an image. gVisor's own
+names for the pieces (`runsc`, its `boot` command, the Sentry) appear here
+only where the text is about gVisor's code.
 
 ## What a platform is
 
@@ -272,12 +276,18 @@ What has to be added, in this order, each before the feature that needs it:
    (`grow`).
 4. **One theorem about a container.** Done as the three theorems above
    with the theorem about one run: every run of a tenant with several
-   sandboxes is good, one after another. Not done as one sentence: that
-   no byte outside the tenant's sandboxes and the nucleus's stack changes
-   during all of it. It is proven of each instruction of sandboxed code
-   (`Good.confined`) and of the handler's calls (`handling_keep`), and
-   the nucleus's own 45 instructions store to the stack only, which their
-   proofs show for each stretch and no theorem says for a whole run.
+   sandboxes is good, one after another. And nothing outside the tenant
+   changes (`Good.kept`): whenever the machine is in sandboxed code, at
+   the handler or back in the host, every byte that is no byte of a
+   sandbox of the tenant and not one of the 176 bytes of the nucleus's
+   stack is as it was at the call of the prologue.
+
+   One thing is still not said: the same for the states in the middle of
+   a stretch of the nucleus's own 45 instructions. There is no reason in
+   principle. The proofs of those stretches say what holds at the end of
+   each, not after each instruction, and the instructions store to the
+   nucleus's stack only. To say it, each of those proofs has to carry the
+   statement through its steps.
 
 **Shared memory and the model.** The Arm64 engine's memory is one array of
 bytes; a store changes one place. With an object mapped twice, a store
@@ -364,8 +374,9 @@ Each step ends with a test in the repository, and none needs the next.
      print what they print alone; faults and signals reach the program;
      all 47 faulting instructions of `restart` run again. Tests:
      `keep/tests/sentry.rs`.
-   - Not done: `sentry boot` step by step: the container's description,
-     the control socket, the file systems.
+   - Not done: starting a container. That needs the container's
+     description and its image. Decided on 2026-11-20: the image comes as
+     one read-only file through the gate.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor
@@ -400,7 +411,8 @@ Each step ends with a test in the repository, and none needs the next.
   the container until it ends.
 - **The layout patch.** Runs: programs load and run with it. Not looked
   for: other places in gVisor that expect a large address space.
-- **What `sentry boot` does before it reaches the platform.**
+- **What gVisor does to start a container** before it reaches the
+  platform, in its own command for that (`runsc boot`).
 - **Whether the memory file's 1 GiB pieces fit** beside the Go heap in the
   Sentry's region in practice. The first one does, for `keepboot` and
   programs that use up to about 130 MiB. More is not tried.
