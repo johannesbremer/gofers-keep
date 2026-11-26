@@ -44,6 +44,10 @@
 //	                     PORT; the first --publish is for the first such
 //	                     port of the host, and so on
 //	--dns ADDRESS        a server that the container asks for names
+//	--memory BYTES       how much of the host's memory the container may
+//	                     have, this program included. The host sees to
+//	                     that; here the container's processes are told
+//	                     what is left for them, and get no more
 //	--volume PLACE       the one directory of the host that the nucleus
 //	                     lets this program reach is at PLACE, as a file
 //	                     system that reads and writes the host's files
@@ -66,6 +70,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"runtime/debug"
 	gotime "time"
 
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -127,6 +132,9 @@ func step(what string) {
 func main() {
 	desc, err := describe(os.Args[1:])
 	check("the description", err)
+	if desc.memory != 0 {
+		check("the memory", withMemory(desc.memory))
+	}
 
 	// gVisor's own log is for whoever asks for it.
 	if os.Getenv("KERNEL_LOG") == "" {
@@ -345,4 +353,34 @@ func main() {
 		os.Exit(128 + int(status.TerminationSignal()))
 	}
 	os.Exit(int(status.ExitStatus()))
+}
+
+// What this program takes of the container's memory for itself: its own
+// code and what it keeps in mind of the container, and the translated
+// code of the container's processes, which the host counts too. It is
+// about 140 MiB for a container that does nothing and grows slowly with
+// what the container does.
+const ownMemory = 192 << 20
+
+// The least that is left for the container's processes and files.
+const leastMemory = 48 << 20
+
+// withMemory sets this program up for a container that may have limit
+// bytes of the host's memory. The host holds the limit: it ends the
+// container when more is asked for. So that it does not come to that,
+// the container's processes and files together get what is left beside
+// this program's own part, and no more: a process that wants more is
+// refused the memory, and ends with the signal for that. And they are
+// told that this is all the memory there is.
+func withMemory(limit uint64) error {
+	if limit < ownMemory+leastMemory {
+		return fmt.Errorf("%d bytes are not enough: a container needs %d MiB at least, %d MiB of them for its kernel", limit, (ownMemory+leastMemory)>>20, ownMemory>>20)
+	}
+	left := limit - ownMemory
+	pgalloc.MaxFileSize = left
+	usage.MinimumTotalMemoryBytes = left
+	usage.MaximumTotalMemoryBytes = left
+	// This program collects its garbage before it has much of it.
+	debug.SetMemoryLimit(ownMemory / 2)
+	return nil
 }

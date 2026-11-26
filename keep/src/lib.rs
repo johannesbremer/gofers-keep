@@ -37,6 +37,7 @@ compile_error!("keep runs on macOS on Apple Silicon only, so far");
 
 pub mod files;
 pub mod host;
+pub mod limits;
 pub mod net;
 pub mod outside;
 
@@ -317,7 +318,21 @@ extern "C" fn handler() -> u64 {
         }
         std::process::exit(130);
     }
+    // No more of a processor than the tenant's share.
+    limits::tick();
     let entered = keep.supervisor.entered(&mut keep.boxes);
+    // Something asked for more memory than the tenant may have, and did
+    // not get it. What the supervisor made of that does not matter: the
+    // tenant ends here, as a process does that Linux ends for the memory
+    // it wants.
+    if host::over_limit() {
+        outside::give_back_terminal();
+        eprintln!(
+            "keep: more memory was asked for than --memory allows ({} bytes were in use); ended",
+            host::memory_used()
+        );
+        std::process::exit(137);
+    }
     if keep.live {
         for (nr, a, result) in keep.supervisor.trace.iter_mut().flat_map(|t| t.drain(..)) {
             eprintln!(

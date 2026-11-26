@@ -16,6 +16,48 @@ fn name_servers() -> Vec<String> {
         .collect()
 }
 
+/// A size as Docker writes it: a number of bytes, or one with `k`, `m` or
+/// `g` behind it for multiples of 1024.
+fn size(text: &str) -> Option<u64> {
+    let text = text.to_ascii_lowercase();
+    let (digits, times) = match text.strip_suffix(['b', 'k', 'm', 'g']) {
+        Some(digits) if text.ends_with('k') => (digits, 1 << 10),
+        Some(digits) if text.ends_with('m') => (digits, 1 << 20),
+        Some(digits) if text.ends_with('g') => (digits, 1 << 30),
+        Some(digits) => (digits, 1),
+        None => (text.as_str(), 1),
+    };
+    digits.parse::<u64>().ok()?.checked_mul(times)
+}
+
+/// `--memory SIZE` and `--cpus NUMBER`, for a container and for a program
+/// by itself: the limit is set, and the size in bytes is returned for
+/// `--memory`. Ends `keep` if the value is not one.
+fn limit(option: &str, value: &str) -> Option<u64> {
+    match option {
+        "--memory" => match size(value) {
+            Some(bytes) if bytes > 0 => {
+                keep::host::set_memory_limit(bytes);
+                Some(bytes)
+            }
+            _ => {
+                eprintln!("keep: --memory {value}: not a size like 512m or 2g");
+                exit(2);
+            }
+        },
+        _ => match value.parse::<f64>() {
+            Ok(processors) if processors > 0.0 => {
+                keep::limits::set_processors((processors * 1000.0).min(1e6) as u32);
+                None
+            }
+            _ => {
+                eprintln!("keep: --cpus {value}: not a number of processors like 0.5");
+                exit(2);
+            }
+        },
+    }
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().collect();
     // `keep --scan PROGRAM` lists the instruction words in the program's
@@ -41,7 +83,7 @@ fn main() {
         exit(0);
     }
     const USAGE: &str = "usage: keep run [OPTION]... IMAGE [COMMAND [ARGUMENT]...]\n       \
-        keep [--env NAME=VALUE]... PROGRAM [ARGUMENT]...\n       \
+        keep [--env NAME=VALUE | --memory SIZE | --cpus NUMBER]... PROGRAM [ARGUMENT]...\n       \
         keep --scan PROGRAM\n\n\
         `keep run` starts a container from IMAGE, a Docker image as `docker save` writes it,\n\
         and runs COMMAND in it, or the command the image names. Its options:\n\n  \
@@ -71,6 +113,12 @@ fn main() {
         and what changes here, the container reads next. A file that is\n                        \
         mapped into memory is written back when it is synced, closed or\n                        \
         unmapped\n  \
+        --memory SIZE         the container, with its kernel, has at most SIZE of this\n                        \
+        machine's memory (512m, 2g). A process that wants more than is\n                        \
+        left for processes is ended. A container that takes more than\n                        \
+        SIZE all the same is ended as a whole\n  \
+        --cpus NUMBER         the container gets NUMBER of a processor (0.5). It never\n                        \
+        has more than one\n  \
         --repeatable          the container's clock and random numbers are its own: the\n                        \
         clock starts at a fixed moment, a sleep takes no time, and the\n                        \
         random bytes are always the same, so that every run is the same.\n                        \
@@ -116,6 +164,14 @@ fn main() {
                     continue;
                 }
                 (Some("--kernel"), Some(value)) => kernel = Some(value.clone()),
+                (Some(option @ ("--memory" | "--cpus")), Some(value)) => {
+                    // The limit is `keep`'s to hold. The container's
+                    // kernel is told of the memory, so that it can say no
+                    // to a process before `keep` ends the container.
+                    if let Some(bytes) = limit(option, value) {
+                        description.extend(["--memory".into(), bytes.to_string()]);
+                    }
+                }
                 (Some("--network"), Some(value)) => match value.as_str() {
                     "none" => network = false,
                     "host" => network = true,
@@ -226,16 +282,27 @@ fn main() {
             eprintln!("keep: --publish needs a network");
             exit(2);
         }
+        // The kernel's own log, for whoever asks for it (`KERNEL_LOG=1`).
+        if let Ok(log) = std::env::var("KERNEL_LOG") {
+            env.push(format!("KERNEL_LOG={log}"));
+        }
         let mut all = vec![kernel];
         all.extend(description);
         all.push("--".into());
         all.extend(args.split_off(at + 1));
         all
     } else {
-        // keep [--env NAME=VALUE]... PROGRAM [ARGUMENT]...
+        // keep [--env NAME=VALUE | --memory SIZE | --cpus NUMBER]... PROGRAM
+        // [ARGUMENT]...
         let mut at = 1;
-        while at + 1 < args.len() && args[at] == "--env" {
-            env.push(args[at + 1].clone());
+        while at + 1 < args.len() {
+            match args[at].as_str() {
+                "--env" => env.push(args[at + 1].clone()),
+                option @ ("--memory" | "--cpus") => {
+                    limit(option, &args[at + 1]);
+                }
+                _ => break,
+            }
             at += 2;
         }
         if at >= args.len() || args[at].starts_with("--") {
@@ -280,6 +347,15 @@ fn main() {
         for path in keep.missing() {
             eprintln!("keep: no file {path}");
         }
+    }
+    // `KEEP_MEMORY=1` says how much memory the tenant had in the end.
+    if trace || std::env::var_os("KEEP_MEMORY").is_some() {
+        let (own, objects, code) = keep::host::memory_used_as();
+        eprintln!(
+            "keep: {} bytes of memory at the end: {own} of the sandboxes' own, \
+             {objects} in memory objects, {code} of translated code",
+            keep::host::memory_used()
+        );
     }
     for (pc, word) in keep.untranslated() {
         match word {

@@ -444,7 +444,18 @@ Each step ends with a test in the repository, and none needs the next.
      container reaches the host. `wait` now says what to come back for
      (input, sockets), so that a container that waits for the network
      costs no processor time.
-   - Not done: limits, and a second command in a running container.
+   - Done: limits on memory and on processor time (`--memory`, `--cpus`),
+     held by `keep` (decided on 2026-11-26). `keep` counts every page a
+     tenant can touch, where it maps memory (`keep/src/host.rs`,
+     trusted), and maps nothing beyond the limit; a tenant that asks for
+     more is ended. The container's kernel is told the limit, takes
+     192 MiB of it for itself, and holds the container's processes to the
+     rest, so that one process is refused and not the container ended
+     (`gvisor/patches/memory-file-in-small-pieces.patch`: gVisor's memory
+     file grows in pieces of 16 MiB in place of 1 GiB, since what is
+     mapped is what is counted, and does not grow past its part). The
+     processor's share is a sleep in `keep` at the nucleus's entries.
+   - Not done: a second command in a running container.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor
@@ -473,6 +484,13 @@ Each step ends with a test in the repository, and none needs the next.
      is the same every time (`--repeatable`). The memory is now replaced
      by fresh memory (`Memory::discard`, `guest/musl/fresh.c`,
      `a_container_starts_many_processes`).
+   - A sandbox that was given back and handed out again kept the
+     translated code of the process before in its code cache, out of
+     reach, and put the next process's code behind it: about 80 KiB for
+     each process that ran, never used again. The cache is now used again
+     from its start (`Space::forget_all`,
+     `processes_that_are_over_leave_no_code_behind`). Found when the
+     memory was counted.
    - An exclusive store went through whether or not another thread had
      its turn since the load. The supervisor tried not to switch in
      between, but only for a while, and it took every atomic load

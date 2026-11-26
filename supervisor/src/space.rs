@@ -73,8 +73,10 @@ pub struct Space {
     entries: Entries,
     /// The stub the nucleus comes back to.
     restore: u64,
-    /// Next free address of the code cache.
+    /// Next free address of the code cache, and the first one behind the
+    /// stubs.
     next: u64,
+    first: u64,
     /// Guest address of a block's first instruction to its address in the
     /// code cache.
     blocks: BTreeMap<u64, u64>,
@@ -108,6 +110,7 @@ impl Space {
             },
             restore: 0,
             next: slot + 4,
+            first: 0,
             blocks: BTreeMap::new(),
             spans: BTreeMap::new(),
             fault_stub: (0, 0),
@@ -126,6 +129,7 @@ impl Space {
         s.place(gate, &translator::save_stub(at, 4, slot))?;
         s.fault_stub = (at, s.next);
         s.restore = s.place(gate, &translator::restore_stub())?;
+        s.first = s.next;
         Ok(s)
     }
 
@@ -196,9 +200,17 @@ impl Space {
         }
     }
 
-    /// Drop every translation.
+    /// Drop every translation, and use the code cache again from its
+    /// start, behind the stubs: nothing of what was translated is in use.
+    /// Only for a sandbox that no thread is in, nor has registers saved
+    /// for: an address space that its kernel has given back. Otherwise a
+    /// sandbox that is handed out again and again, once for each process
+    /// of a container, would fill its code cache with what the processes
+    /// before it ran.
     pub fn forget_all(&mut self) {
         self.blocks.clear();
+        self.spans.clear();
+        self.next = self.first;
     }
 
     /// The stub to send a thread to after a fault in translated code: its

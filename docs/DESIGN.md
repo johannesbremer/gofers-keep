@@ -355,6 +355,20 @@ is the mitigation, not a proof.
   needs no proof and no new kind of trusted code: more file calls of the
   kind there was (a handle and one name). Its cost is that a mapped file
   reaches the host only when it is synced, closed or unmapped.
+- **Limits on memory.** Who holds a limit, and how memory is counted.
+  The container's kernel cannot hold it: it is not trusted. macOS does
+  not hold one for part of a process, and what it reports of a process's
+  memory is no use: memory that is shared is counted once for each place
+  it is mapped, and not at all when it is mapped nowhere, though it is
+  still there (tried on 2026-11-26). Asking macOS page by page what is in
+  memory is exact and takes 60 ms for one memory object. So `keep` counts
+  itself, at the calls that map memory: what a tenant can touch, which
+  is never less than what it uses. Decided on 2026-11-26. The count is in
+  the host layer, trusted and not proven; it could move into the gate
+  and be proven there, which needs the gate to know which pages are
+  mapped. What it costs: memory that is mapped and not touched counts,
+  so the container's kernel has to map its memory in small pieces; and
+  memory that macOS does not take back stays counted.
 - **Speed.** The Sentry itself runs translated. Indirect jumps need a lookup
   from guest address to code-cache address. Nothing is measured.
 - **Sizes.** The refinement proofs name the core's sizes as numbers. They

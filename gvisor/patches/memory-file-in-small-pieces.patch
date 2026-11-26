@@ -1,0 +1,68 @@
+--- a/pkg/sentry/pgalloc/pgalloc.go	2026-11-26 19:26:35
++++ b/pkg/sentry/pgalloc/pgalloc.go	2026-11-26 19:38:04
+@@ -221,8 +221,11 @@
+ }
+ 
+ const (
+-	chunkShift = 30
+-	chunkSize  = 1 << chunkShift // 1 GB
++	// gofers-keep: 16 MB, not 1 GB. The file is mapped a chunk at a time,
++	// and the nucleus's host counts as a sandbox's memory what is mapped,
++	// touched or not.
++	chunkShift = 24
++	chunkSize  = 1 << chunkShift // 16 MB
+ 	chunkMask  = chunkSize - 1
+ 	maxChunks  = math.MaxInt64 / chunkSize // because file size is int64
+ )
+@@ -804,6 +807,7 @@
+ 	}
+ 
+ 	// No suitable waste pages or we can't use them.
++	patience := 200
+ retryFree:
+ 	// Try to allocate free pages from existing chunks.
+ 	var ufgap unfreeGapIterator
+@@ -816,6 +820,20 @@
+ 		// Extend the file to create more chunks.
+ 		err = f.extendChunksLocked(alloc)
+ 		if err != nil {
++			// gofers-keep: if the file may not get longer, pages that
++			// are on their way to being free are worth waiting for:
++			// those that are being released, and for a second those of
++			// a process that is just ending.
++			if MaxFileSize != 0 && (f.haveWaste || patience > 0) {
++				patience--
++				for wait := true; wait; wait = f.haveWaste {
++					f.mu.Unlock()
++					time.Sleep(5 * time.Millisecond)
++					f.mu.Lock()
++				}
++				err = nil
++				goto retryFree
++			}
+ 			return
+ 		}
+ 		// Retry the allocation using new chunks.
+@@ -909,6 +927,12 @@
+ 	return fr, uwgap.Range().IsSupersetOf(fr)
+ }
+ 
++// MaxFileSize is the most bytes that the file of a MemoryFile gets, if it
++// is not 0: an allocation that needs a longer file fails for lack of
++// memory. gofers-keep: a container with a limit on its memory sets this
++// before its kernel starts.
++var MaxFileSize uint64
++
+ // Preconditions: f.mu must be locked.
+ func (f *MemoryFile) extendChunksLocked(alloc *allocState) error {
+ 	unfree := &f.unfreeSmall
+@@ -937,6 +961,9 @@
+ 		return linuxerr.ENOMEM
+ 	}
+ 	newFileSize := newNrChunks * chunkSize
++	if MaxFileSize != 0 && newFileSize > MaxFileSize {
++		return linuxerr.ENOMEM
++	}
+ 
+ 	// Extend the backing file and obtain mappings for the new chunks. If the
+ 	// backing file is memory-backed, and THP is enabled, Linux will align our

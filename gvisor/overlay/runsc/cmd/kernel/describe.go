@@ -51,6 +51,9 @@ type description struct {
 	published []uint16
 	// dns are the servers that the container asks for names.
 	dns []string
+	// memory is how many bytes of the host's memory the container may
+	// have, its kernel included. 0: nobody said.
+	memory uint64
 	// command is the command, or the arguments of the entry point.
 	command []string
 }
@@ -101,6 +104,12 @@ func describe(args []string) (*description, error) {
 			d.published = append(d.published, uint16(port))
 		case "--dns":
 			d.dns = append(d.dns, value)
+		case "--memory":
+			bytes, err := strconv.ParseUint(value, 10, 64)
+			if err != nil || bytes == 0 {
+				return nil, fmt.Errorf("--memory %s: not a number of bytes", value)
+			}
+			d.memory = bytes
 		default:
 			return nil, fmt.Errorf("%s: no such option", option)
 		}

@@ -10,6 +10,7 @@ use checker::gate::Host;
 use std::ffi::CString;
 use std::io;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// The memory objects of this process: memory without an address, as
 /// POSIX shared memory that has no name any more. An object's number is its
@@ -26,6 +27,98 @@ static IMAGE: Mutex<Option<std::fs::File>> = Mutex::new(None);
 pub fn set_image(file: std::fs::File) {
     if let Ok(mut image) = IMAGE.lock() {
         *image = Some(file);
+    }
+}
+
+/// How much memory the tenant has, in pages of the host, counted as what it
+/// can touch:
+///
+/// * pages of its own memory that are mapped in a region now;
+/// * pages of memory objects that were ever mapped anywhere. A page of an
+///   object is counted once, however often it is mapped, and stays
+///   counted: macOS does not take such a page back;
+/// * pages of the code caches that were ever written.
+///
+/// The tenant reaches no other memory of the host, so this is never less
+/// than what it uses. It can be more: a page that is mapped and was never
+/// touched costs the host nothing yet.
+static USED: AtomicU64 = AtomicU64::new(0);
+/// How many of them are pages of memory objects, and of code caches. For
+/// whoever wants to know where the memory went; no decision looks here.
+static OF_OBJECTS: AtomicU64 = AtomicU64::new(0);
+static OF_CODE: AtomicU64 = AtomicU64::new(0);
+/// How many pages the tenant may have.
+static LIMIT: AtomicU64 = AtomicU64::new(u64::MAX);
+/// Whether the tenant asked for more than that. It did not get it.
+static OVER: AtomicBool = AtomicBool::new(false);
+/// Which pages of each memory object were ever mapped: a bit for each
+/// page, by the object's number.
+static OBJECT_PAGES: Mutex<Vec<Vec<u64>>> = Mutex::new(Vec::new());
+
+/// From now on the tenant has at most `bytes` bytes of memory, all of its
+/// sandboxes together.
+pub fn set_memory_limit(bytes: u64) {
+    LIMIT.store(bytes / PAGE, Ordering::SeqCst);
+}
+
+/// How many bytes of memory the tenant has, counted as above.
+pub fn memory_used() -> u64 {
+    USED.load(Ordering::SeqCst) * PAGE
+}
+
+/// The same, in three parts: memory of the tenant's own, pages of memory
+/// objects, and pages of translated code.
+pub fn memory_used_as() -> (u64, u64, u64) {
+    let (all, objects, code) = (
+        USED.load(Ordering::SeqCst),
+        OF_OBJECTS.load(Ordering::SeqCst),
+        OF_CODE.load(Ordering::SeqCst),
+    );
+    ((all - objects - code) * PAGE, objects * PAGE, code * PAGE)
+}
+
+/// Did the tenant ask for more memory than it may have?
+pub fn over_limit() -> bool {
+    OVER.load(Ordering::SeqCst)
+}
+
+/// The tenant is to get `pages` more pages. Says whether it may; if not,
+/// that is noted.
+fn take(pages: u64) -> bool {
+    let used = USED.load(Ordering::SeqCst);
+    match used.checked_add(pages) {
+        Some(more) if more <= LIMIT.load(Ordering::SeqCst) => {
+            USED.store(more, Ordering::SeqCst);
+            true
+        }
+        _ => {
+            OVER.store(true, Ordering::SeqCst);
+            false
+        }
+    }
+}
+
+/// The tenant has `pages` pages fewer.
+fn give(pages: u64) {
+    USED.fetch_sub(pages, Ordering::SeqCst);
+}
+
+/// How many of the pages `lo..hi` have their bit in `bits`.
+fn count(bits: &[u64], lo: u64, hi: u64) -> u64 {
+    (lo..hi)
+        .filter(|page| bits[(page / 64) as usize] & (1 << (page % 64)) != 0)
+        .count() as u64
+}
+
+/// Give the pages `lo..hi` their bit in `bits`, or take it away.
+fn set(bits: &mut [u64], lo: u64, hi: u64, to: bool) {
+    for page in lo..hi {
+        let (word, bit) = ((page / 64) as usize, 1u64 << (page % 64));
+        if to {
+            bits[word] |= bit;
+        } else {
+            bits[word] &= !bit;
+        }
     }
 }
 
@@ -76,6 +169,11 @@ pub struct HostLayer {
     mapped: Vec<u64>,
     /// Which of them it can write.
     writable: Vec<u64>,
+    /// Which of them are memory of its own, and not of a memory object.
+    own: Vec<u64>,
+    /// Where the code cache is, and which of its pages were written.
+    code_base: u64,
+    code_pages: Vec<u64>,
 }
 
 impl HostLayer {
@@ -128,13 +226,44 @@ impl HostLayer {
         if len == 0 || addr % PAGE != 0 || len % PAGE != 0 {
             return false;
         }
-        if mmap(addr, len, prot, libc::MAP_FIXED).is_none() {
-            return false;
-        }
         let g = addr - base;
         let has = prot != libc::PROT_NONE;
+        // The pages that are the guest's own already stay counted. For
+        // the others it has to have room.
+        let (lo, hi) = (g / PAGE, (g + len) / PAGE);
+        let had = count(&self.own, lo, hi);
+        let more = if has { hi - lo - had } else { 0 };
+        if !take(more) {
+            return false;
+        }
+        if mmap(addr, len, prot, libc::MAP_FIXED).is_none() {
+            give(more);
+            return false;
+        }
+        if !has {
+            give(had);
+        }
+        set(&mut self.own, lo, hi, has);
         self.mark(g, g + len, has, has);
         true
+    }
+}
+
+impl HostLayer {
+    /// Count the page of the code cache at `addr`, if it is written for
+    /// the first time. The gate does not ask whether code may be written,
+    /// so a page too many is written and noted: `keep` ends a tenant that
+    /// is over its limit before it runs again.
+    fn code_page(&mut self, addr: u64) {
+        let page = addr.wrapping_sub(self.code_base) / PAGE;
+        if let Some(word) = self.code_pages.get_mut((page / 64) as usize)
+            && *word & (1 << (page % 64)) == 0
+        {
+            *word |= 1 << (page % 64);
+            if take(1) {
+                OF_CODE.fetch_add(1, Ordering::SeqCst);
+            }
+        }
     }
 }
 
@@ -148,6 +277,7 @@ impl Host for HostLayer {
         self.region = Some(base);
         self.mapped = vec![0; (DATA_SIZE / PAGE / 64) as usize];
         self.writable = self.mapped.clone();
+        self.own = self.mapped.clone();
         Some(base)
     }
 
@@ -162,10 +292,13 @@ impl Host for HostLayer {
             libc::MAP_JIT,
         )?;
         self.code = true;
+        self.code_base = addr;
+        self.code_pages = vec![0; (len / PAGE).div_ceil(64) as usize];
         Some(addr)
     }
 
     fn write_page(&mut self, addr: u64, words: &[u32; 45]) {
+        self.code_page(addr);
         // The gate passes the address `reserve_code` gave.
         let mut bytes = [0u8; 180];
         for (i, w) in words.iter().enumerate() {
@@ -180,6 +313,7 @@ impl Host for HostLayer {
     }
 
     fn write_code(&mut self, addr: u64, word: u32) {
+        self.code_page(addr);
         // The gate has checked that `addr` is an address of the code cache.
         unsafe { write_jit(addr, &word.to_le_bytes()) };
     }
@@ -254,6 +388,9 @@ impl Host for HostLayer {
             return None;
         }
         objects.push(fd);
+        if let Ok(mut pages) = OBJECT_PAGES.lock() {
+            pages.push(vec![0; (OBJECT_SIZE / PAGE / 64) as usize]);
+        }
         Some(objects.len() as u64 - 1)
     }
 
@@ -288,6 +425,19 @@ impl Host for HostLayer {
         } else {
             libc::PROT_READ
         };
+        // The pages of the object that were never mapped before are more
+        // memory for the guest: it has to have room for them.
+        let Ok(mut pages) = OBJECT_PAGES.lock() else {
+            return false;
+        };
+        let Some(seen) = pages.get_mut(object as usize) else {
+            return false;
+        };
+        let (lo, hi) = (offset / PAGE, (offset + len) / PAGE);
+        let more = hi - lo - count(seen, lo, hi);
+        if !take(more) {
+            return false;
+        }
         let p = unsafe {
             libc::mmap(
                 addr as *mut libc::c_void,
@@ -299,9 +449,15 @@ impl Host for HostLayer {
             )
         };
         if p == libc::MAP_FAILED {
+            give(more);
             return false;
         }
+        set(seen, lo, hi, true);
+        OF_OBJECTS.fetch_add(more, Ordering::SeqCst);
+        // What was memory of the guest's own there is gone.
         let g = addr - base;
+        give(count(&self.own, g / PAGE, (g + len) / PAGE));
+        set(&mut self.own, g / PAGE, (g + len) / PAGE, false);
         self.mark(g, g + len, true, writable);
         true
     }
