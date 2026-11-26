@@ -83,6 +83,8 @@ fn main() {
         exit(0);
     }
     const USAGE: &str = "usage: keep run [OPTION]... IMAGE [COMMAND [ARGUMENT]...]\n       \
+        keep exec [--env NAME=VALUE | --workdir DIRECTORY | --user USER[:GROUP]]... NAME COMMAND [ARGUMENT]...\n       \
+        keep ps\n       \
         keep [--env NAME=VALUE | --memory SIZE | --cpus NUMBER]... PROGRAM [ARGUMENT]...\n       \
         keep --scan PROGRAM\n\n\
         `keep run` starts a container from IMAGE, a Docker image as `docker save` writes it,\n\
@@ -94,6 +96,8 @@ fn main() {
         --user USER[:GROUP]   who the command runs as, in place of the image's user:\n                        \
         names of the image's /etc/passwd and /etc/group, or numbers\n  \
         --hostname NAME       the container's name for itself\n  \
+        --name NAME           the name by which `keep exec` finds the container; without\n                        \
+        it, the number of the keep process\n  \
         --entrypoint PROGRAM  the program that gets COMMAND as its arguments, in place\n                        \
         of the image's; none if PROGRAM is empty\n  \
         --network none        no network: the container reaches nothing but itself.\n                        \
@@ -127,11 +131,41 @@ fn main() {
         command reads what is typed and can ask for the terminal's size.\n\
         An interrupt, or another signal that asks keep to end, is passed on to the\n\
         container's command the first time. The second one ends keep at once.\n\
-        The second form runs a static arm64 Linux program in the sandbox by itself.";
+        `keep exec` runs another command in the container with the name NAME, which a\n\
+        `keep run` of the same user has started: with the container's environment,\n\
+        directory and user unless told otherwise, and at a terminal if it is started\n\
+        at one. `keep ps` lists the names of the containers that run.\n\
+        The form without a word runs a static arm64 Linux program in the sandbox by itself.";
     let usage = || -> ! {
         eprintln!("{USAGE}");
         exit(2);
     };
+    // keep ps: the containers of this user that run.
+    if args.len() == 2 && args[1] == "ps" {
+        match keep::control::names() {
+            Ok(names) => names.iter().for_each(|name| println!("{name}")),
+            Err(e) => {
+                eprintln!("keep: {e}");
+                exit(125);
+            }
+        }
+        exit(0);
+    }
+    // keep exec [OPTION]... NAME COMMAND [ARGUMENT]...
+    if args.len() > 1 && args[1] == "exec" {
+        let mut at = 2;
+        let mut request: Vec<String> = Vec::new();
+        while at + 1 < args.len() && matches!(args[at].as_str(), "--env" | "--workdir" | "--user") {
+            request.extend([args[at].clone(), args[at + 1].clone()]);
+            at += 2;
+        }
+        if at + 1 >= args.len() || args[at].starts_with("--") {
+            usage();
+        }
+        request.push("--".into());
+        request.extend(args[at + 1..].iter().cloned());
+        keep::exec::run(&args[at], request);
+    }
     let mut env: Vec<String> = Vec::new();
     // A container has the host's time and random numbers, unless told
     // otherwise. A program by itself has its own.
@@ -149,6 +183,8 @@ fn main() {
         let mut host_loopback = false;
         let mut dns: Vec<String> = Vec::new();
         let mut published: Vec<String> = Vec::new();
+        // The name `keep exec` finds the container by.
+        let mut name = std::process::id().to_string();
         loop {
             let option = args.get(at).map(String::as_str);
             let value = args.get(at + 1);
@@ -164,6 +200,7 @@ fn main() {
                     continue;
                 }
                 (Some("--kernel"), Some(value)) => kernel = Some(value.clone()),
+                (Some("--name"), Some(value)) => name = value.clone(),
                 (Some(option @ ("--memory" | "--cpus")), Some(value)) => {
                     // The limit is `keep`'s to hold. The container's
                     // kernel is told of the memory, so that it can say no
@@ -281,6 +318,20 @@ fn main() {
         } else if !published.is_empty() {
             eprintln!("keep: --publish needs a network");
             exit(2);
+        }
+        // The way in for a second command (`keep exec`): a socket of this
+        // user's, which the container takes connections on. What comes in
+        // there is not the same on every run.
+        if real_time {
+            let made = keep::control::listen(&name)
+                .and_then(|listener| keep::net::control(listener).map_err(|e| e.to_string()));
+            match made {
+                Ok(handle) => description.extend(["--control".into(), handle.to_string()]),
+                Err(e) => {
+                    eprintln!("keep: --name {name}: {e}");
+                    exit(125);
+                }
+            }
         }
         // The kernel's own log, for whoever asks for it (`KERNEL_LOG=1`).
         if let Ok(log) = std::env::var("KERNEL_LOG") {

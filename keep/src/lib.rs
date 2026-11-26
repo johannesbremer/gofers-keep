@@ -35,6 +35,8 @@
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 compile_error!("keep runs on macOS on Apple Silicon only, so far");
 
+pub mod control;
+pub mod exec;
 pub mod files;
 pub mod host;
 pub mod limits;

@@ -54,6 +54,12 @@ type description struct {
 	// memory is how many bytes of the host's memory the container may
 	// have, its kernel included. 0: nobody said.
 	memory uint64
+	// control is the handle of the socket of the host on which commands
+	// for the running container come in, if there is one.
+	control *uint32
+	// terminal is the size of the terminal a second command is to have,
+	// rows and columns, if it is to have one.
+	terminal *[2]uint16
 	// command is the command, or the arguments of the entry point.
 	command []string
 }
@@ -104,6 +110,21 @@ func describe(args []string) (*description, error) {
 			d.published = append(d.published, uint16(port))
 		case "--dns":
 			d.dns = append(d.dns, value)
+		case "--control":
+			handle, err := strconv.ParseUint(value, 10, 32)
+			if err != nil {
+				return nil, fmt.Errorf("--control %s: not a handle", value)
+			}
+			h := uint32(handle)
+			d.control = &h
+		case "--terminal":
+			rows, cols, _ := strings.Cut(value, ":")
+			r, err1 := strconv.ParseUint(rows, 10, 16)
+			c, err2 := strconv.ParseUint(cols, 10, 16)
+			if err1 != nil || err2 != nil {
+				return nil, fmt.Errorf("--terminal %s: not ROWS:COLUMNS", value)
+			}
+			d.terminal = &[2]uint16{uint16(r), uint16(c)}
 		case "--memory":
 			bytes, err := strconv.ParseUint(value, 10, 64)
 			if err != nil || bytes == 0 {
@@ -139,7 +160,8 @@ func (d *description) argv(image *config) []string {
 // environment is the image's environment with what was given over it, and
 // with what every container has if neither says otherwise: where programs
 // are looked for, the container's name, and at a terminal its kind.
-func (d *description) environment(image *config, atTerminal bool) []string {
+// more is put over all of it: what a second command was given.
+func (d *description) environment(image *config, atTerminal bool, more []string) []string {
 	defaults := []string{
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 		"HOSTNAME=" + d.hostname,
@@ -149,7 +171,7 @@ func (d *description) environment(image *config, atTerminal bool) []string {
 		defaults = append(defaults, "TERM=xterm")
 	}
 	var env []string
-	for _, e := range slices.Concat(defaults, image.Env, d.env) {
+	for _, e := range slices.Concat(defaults, image.Env, d.env, more) {
 		name, _, _ := strings.Cut(e, "=")
 		same := func(other string) bool { return strings.HasPrefix(other, name+"=") }
 		if i := slices.IndexFunc(env, same); i >= 0 {

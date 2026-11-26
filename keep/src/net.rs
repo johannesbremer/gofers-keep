@@ -6,14 +6,22 @@
 //!
 //! What a tenant can do with them:
 //!
-//! * Without a network (`allow` was not called) every call fails. A
+//! * Without a network (`allow` was not called) it connects nowhere. A
 //!   program by itself has none; a container has one unless told otherwise.
+//!   If it has no way in for commands either (`control`), every call
+//!   fails.
 //! * It can ask for a connection to an address of the Internet protocol,
 //!   version 4, and a port: a stream (TCP) or datagrams (UDP) to that one
 //!   address. The address is not this machine's own loopback, unless that
 //!   was allowed too, and not an address for many machines at once.
 //! * It can take connections that come in on the ports that `keep` opened
 //!   for it before it started (`publish`). It cannot open a port itself.
+//! * It can take the connections of `keep exec`, which come in on a socket
+//!   in a directory of the user's that `keep` opened for it before it
+//!   started (`control`). Only that user's programs get to that socket.
+//!   What comes in there are commands for the container, and the
+//!   container's kernel answers them as it likes: whoever connects there
+//!   trusts the container as far as that.
 //! * A socket is named by a handle, a number into a table here. A call
 //!   never waits: it does what can be done at once, or says that nothing
 //!   can (`EAGAIN`). What a tenant waits for, it says with `WAIT`, and the
@@ -100,6 +108,8 @@ static WAITED_FOR: Mutex<Vec<libc::pollfd>> = Mutex::new(Vec::new());
 
 /// Whether the tenant has a network at all.
 static ALLOWED: AtomicBool = AtomicBool::new(false);
+/// Whether it has a socket on which commands come in.
+static CONTROL: AtomicBool = AtomicBool::new(false);
 /// Whether it may connect to this machine's own loopback.
 static LOOPBACK: AtomicBool = AtomicBool::new(false);
 
@@ -121,6 +131,20 @@ pub fn publish(address: std::net::Ipv4Addr, port: u16) -> std::io::Result<u64> {
         fd: OwnedFd::from(listener),
         kind: Kind::Published,
     }));
+    Ok(sockets.len() as u64 - 1)
+}
+
+/// Let the tenant take the connections that come in on `listener`, a
+/// socket of this machine alone: the commands of `keep exec`. Returns its
+/// handle.
+pub fn control(listener: std::os::unix::net::UnixListener) -> std::io::Result<u64> {
+    listener.set_nonblocking(true)?;
+    let mut sockets = SOCKETS.lock().map_err(|_| std::io::ErrorKind::Other)?;
+    sockets.push(Some(Socket {
+        fd: OwnedFd::from(listener),
+        kind: Kind::Published,
+    }));
+    CONTROL.store(true, Ordering::SeqCst);
     Ok(sockets.len() as u64 - 1)
 }
 
@@ -257,7 +281,8 @@ fn ready(fd: RawFd, wanted: u16) -> u16 {
 /// be memory of the tenant that may be read, and written if
 /// `writes_memory(op)`.
 pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
-    if !ALLOWED.load(Ordering::SeqCst) {
+    let network = ALLOWED.load(Ordering::SeqCst);
+    if !network && !CONTROL.load(Ordering::SeqCst) {
         return err(ENETUNREACH);
     }
     let Ok(mut sockets) = SOCKETS.lock() else {
@@ -276,7 +301,7 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
                 return err(EINVAL);
             };
             let address = [to[0], to[1], to[2], to[3]];
-            if !reachable(address) {
+            if !network || !reachable(address) {
                 return err(ENETUNREACH);
             }
             let (kind, of) = match arg {
@@ -344,8 +369,11 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
                 return last_error();
             }
             let taken = unsafe { OwnedFd::from_raw_fd(taken) };
+            // A connection whose other end is gone already cannot be
+            // prepared on macOS. It is dropped, and that is no error of
+            // the port: there may be more to take.
             if !prepare(&taken) {
-                return last_error();
+                return err(EAGAIN);
             }
             keep(
                 &mut sockets,

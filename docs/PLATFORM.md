@@ -455,7 +455,19 @@ Each step ends with a test in the repository, and none needs the next.
      file grows in pieces of 16 MiB in place of 1 GiB, since what is
      mapped is what is counted, and does not grow past its part). The
      processor's share is a sleep in `keep` at the nucleus's entries.
-   - Not done: a second command in a running container.
+   - Done: a second command in a running container (`keep exec`,
+     decided on 2026-11-26). `keep run` makes a socket in a directory of
+     the user's alone and gives it to the container as it gives a
+     published port: the container's kernel takes the connections that
+     come in there with the socket calls it has. `keep exec` connects,
+     says what to run, and carries bytes. The container's kernel
+     (`gvisor/overlay/runsc/cmd/kernel/exec.go`, in the sandbox) starts
+     the process beside the others, with pipes of its own or a
+     pseudo-terminal of its own, and sends back what the process writes
+     and its status. The gate did not change and nothing new is proven
+     or to be proven; the trusted part is who gets to the socket
+     (`keep/src/control.rs`) and what `keep exec` makes of the answers
+     (`keep/src/exec.rs`).
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor
@@ -484,6 +496,14 @@ Each step ends with a test in the repository, and none needs the next.
      is the same every time (`--repeatable`). The memory is now replaced
      by fresh memory (`Memory::discard`, `guest/musl/fresh.c`,
      `a_container_starts_many_processes`).
+   - A connection whose other end was gone before the container took it
+     made the host's call fail with an error of the socket's options
+     (macOS refuses to set options on such a socket), and the container's
+     kernel took that for the end of the socket and stopped taking
+     connections. `keep ps`, which connects and goes, showed it. Such a
+     connection is now dropped and the next one taken. The same code
+     takes the connections of a published port; there it was not seen to
+     fail.
    - A sandbox that was given back and handed out again kept the
      translated code of the process before in its code cache, out of
      reach, and put the next process's code behind it: about 80 KiB for

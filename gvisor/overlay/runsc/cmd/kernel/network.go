@@ -228,7 +228,7 @@ func carry(from, to *channel.Endpoint) {
 
 // connect gives the container's stack s its interface to the outside, and
 // starts the gateway behind it.
-func connect(s *stack.Stack) (*network, error) {
+func connect(s *stack.Stack, poll *poller) (*network, error) {
 	inside, outside := link(), link()
 	if err := s.CreateNICWithOptions(outsideNIC, inside, stack.NICOptions{Name: "eth0"}); err != nil {
 		return nil, fmt.Errorf("%s", err)
@@ -267,7 +267,7 @@ func connect(s *stack.Stack) (*network, error) {
 	}
 	g.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}})
 
-	n := &network{gateway: g, poll: newPoller()}
+	n := &network{gateway: g, poll: poll}
 	g.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(g, 0, 1024, n.stream).HandlePacket)
 	g.SetTransportProtocolHandler(udp.ProtocolNumber, udp.NewForwarder(g, n.datagrams).HandlePacket)
 	go carry(inside, outside)
@@ -401,8 +401,13 @@ func (n *network) published(handle uint32, port uint16) {
 			n.poll.wait(handle, netReadable)
 			continue
 		}
-		if err != nil {
+		// One connection that could not be taken is not the end of the
+		// port. A handle that is none is.
+		if err == unix.EBADF {
 			return
+		}
+		if err != nil {
+			continue
 		}
 		outside := &socket{poll: n.poll, handle: uint32(got)}
 		go func() {

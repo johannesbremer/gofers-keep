@@ -355,6 +355,14 @@ is the mitigation, not a proof.
   needs no proof and no new kind of trusted code: more file calls of the
   kind there was (a handle and one name). Its cost is that a mapped file
   reaches the host only when it is synced, closed or unmapped.
+- **A second command in a running container.** It has to come from
+  another process of the host into the sandbox. Either a new call of the
+  gate that hands the container's kernel a command, or a connection that
+  the container's kernel takes like any other and reads the command
+  from. Decided on 2026-11-26: a connection. The gate has the call for
+  it already, with its proof, and what a command is stays the business
+  of untrusted code on both ends of a pipe of bytes. What is trusted is
+  small and of a known kind: a socket that only its owner reaches.
 - **Limits on memory.** Who holds a limit, and how memory is counted.
   The container's kernel cannot hold it: it is not trusted. macOS does
   not hold one for part of a process, and what it reports of a process's

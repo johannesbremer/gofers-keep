@@ -33,12 +33,13 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
-// terminal is the container's terminal: a pseudo-terminal of the
+// terminal is a terminal of the container: a pseudo-terminal of the
 // container's kernel. Its replica end is the standard input, output and
-// error of the container's first process, and that process's controlling
-// terminal. This program holds its master end: what the kernel reads on its
-// own standard input it writes there, and what it reads there it writes to
-// its own standard output.
+// error of a process that leads a session, and that process's controlling
+// terminal. This program holds its master end. For the container's first
+// process, what the kernel reads on its own standard input it writes
+// there, and what it reads there it writes to its own standard output;
+// for a second command, the same with what `keep exec` sends and takes.
 //
 // So what a terminal does (lines that can be edited, echo, the keys that
 // interrupt and stop, the size of the window) is done by the container's
@@ -50,6 +51,8 @@ type terminal struct {
 	over chan struct{}
 	// Closed when everything the container wrote has been written on.
 	written chan struct{}
+	// show takes what the container wrote to the terminal.
+	show func([]byte) error
 }
 
 // hostTerminal says whether the kernel's own standard streams are a
@@ -94,7 +97,78 @@ func newTerminal(fs *files, tg *kernel.ThreadGroup, fdTable *kernel.FDTable, row
 			return nil, err
 		}
 	}
-	return &terminal{ctx: ctx, master: master, over: make(chan struct{}), written: make(chan struct{})}, nil
+	return &terminal{ctx: ctx, master: master, over: make(chan struct{}), written: make(chan struct{}), show: hostShow}, nil
+}
+
+// hostShow writes b to the kernel's own standard output.
+func hostShow(b []byte) error {
+	for at := 0; at < len(b); {
+		w, err := unix.Write(1, b[at:])
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		at += w
+	}
+	return nil
+}
+
+// writeTo writes b to the description fd of the container's kernel, and
+// waits while that takes no more. It gives up when over is closed. It says
+// whether all of b was written.
+func writeTo(ctx context.Context, fd *vfs.FileDescription, b []byte, over <-chan struct{}) bool {
+	entry, ready := waiter.NewChannelEntry(waiter.WritableEvents | waiter.EventHUp | waiter.EventErr)
+	if err := fd.EventRegister(&entry); err != nil {
+		return false
+	}
+	defer fd.EventUnregister(&entry)
+	for at := 0; at < len(b); {
+		w, err := fd.Write(ctx, usermem.BytesIOSequence(b[at:]), vfs.WriteOptions{})
+		at += int(w)
+		if err == linuxerr.ErrWouldBlock {
+			select {
+			case <-ready:
+			case <-over:
+				return false
+			}
+		} else if err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// readFrom hands what can be read from the description fd of the
+// container's kernel to take, until there is no more to come, or take
+// fails, or over is closed and nothing is left.
+func readFrom(ctx context.Context, fd *vfs.FileDescription, take func([]byte) error, over <-chan struct{}) {
+	entry, ready := waiter.NewChannelEntry(waiter.ReadableEvents | waiter.EventHUp | waiter.EventErr)
+	if err := fd.EventRegister(&entry); err != nil {
+		return
+	}
+	defer fd.EventUnregister(&entry)
+	buf := make([]byte, piece)
+	last := false
+	for {
+		n, err := fd.Read(ctx, usermem.BytesIOSequence(buf), vfs.ReadOptions{})
+		if n > 0 {
+			if take(buf[:n]) != nil {
+				return
+			}
+			continue
+		}
+		if err != linuxerr.ErrWouldBlock || last {
+			return
+		}
+		select {
+		case <-ready:
+		case <-over:
+			// Once more, for what was written last.
+			last = true
+		}
+	}
 }
 
 // carry starts carrying bytes between the kernel's own standard streams
@@ -107,11 +181,6 @@ func (t *terminal) carry() {
 // typed carries what the kernel reads on its standard input to the
 // terminal, until there is no more.
 func (t *terminal) typed() {
-	entry, ready := waiter.NewChannelEntry(waiter.WritableEvents | waiter.EventHUp | waiter.EventErr)
-	if err := t.master.EventRegister(&entry); err != nil {
-		return
-	}
-	defer t.master.EventUnregister(&entry)
 	buf := make([]byte, 4096)
 	for {
 		n, err := unix.Read(0, buf)
@@ -121,61 +190,18 @@ func (t *terminal) typed() {
 		if err != nil || n == 0 {
 			return
 		}
-		for at := 0; at < n; {
-			w, err := t.master.Write(t.ctx, usermem.BytesIOSequence(buf[at:n]), vfs.WriteOptions{})
-			at += int(w)
-			if err == linuxerr.ErrWouldBlock {
-				// The terminal takes no more until the container has
-				// read some.
-				select {
-				case <-ready:
-				case <-t.over:
-					return
-				}
-			} else if err != nil {
-				return
-			}
+		// The terminal takes no more until the container has read some.
+		if !writeTo(t.ctx, t.master, buf[:n], t.over) {
+			return
 		}
 	}
 }
 
-// shown carries what the container wrote to the terminal to the kernel's
-// standard output, until the container's first process is over and nothing
-// is left.
+// shown carries what the container wrote to the terminal on, until the
+// process at the terminal is over and nothing is left.
 func (t *terminal) shown() {
 	defer close(t.written)
-	entry, ready := waiter.NewChannelEntry(waiter.ReadableEvents | waiter.EventHUp | waiter.EventErr)
-	if err := t.master.EventRegister(&entry); err != nil {
-		return
-	}
-	defer t.master.EventUnregister(&entry)
-	buf := make([]byte, piece)
-	over := false
-	for {
-		n, err := t.master.Read(t.ctx, usermem.BytesIOSequence(buf), vfs.ReadOptions{})
-		for at := 0; at < int(n); {
-			w, werr := unix.Write(1, buf[at:n])
-			if werr == unix.EINTR {
-				continue
-			}
-			if werr != nil {
-				return
-			}
-			at += w
-		}
-		if n > 0 {
-			continue
-		}
-		if err != linuxerr.ErrWouldBlock || over {
-			return
-		}
-		select {
-		case <-ready:
-		case <-t.over:
-			// Once more, for what was written last.
-			over = true
-		}
-	}
+	readFrom(t.ctx, t.master, t.show, t.over)
 }
 
 // finish waits until everything the container wrote has been written on.

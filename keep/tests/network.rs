@@ -231,6 +231,7 @@ fn a_port_of_a_container_is_published() {
     // connection is taken and ended.
     let start = Instant::now();
     let got = Arc::new(Mutex::new(String::new()));
+    let mut probed = false;
     loop {
         if start.elapsed() > Duration::from_secs(120) || child.try_wait().unwrap().is_some() {
             let _ = child.kill();
@@ -247,6 +248,16 @@ fn a_port_of_a_container_is_published() {
             std::thread::sleep(Duration::from_millis(50));
             continue;
         };
+        // Connections that go away at once, before anyone has taken them,
+        // do not keep the port from taking the next one. (On the socket
+        // for commands such a connection made the container stop taking
+        // any, `keep/tests/exec.rs`. On a port it was not seen to.)
+        if !probed {
+            probed = true;
+            for _ in 0..30 {
+                drop(TcpStream::connect((Ipv4Addr::LOCALHOST, port)));
+            }
+        }
         let _ = stream.write_all(b"from outside\n");
         let _ = stream.shutdown(std::net::Shutdown::Write);
         let mut answer = String::new();

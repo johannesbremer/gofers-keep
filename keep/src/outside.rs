@@ -142,6 +142,12 @@ extern "C" fn on_signal(signal: i32) {
     }
 }
 
+/// A descriptor that can be read when a signal has come, for whoever
+/// waits for other things too. -1 before `note_signals`.
+pub fn wake_fd() -> i32 {
+    WAKE[0].load(Ordering::SeqCst)
+}
+
 /// The signals that came since this was last asked: bit `n - 1` for
 /// signal `n`.
 pub fn signals() -> u64 {

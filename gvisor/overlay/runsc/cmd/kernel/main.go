@@ -44,6 +44,8 @@
 //	                     PORT; the first --publish is for the first such
 //	                     port of the host, and so on
 //	--dns ADDRESS        a server that the container asks for names
+//	--control HANDLE     the socket of the host on which commands for the
+//	                     running container come in (`keep exec`)
 //	--memory BYTES       how much of the host's memory the container may
 //	                     have, this program included. The host sees to
 //	                     that; here the container's processes are told
@@ -171,8 +173,9 @@ func main() {
 	netStack, err := newStack(tk)
 	check("the network", err)
 	var outside *network
+	poll := newPoller()
 	if desc.network {
-		outside, err = connect(netStack.Stack)
+		outside, err = connect(netStack.Stack, poll)
 		check("the network", err)
 		for handle, port := range desc.published {
 			go outside.published(uint32(handle), port)
@@ -264,24 +267,14 @@ func main() {
 	if len(argv) == 0 {
 		check("the command", fmt.Errorf("the image names none, and none was given"))
 	}
-	// Root, if nobody says otherwise. Anyone but root has none of root's
-	// powers.
-	uid, gid, more, err := fs.who(cmp.Or(desc.user, config.User, "0"))
-	check("the user", err)
-	groups := make([]auth.KGID, len(more))
-	for i, g := range more {
-		groups[i] = auth.KGID(g)
-	}
-	procCreds := auth.NewUserCredentials(auth.KUID(uid), auth.KGID(gid), groups, nil, userns)
-	// The directory is made if it is not there, as Docker does.
-	wd := path.Clean("/" + cmp.Or(desc.workdir, config.WorkingDir))
-	check(wd, fs.mkdirAll(wd))
 	// Its standard streams: a terminal of its own if the kernel's are a
 	// terminal, and the kernel's streams otherwise.
 	rows, cols, atTerminal := hostTerminal()
-	envv, err := fsuser.MaybeAddExecUserHome(ctx, mntns, procCreds.RealKUID, desc.environment(config, atTerminal))
-	check("the user's directory", err)
+	box := &container{k: k, fs: fs, mntns: mntns, userns: userns, config: config, desc: desc}
+	args, err := box.process(desc, argv, atTerminal)
+	check("the process", err)
 	fdTable := k.NewFDTable()
+	args.FDTable = fdTable
 	if !atTerminal {
 		for fd, flags := range []uint32{linux.O_RDONLY, linux.O_WRONLY, linux.O_WRONLY} {
 			file, err := newStream(ctx, vfsObj, fd, flags)
@@ -289,21 +282,6 @@ func main() {
 			_, err = fdTable.NewFDAt(ctx, int32(fd), file, kernel.FDFlags{})
 			check("the descriptors", err)
 		}
-	}
-	args := kernel.CreateProcessArgs{
-		Argv:                 argv,
-		Envv:                 envv,
-		WorkingDirectory:     wd,
-		Credentials:          procCreds,
-		FDTable:              fdTable,
-		Umask:                0022,
-		Limits:               limits.NewLimitSet(),
-		MaxSymlinkTraversals: linux.MaxSymlinkTraversals,
-		UTSNamespace:         k.RootUTSNamespace(),
-		IPCNamespace:         k.RootIPCNamespace(),
-		PIDNamespace:         k.RootPIDNamespace(),
-		MountNamespace:       mntns,
-		ContainerID:          "container",
 	}
 	args.Filename, err = fsuser.ResolveExecutablePath(args.NewContext(k), &args)
 	check(argv[0], err)
@@ -320,6 +298,10 @@ func main() {
 	passOn(tg, term)
 	// Starting the kernel starts the processes it has.
 	check("the kernel's start", k.Start())
+	// From now on, commands for the running container are taken.
+	if desc.control != nil {
+		go box.commands(poll, *desc.control)
+	}
 	tg.WaitExited()
 	if term != nil {
 		term.finish()
@@ -383,4 +365,64 @@ func withMemory(limit uint64) error {
 	// This program collects its garbage before it has much of it.
 	debug.SetMemoryLimit(ownMemory / 2)
 	return nil
+}
+
+// container is what a process of the container is made from.
+type container struct {
+	k      *kernel.Kernel
+	fs     *files
+	mntns  *vfs.MountNamespace
+	userns *auth.UserNamespace
+	// What the image says, and what was said when the container started.
+	config *config
+	desc   *description
+}
+
+// process describes a process of the container that runs argv. Its user,
+// its directory and its environment are what ask says; where ask says
+// nothing, what was said when the container started; and where that says
+// nothing, what the image says. It has no descriptors yet.
+func (c *container) process(ask *description, argv []string, atTerminal bool) (kernel.CreateProcessArgs, error) {
+	none := kernel.CreateProcessArgs{}
+	ctx := c.k.SupervisorContext()
+	// Root, if nobody says otherwise. Anyone but root has none of root's
+	// powers.
+	uid, gid, more, err := c.fs.who(cmp.Or(ask.user, c.desc.user, c.config.User, "0"))
+	if err != nil {
+		return none, fmt.Errorf("the user: %w", err)
+	}
+	groups := make([]auth.KGID, len(more))
+	for i, g := range more {
+		groups[i] = auth.KGID(g)
+	}
+	creds := auth.NewUserCredentials(auth.KUID(uid), auth.KGID(gid), groups, nil, c.userns)
+	// The directory is made if it is not there, as Docker does.
+	wd := path.Clean("/" + cmp.Or(ask.workdir, c.desc.workdir, c.config.WorkingDir))
+	if err := c.fs.mkdirAll(wd); err != nil {
+		return none, fmt.Errorf("%s: %w", wd, err)
+	}
+	var over []string
+	if ask != c.desc {
+		over = ask.env
+	}
+	envv, err := fsuser.MaybeAddExecUserHome(ctx, c.mntns, creds.RealKUID, c.desc.environment(c.config, atTerminal, over))
+	if err != nil {
+		return none, fmt.Errorf("the user's directory: %w", err)
+	}
+	// The process gets a reference to the container's files of its own.
+	c.mntns.IncRef()
+	return kernel.CreateProcessArgs{
+		Argv:                 argv,
+		Envv:                 envv,
+		WorkingDirectory:     wd,
+		Credentials:          creds,
+		Umask:                0022,
+		Limits:               limits.NewLimitSet(),
+		MaxSymlinkTraversals: linux.MaxSymlinkTraversals,
+		UTSNamespace:         c.k.RootUTSNamespace(),
+		IPCNamespace:         c.k.RootIPCNamespace(),
+		PIDNamespace:         c.k.RootPIDNamespace(),
+		MountNamespace:       c.mntns,
+		ContainerID:          "container",
+	}, nil
 }

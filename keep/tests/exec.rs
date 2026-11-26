@@ -1,0 +1,426 @@
+//! A second command in a container that runs (`keep exec`), and the names
+//! by which containers are found (`--name`, `keep ps`).
+
+mod common;
+use common::{AtTerminal, handles_lines, window};
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+/// The container's kernel, built once.
+fn kernel() -> String {
+    static KERNEL: OnceLock<String> = OnceLock::new();
+    KERNEL
+        .get_or_init(|| {
+            let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("gvisor");
+            assert!(
+                std::env::var_os("GVISOR_SRC").is_some(),
+                "GVISOR_SRC is not set: run the tests inside `nix develop`"
+            );
+            let build = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../gvisor/build.sh");
+            let status = Command::new(build).arg(&out).status().unwrap();
+            assert!(status.success(), "gvisor/build.sh failed");
+            out.join("kernel").to_str().unwrap().to_string()
+        })
+        .clone()
+}
+
+fn alpine() -> String {
+    std::env::var("IMAGE_ALPINE")
+        .expect("IMAGE_ALPINE is not set: run the tests inside `nix develop`")
+}
+
+/// A new directory for the sockets of a test's containers, the user's
+/// alone.
+fn sockets(test: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    dir
+}
+
+fn keep(dir: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_keep"));
+    command.env("KEEP_DIR", dir);
+    command
+}
+
+/// A container that runs `script` until its standard input ends, started
+/// with `more` options. It has said "started" when this returns.
+fn container(dir: &Path, more: &[&str], script: &str) -> Child {
+    let mut child = keep(dir)
+        .args(["run", "--kernel", &kernel(), "--network", "none"])
+        .args(more)
+        .args([alpine().as_str(), "sh", "-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until(&mut child, "started\n");
+    child
+}
+
+/// Read standard output of `child` until `text` has come.
+fn until(child: &mut Child, text: &str) -> String {
+    let out = child.stdout.as_mut().unwrap();
+    let mut seen = String::new();
+    let mut byte = [0u8; 1];
+    while !seen.contains(text) {
+        if out.read(&mut byte).unwrap() != 1 {
+            let mut err = String::new();
+            let _ = child.stderr.as_mut().unwrap().read_to_string(&mut err);
+            panic!("ended after {seen:?}, before {text:?}. Errors: {err}");
+        }
+        seen.push(byte[0] as char);
+    }
+    seen
+}
+
+/// `keep exec` with these arguments and this input: its status, and what
+/// it wrote to standard output and standard error.
+fn exec(dir: &Path, args: &[&str], input: &[u8]) -> (Option<i32>, Vec<u8>, String) {
+    let mut child = keep(dir)
+        .arg("exec")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The input from a thread of its own: what the command writes is read
+    // meanwhile.
+    let mut to = child.stdin.take().unwrap();
+    let input = input.to_vec();
+    let writer = std::thread::spawn(move || {
+        let _ = to.write_all(&input);
+    });
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    (
+        out.status.code(),
+        out.stdout,
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+fn text(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let (code, out, err) = exec(dir, args, b"");
+    (code, String::from_utf8(out).unwrap(), err)
+}
+
+fn names(dir: &Path) -> String {
+    let out = keep(dir).arg("ps").output().unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// A second command is a process of the container beside the first: it
+/// sees the first, has the container's files, environment, directory and
+/// user unless it is told otherwise, gets its standard input and gives its
+/// standard output and error, each for itself, and `keep exec` ends with
+/// its status. The first command goes on.
+#[test]
+fn a_second_command_runs_in_the_container() {
+    let dir = sockets("exec-runs");
+    let mut first = container(
+        &dir,
+        &["--name", "one", "--env", "FROM=run", "--workdir", "/srv"],
+        "echo first > /tmp/made; echo started; read line; echo over $(cat /tmp/more)",
+    );
+    assert_eq!(names(&dir), "one\n");
+
+    // Beside the first command, with what the container was started with.
+    assert_eq!(
+        text(
+            &dir,
+            &["one", "sh", "-c", "cat /tmp/made; echo $FROM $(pwd) $(id -u) $(hostname); ps -o pid,args | grep read | grep -v grep"]
+        ),
+        (
+            Some(0),
+            "first\nrun /srv 0 container\n    1 sh -c echo first > /tmp/made; echo started; read line; echo over $(cat /tmp/more)\n".into(),
+            String::new()
+        )
+    );
+    // Told otherwise.
+    assert_eq!(
+        text(
+            &dir,
+            &[
+                "--env",
+                "FROM=exec",
+                "--env",
+                "MORE=too",
+                "--workdir",
+                "/tmp",
+                "--user",
+                "1000:1000",
+                "one",
+                "sh",
+                "-c",
+                "echo $FROM $MORE $(pwd) $(id -u):$(id -g)"
+            ]
+        ),
+        (Some(0), "exec too /tmp 1000:1000\n".into(), String::new())
+    );
+    // Its status, its two outputs, and what it leaves for the first.
+    assert_eq!(
+        text(
+            &dir,
+            &[
+                "one",
+                "sh",
+                "-c",
+                "echo out; echo err >&2; echo more > /tmp/more; exit 7"
+            ]
+        ),
+        (Some(7), "out\n".into(), "err\n".into())
+    );
+    // Its input, to its end, and a lot of it both ways.
+    let (code, out, err) = exec(
+        &dir,
+        &["one", "sh", "-c", "wc -l; echo counted >&2"],
+        b"one\ntwo\nthree\n",
+    );
+    assert_eq!(
+        (code, out.as_slice(), err.as_str()),
+        (Some(0), &b"3\n"[..], "counted\n")
+    );
+    let much: Vec<u8> = (0..1_500_000u32)
+        .map(|i| (i * 31 + i / 253) as u8)
+        .collect();
+    let (code, out, err) = exec(&dir, &["one", "cat"], &much);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    assert!(
+        out == much,
+        "{} bytes came back of {}",
+        out.len(),
+        much.len()
+    );
+    // A command that does not read its input does not hold up its output.
+    let (code, out, _) = exec(
+        &dir,
+        &["one", "sh", "-c", "head -c 300000 /dev/zero"],
+        &much,
+    );
+    assert_eq!((code, out.len()), (Some(0), 300000));
+
+    // Ended by a signal: as a shell says it. No such program. No command.
+    assert_eq!(text(&dir, &["one", "sh", "-c", "kill -9 $$"]).0, Some(137));
+    assert_eq!(
+        text(&dir, &["one", "no-such-program"]),
+        (
+            Some(127),
+            String::new(),
+            "keep: no-such-program: no such program in the container\n".into()
+        )
+    );
+    assert_eq!(
+        text(&dir, &["--user", "nobody-there", "one", "true"]).0,
+        Some(125)
+    );
+    assert_eq!(
+        keep(&dir)
+            .args(["exec", "one"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(2)
+    );
+
+    // The first command goes on, and ends when it likes.
+    first.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+    assert_eq!(until(&mut first, "over more\n"), "over more\n");
+    assert_eq!(first.wait().unwrap().code(), Some(0));
+    assert_eq!(names(&dir), "");
+    assert_eq!(
+        text(&dir, &["one", "true"]),
+        (
+            Some(125),
+            String::new(),
+            "keep: no container with the name one is running\n".into()
+        )
+    );
+}
+
+/// `keep exec` at a terminal: the command has a terminal of its own, of
+/// that size, which follows the window; the interrupt key is the
+/// command's; and the terminal is as it was afterwards.
+#[test]
+fn a_second_command_at_a_terminal_has_one() {
+    let dir = sockets("exec-terminal");
+    let mut first = container(&dir, &["--name", "shell"], "echo started; read line");
+    let env = [("KEEP_DIR", dir.to_str().unwrap())];
+    let mut t = AtTerminal::start_with(&["exec", "shell", "sh"], &env, 33, 111);
+    t.until("# ");
+    assert!(!handles_lines(&t.replica));
+    t.type_keys("tty; stty size; echo $TERM\r");
+    let seen = t.until("xterm\r\n");
+    assert!(seen.contains("\r\n/dev/pts/0\r\n33 111\r\n"), "{seen:?}");
+    // The window gets another size.
+    t.until("# ");
+    let size = window(40, 120);
+    assert_eq!(
+        unsafe { libc::ioctl(t.master.as_raw_fd(), libc::TIOCSWINSZ, &size) },
+        0
+    );
+    unsafe { libc::kill(t.child.id() as i32, libc::SIGWINCH) };
+    std::thread::sleep(Duration::from_millis(500));
+    t.type_keys("stty size\r");
+    t.until("\r\n40 120\r\n");
+    // The interrupt key ends the sleep, and the shell goes on.
+    t.until("# ");
+    t.type_keys("sleep 1000\r");
+    t.until("sleep 1000\r\n");
+    std::thread::sleep(Duration::from_millis(500));
+    t.type_keys("\x03");
+    t.until("# ");
+    t.type_keys("exit 5\r");
+    assert_eq!(t.end(), Some(5));
+    assert!(handles_lines(&t.replica));
+    // The first command had no terminal and has none.
+    first.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+    assert_eq!(first.wait().unwrap().code(), Some(0));
+}
+
+/// A signal for `keep exec` is the command's. And when the container ends,
+/// its commands end with it, and `keep exec` says so.
+#[test]
+fn signals_and_the_end_of_the_container_reach_a_second_command() {
+    let dir = sockets("exec-signals");
+    let mut first = container(&dir, &["--name", "box"], "echo started; read line");
+    let start = |script: &str| {
+        let mut child = keep(&dir)
+            .args(["exec", "box", "sh", "-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        until(&mut child, "ready\n");
+        child
+    };
+    let mut second =
+        start("trap 'echo caught; exit 5' TERM; echo ready; while :; do sleep 1; done");
+    unsafe { libc::kill(second.id() as i32, libc::SIGTERM) };
+    assert_eq!(until(&mut second, "caught\n"), "caught\n");
+    assert_eq!(second.wait().unwrap().code(), Some(5));
+
+    let second = start("echo ready; sleep 1000");
+    first.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+    assert_eq!(first.wait().unwrap().code(), Some(0));
+    let out = second.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(137));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "keep: the container ended\n"
+    );
+}
+
+/// Containers are found by their names: the one given, or the number of
+/// the `keep` process. No two that run have the same name; a name is a
+/// file's name and nothing else; a container whose every run is the same
+/// takes no commands; and the directory with the sockets is the user's
+/// alone.
+#[test]
+fn containers_have_names() {
+    let dir = sockets("exec-names");
+    let mut a = container(&dir, &["--name", "a.b_c-1"], "echo started; read line");
+    let mut numbered = container(&dir, &[], "echo started; read line");
+    let number = numbered.id().to_string();
+    let mut expected = vec!["a.b_c-1".to_string(), number.clone()];
+    expected.sort();
+    assert_eq!(names(&dir), expected.join("\n") + "\n");
+    assert_eq!(text(&dir, &[&number, "echo", "by number"]).1, "by number\n");
+
+    // The name is taken.
+    let out = keep(&dir)
+        .args([
+            "run",
+            "--kernel",
+            &kernel(),
+            "--name",
+            "a.b_c-1",
+            &alpine(),
+            "true",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(125));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "keep: --name a.b_c-1: a container with the name a.b_c-1 is running\n"
+    );
+    // Nothing that leads out of the directory.
+    for name in ["../a", "a/b", ".hidden", "", "a b"] {
+        let out = keep(&dir)
+            .args([
+                "run",
+                "--kernel",
+                &kernel(),
+                "--name",
+                name,
+                &alpine(),
+                "true",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(125), "{name:?}");
+        let (code, _, err) = text(&dir, &[name, "true"]);
+        assert!(code == Some(125) || code == Some(2), "{name:?}: {err}");
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+
+    // Every run the same: nothing comes in from outside.
+    let mut same = container(
+        &dir,
+        &["--repeatable", "--name", "same"],
+        "echo started; read line",
+    );
+    assert_eq!(text(&dir, &["same", "true"]).0, Some(125));
+
+    for child in [&mut a, &mut numbered, &mut same] {
+        child.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+    }
+    // The sockets went with their containers.
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+    // A directory that others can get into is not used.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = keep(&dir).arg("ps").output().unwrap();
+    assert_eq!(out.status.code(), Some(125));
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("others can get into it")
+    );
+    let (code, _, err) = text(&dir, &["a", "true"]);
+    assert_eq!(code, Some(125), "{err}");
+}
+
+/// Whoever connects to a container's socket and says nothing, as `keep
+/// ps` does, or goes away at once, does not keep the container from
+/// taking the next command.
+#[test]
+fn a_connection_that_says_nothing_does_no_harm() {
+    let dir = sockets("exec-probes");
+    let mut first = container(&dir, &["--name", "probed"], "echo started; read line");
+    let start = Instant::now();
+    for _ in 0..50 {
+        assert_eq!(names(&dir), "probed\n");
+    }
+    assert_eq!(
+        text(&dir, &["probed", "echo", "still here"]).1,
+        "still here\n"
+    );
+    assert!(start.elapsed() < Duration::from_secs(60));
+    first.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+    assert_eq!(first.wait().unwrap().code(), Some(0));
+}
