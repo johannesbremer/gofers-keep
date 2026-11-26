@@ -31,9 +31,6 @@ static TAKEN: AtomicBool = AtomicBool::new(false);
 static CAME: AtomicU64 = AtomicU64::new(0);
 /// How many signals asked `keep` to end.
 static ENDS: AtomicU32 = AtomicU32::new(0);
-/// Whether the second of them is left to `keep`'s handler, which says
-/// what the tenant's threads were doing before it ends `keep`.
-static REPORT: AtomicBool = AtomicBool::new(false);
 /// A pipe that gets a byte with every signal, so that a wait ends.
 static WAKE: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
 
@@ -128,11 +125,8 @@ pub fn terminal() -> u64 {
     (rows as u64) << 16 | columns as u64
 }
 
-/// From here on, signals are noted for the tenant. With `report`, the
-/// second signal that asks `keep` to end is left to `keep`'s handler; the
-/// third ends `keep` at once.
-pub fn note_signals(report: bool) {
-    REPORT.store(report, Ordering::SeqCst);
+/// From here on, signals are noted for the tenant.
+pub fn note_signals() {
     unsafe {
         let mut ends = [0i32; 2];
         if WAKE[0].load(Ordering::SeqCst) < 0 && libc::pipe(ends.as_mut_ptr()) == 0 {
@@ -156,10 +150,8 @@ extern "C" fn on_signal(signal: i32) {
     // not this handler's to change.
     let error = unsafe { *libc::__error() };
     if signal != libc::SIGWINCH {
-        let before = ENDS.fetch_add(1, Ordering::SeqCst);
-        if before == 1 && REPORT.load(Ordering::SeqCst) {
-            crate::ASKED_TO_STOP.store(true, Ordering::SeqCst);
-        } else if before >= 1 {
+        // The second one that asks `keep` to end does end it.
+        if ENDS.fetch_add(1, Ordering::SeqCst) >= 1 {
             end(128 + signal, b"");
         }
     }

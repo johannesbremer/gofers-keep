@@ -76,7 +76,7 @@ pub fn run(name: &str, mut request: Vec<String>) -> ! {
             ],
         );
     }
-    crate::outside::note_signals(false);
+    crate::outside::note_signals();
     let mut out: Vec<u8> = Vec::new();
     let mut words = Vec::new();
     for word in &request {

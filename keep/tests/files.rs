@@ -19,6 +19,23 @@ const EINVAL: u64 = -22i64 as u64;
 const ELOOP: u64 = -40i64 as u64;
 const ENOTEMPTY: u64 = -39i64 as u64;
 
+/// macOS's mark on `path` for what came from elsewhere, if it has one.
+fn mark(path: &std::path::Path) -> Option<String> {
+    let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+    let mut says = [0u8; 128];
+    let n = unsafe {
+        libc::getxattr(
+            c.as_ptr(),
+            c"com.apple.quarantine".as_ptr(),
+            says.as_mut_ptr().cast(),
+            says.len(),
+            0,
+            libc::XATTR_NOFOLLOW,
+        )
+    };
+    (n >= 0).then(|| String::from_utf8_lossy(&says[..n as usize]).into_owned())
+}
+
 /// A call with `bytes` as its memory.
 fn with(op: u32, handle: u64, bytes: &[u8], arg: u64) -> u64 {
     let mut memory = bytes.to_vec();
@@ -186,6 +203,19 @@ fn file_calls_stay_in_the_directory() {
     );
     assert_eq!(call(STAT, new, &mut stat, 0), 0);
     assert_eq!(u64::from_le_bytes(stat[16..24].try_into().unwrap()), 0o640);
+    // What the tenant made has macOS's mark for what came from elsewhere,
+    // as a download has: flags, a time, and who. What it found there and
+    // only read has none.
+    for made in ["inside/made", "inside/made/new"] {
+        let says = mark(&root.join(made)).unwrap_or_else(|| panic!("{made} has no mark"));
+        assert!(
+            says.starts_with("0081;") && says.ends_with(";keep;"),
+            "{says}"
+        );
+    }
+    assert_eq!(mark(&root.join("inside/a")), None);
+    assert_eq!(mark(&root.join("inside")), None);
+    assert_eq!(mark(&root.join("secret")), None);
     assert_eq!(call(STAT, made, &mut stat, 0), 0);
     assert_eq!(u64::from_le_bytes(stat[0..8].try_into().unwrap()), 2);
     assert_eq!(names(made), ["new"]);
@@ -296,6 +326,11 @@ fn file_calls_stay_in_the_directory() {
     assert_eq!(with(SET_TIMES, a, b"", 9_000_000_000), 0);
     assert_eq!(std::fs::metadata(root.join("inside/a")).unwrap().mtime(), 9);
     assert_eq!(with(SYNC, a, b"", 0), 0);
+    // Open to be written is not written: no mark. Written, it is the
+    // tenant's work from then on.
+    assert_eq!(mark(&root.join("inside/a")), None);
+    assert_eq!(with(WRITE, a, b"h", 0), 1);
+    assert!(mark(&root.join("inside/a")).is_some());
     assert_eq!(with(CLOSE, a, b"", 0), 0);
     assert_eq!(with(SYNC, a, b"", 0), EBADF);
 

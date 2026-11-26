@@ -30,6 +30,7 @@
 //! directory does, as it runs what a tenant wrote if it runs files from
 //! there.
 
+use crate::errors::{EBADF, EINVAL, EIO, EMFILE, ENAMETOOLONG, ENOENT, EPERM, err, last};
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::Mutex;
@@ -109,47 +110,51 @@ pub fn writes_memory(op: u32) -> bool {
 /// How many handles there can be.
 const MAX_HANDLES: usize = 4096;
 
+/// An open file or directory, and whether it has macOS's mark for what
+/// came from elsewhere from this handle already.
+struct Open {
+    fd: OwnedFd,
+    marked: bool,
+}
+
 /// The open files and directories, by handle. A handle that was closed is
 /// `None` and can be given out again.
-static HANDLES: Mutex<Vec<Option<OwnedFd>>> = Mutex::new(Vec::new());
+static HANDLES: Mutex<Vec<Option<Open>>> = Mutex::new(Vec::new());
+
+/// Give the open file or directory `fd` macOS's mark for what came from
+/// elsewhere (`com.apple.quarantine`), as a browser gives it to what it
+/// downloads: macOS then asks before it opens such a file as a program.
+/// What a tenant makes or writes in its directory gets it, since a tenant
+/// puts there what it likes and the user may open it. Where the host's
+/// file system keeps no such marks, there is none.
+fn mark(fd: i32) {
+    // Flags, the time in seconds since 1970 in hexadecimal, and who.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |t| t.as_secs());
+    let says = format!("0081;{now:08x};keep;");
+    unsafe {
+        libc::fsetxattr(
+            fd,
+            c"com.apple.quarantine".as_ptr(),
+            says.as_ptr().cast(),
+            says.len(),
+            0,
+            0,
+        )
+    };
+}
 
 /// Make `directory` the tenant's directory: handle 0.
 pub fn set_directory(directory: std::fs::File) {
     if let Ok(mut handles) = HANDLES.lock() {
         handles.clear();
-        handles.push(Some(OwnedFd::from(directory)));
+        handles.push(Some(Open {
+            fd: OwnedFd::from(directory),
+            // The directory itself is as it was given.
+            marked: true,
+        }));
     }
-}
-
-// Linux's error numbers, which the guest knows.
-const EPERM: u64 = 1;
-const ENOENT: u64 = 2;
-const EIO: u64 = 5;
-const EBADF: u64 = 9;
-const EINVAL: u64 = 22;
-const EMFILE: u64 = 24;
-const ENAMETOOLONG: u64 = 36;
-
-fn err(errno: u64) -> u64 {
-    errno.wrapping_neg()
-}
-
-/// The error of the host's last call, as Linux's number for it. The small
-/// numbers are the same on both; of the others, those a file call can
-/// give are named here, and the rest are an error of input and output.
-fn last_error() -> u64 {
-    let host = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-    let linux = match host {
-        1..=34 => host as u64,
-        libc::ELOOP => 40,
-        libc::ENAMETOOLONG => 36,
-        libc::ENOTEMPTY => 39,
-        libc::EILSEQ => 84,
-        libc::ENOTSUP => 95,
-        libc::EDQUOT => 122,
-        _ => EIO,
-    };
-    err(linux)
 }
 
 /// The one name in `memory`, if it is one: not empty, not too long, without
@@ -189,7 +194,7 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
         .ok()
         .and_then(|i| handles.get(i))
         .and_then(|h| h.as_ref())
-        .map(|h| h.as_raw_fd())
+        .map(|h| h.fd.as_raw_fd())
     else {
         return err(EBADF);
     };
@@ -209,8 +214,8 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             // may have changed in between.)
             let mut st: libc::stat = unsafe { core::mem::zeroed() };
             let flags = libc::AT_SYMLINK_NOFOLLOW;
-            if unsafe { libc::fstatat(fd, name.as_ptr(), &mut st, flags) } == 0 && what(&st)[0] == 0
-            {
+            let there = unsafe { libc::fstatat(fd, name.as_ptr(), &mut st, flags) } == 0;
+            if there && what(&st)[0] == 0 {
                 return err(EINVAL);
             }
             let mode = ((arg >> 16) & 0o777) as libc::c_uint;
@@ -219,7 +224,7 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
                 let made = unsafe { libc::mkdirat(fd, name.as_ptr(), mode as libc::mode_t) };
                 let there = std::io::Error::last_os_error().raw_os_error() == Some(libc::EEXIST);
                 if made != 0 && (arg & EXCLUSIVE != 0 || !there) {
-                    return last_error();
+                    return last();
                 }
             }
             // Never through a symbolic link, and without waiting for
@@ -242,7 +247,7 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             }
             let opened = unsafe { libc::openat(fd, name.as_ptr(), flags, mode) };
             if opened < 0 {
-                return last_error();
+                return last();
             }
             let opened = unsafe { OwnedFd::from_raw_fd(opened) };
             // Files and directories only.
@@ -252,13 +257,22 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             if is[0] != FILE && is[0] != DIRECTORY_IS {
                 return err(EINVAL);
             }
+            // What this call made is the tenant's work.
+            let made = arg & CREATE != 0 && !there;
+            if made {
+                mark(opened.as_raw_fd());
+            }
+            let open = Some(Open {
+                fd: opened,
+                marked: made,
+            });
             match handles.iter().position(|h| h.is_none()) {
                 Some(free) => {
-                    handles[free] = Some(opened);
+                    handles[free] = open;
                     free as u64
                 }
                 None if handles.len() < MAX_HANDLES => {
-                    handles.push(Some(opened));
+                    handles.push(open);
                     handles.len() as u64 - 1
                 }
                 None => err(EMFILE),
@@ -269,18 +283,22 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
                 return 0;
             };
             let n = unsafe { libc::pread(fd, memory.as_mut_ptr().cast(), memory.len(), offset) };
-            if n < 0 { last_error() } else { n as u64 }
+            if n < 0 { last() } else { n as u64 }
         }
         WRITE => {
             let Ok(offset) = libc::off_t::try_from(arg) else {
                 return err(EINVAL);
             };
             let n = unsafe { libc::pwrite(fd, memory.as_ptr().cast(), memory.len(), offset) };
-            if n < 0 { last_error() } else { n as u64 }
+            if n < 0 {
+                return last();
+            }
+            changed(&mut handles, handle);
+            n as u64
         }
         STAT => {
             let Some(is) = stat(fd) else {
-                return last_error();
+                return last();
             };
             say(memory, is)
         }
@@ -296,7 +314,7 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             }
             let first = std::io::Error::last_os_error().raw_os_error();
             if first != Some(libc::EPERM) {
-                return last_error();
+                return last();
             }
             if unsafe { libc::unlinkat(fd, name.as_ptr(), libc::AT_REMOVEDIR) } == 0 {
                 return 0;
@@ -304,7 +322,7 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             // Not a directory after all: it was not permitted.
             match std::io::Error::last_os_error().raw_os_error() {
                 Some(libc::ENOTDIR) => err(EPERM),
-                _ => last_error(),
+                _ => last(),
             }
         }
         CLOSE => {
@@ -319,11 +337,11 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             let Ok(size) = libc::off_t::try_from(arg) else {
                 return err(EINVAL);
             };
-            if unsafe { libc::ftruncate(fd, size) } == 0 {
-                0
-            } else {
-                last_error()
+            if unsafe { libc::ftruncate(fd, size) } != 0 {
+                return last();
             }
+            changed(&mut handles, handle);
+            0
         }
         LOOK => {
             let Some(name) = usize::try_from(arg)
@@ -336,7 +354,7 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             let mut st: libc::stat = unsafe { core::mem::zeroed() };
             let flags = libc::AT_SYMLINK_NOFOLLOW;
             if unsafe { libc::fstatat(fd, name.as_ptr(), &mut st, flags) } != 0 {
-                return last_error();
+                return last();
             }
             say(memory, what(&st))
         }
@@ -351,7 +369,7 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
                 .ok()
                 .and_then(|i| handles.get(i))
                 .and_then(|h| h.as_ref())
-                .map(|h| h.as_raw_fd())
+                .map(|h| h.fd.as_raw_fd())
             else {
                 return err(EBADF);
             };
@@ -359,7 +377,7 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             if unsafe { libc::renameat(fd, from.as_ptr(), into, to.as_ptr()) } == 0 {
                 0
             } else {
-                last_error()
+                last()
             }
         }
         READ_LINK => {
@@ -373,7 +391,7 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             let n = unsafe {
                 libc::readlinkat(fd, name.as_ptr(), memory.as_mut_ptr().cast(), memory.len())
             };
-            if n < 0 { last_error() } else { n as u64 }
+            if n < 0 { last() } else { n as u64 }
         }
         MAKE_LINK => {
             let Some((link, says)) = halves(memory) else {
@@ -395,7 +413,7 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             if unsafe { libc::symlinkat(says.as_ptr(), fd, link.as_ptr()) } == 0 {
                 0
             } else {
-                last_error()
+                last()
             }
         }
         SET_MODE => {
@@ -408,7 +426,7 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
                     return err(EPERM);
                 }
                 if unsafe { libc::fstat(fd, &mut st) } != 0 {
-                    return last_error();
+                    return last();
                 }
                 unsafe { libc::fchmod(fd, bits(st.st_mode)) }
             } else {
@@ -417,11 +435,11 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
                 };
                 let flags = libc::AT_SYMLINK_NOFOLLOW;
                 if unsafe { libc::fstatat(fd, name.as_ptr(), &mut st, flags) } != 0 {
-                    return last_error();
+                    return last();
                 }
                 unsafe { libc::fchmodat(fd, name.as_ptr(), bits(st.st_mode), flags) }
             };
-            if done == 0 { 0 } else { last_error() }
+            if done == 0 { 0 } else { last() }
         }
         SET_TIMES => {
             // When it was last read stays as it is.
@@ -448,16 +466,27 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
                 let flags = libc::AT_SYMLINK_NOFOLLOW;
                 unsafe { libc::utimensat(fd, name.as_ptr(), times.as_ptr(), flags) }
             };
-            if done == 0 { 0 } else { last_error() }
+            if done == 0 { 0 } else { last() }
         }
         SYNC => {
             if unsafe { libc::fsync(fd) } == 0 {
                 0
             } else {
-                last_error()
+                last()
             }
         }
         _ => err(EINVAL),
+    }
+}
+
+/// The tenant changed the file `handle`: from now on it is the tenant's
+/// work, and has macOS's mark for that.
+fn changed(handles: &mut [Option<Open>], handle: u64) {
+    if let Some(Some(open)) = handles.get_mut(handle as usize)
+        && !open.marked
+    {
+        mark(open.fd.as_raw_fd());
+        open.marked = true;
     }
 }
 
@@ -518,11 +547,11 @@ fn list(fd: i32, memory: &mut [u8], skip: u64) -> u64 {
     // A stream of its own for the directory, from its start.
     let copy = unsafe { libc::dup(fd) };
     if copy < 0 {
-        return last_error();
+        return last();
     }
     let dir = unsafe { libc::fdopendir(copy) };
     if dir.is_null() {
-        let error = last_error();
+        let error = last();
         unsafe { libc::close(copy) };
         return error;
     }

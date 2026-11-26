@@ -36,6 +36,7 @@
 compile_error!("keep runs on macOS on Apple Silicon only, so far");
 
 pub mod control;
+mod errors;
 pub mod exec;
 pub mod files;
 pub mod heap;
@@ -149,10 +150,6 @@ static RUNNING: AtomicPtr<Keep> = AtomicPtr::new(core::ptr::null_mut());
 // there is one.
 static LOADED: AtomicBool = AtomicBool::new(false);
 
-// While the tenant's system calls are noted, a second signal asked `keep`
-// to end (see `outside`). The handler sees it at the next entry.
-pub(crate) static ASKED_TO_STOP: AtomicBool = AtomicBool::new(false);
-
 impl Keep {
     /// Set up a sandbox and load the program `file` into it, to be started
     /// with the arguments `args` (the first is the program's name) and the
@@ -262,7 +259,7 @@ impl Keep {
                 };
             install_fault_handler();
             // Signals for `keep` are the tenant's to act on, from here on.
-            outside::note_signals(keep.supervisor.trace.is_some());
+            outside::note_signals();
             keep.stop = None;
             Go { sandbox: 0, target }
         };
@@ -341,17 +338,6 @@ extern "C" fn handler() -> u64 {
     // supervisor what the host saw.
     if let Some(fault) = keep.fault.take() {
         keep.supervisor.faulted(fault);
-    }
-    // Asked to stop: say what the guest's threads were doing, and stop.
-    if ASKED_TO_STOP.load(Ordering::SeqCst) {
-        // For whoever looks into a guest that does not go on.
-        if keep.supervisor.trace.is_some() {
-            eprintln!("keep: asked to stop. The guest's threads:");
-            for line in keep.supervisor.threads_report() {
-                eprintln!("keep:   {line}");
-            }
-        }
-        std::process::exit(130);
     }
     let entered = keep.supervisor.entered(&mut keep.boxes);
     if keep.live {

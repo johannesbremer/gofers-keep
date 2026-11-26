@@ -30,6 +30,7 @@
 //! The connections are this process's own: what a tenant sends comes from
 //! this machine, as from any program of the user who started `keep`.
 
+use crate::errors::{EAGAIN, EBADF, EINVAL, EIO, EMFILE, ENETUNREACH, err, last, linux};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -108,8 +109,6 @@ static WAITED_FOR: Mutex<Vec<libc::pollfd>> = Mutex::new(Vec::new());
 
 /// Whether the tenant has a network at all.
 static ALLOWED: AtomicBool = AtomicBool::new(false);
-/// Whether it has a socket on which commands come in.
-static CONTROL: AtomicBool = AtomicBool::new(false);
 /// Whether it may connect to this machine's own loopback.
 static LOOPBACK: AtomicBool = AtomicBool::new(false);
 
@@ -144,54 +143,12 @@ pub fn control(listener: std::os::unix::net::UnixListener) -> std::io::Result<u6
         fd: OwnedFd::from(listener),
         kind: Kind::Published,
     }));
-    CONTROL.store(true, Ordering::SeqCst);
     Ok(sockets.len() as u64 - 1)
 }
 
 /// The sockets the tenant waits for, for the host's wait.
 pub fn waited_for() -> Vec<libc::pollfd> {
     WAITED_FOR.lock().map(|w| w.clone()).unwrap_or_default()
-}
-
-// Linux's error numbers, which the guest knows.
-const EIO: u64 = 5;
-const EBADF: u64 = 9;
-const EAGAIN: u64 = 11;
-const EINVAL: u64 = 22;
-const EMFILE: u64 = 24;
-const ENETUNREACH: u64 = 101;
-
-fn err(errno: u64) -> u64 {
-    errno.wrapping_neg()
-}
-
-/// The host's error number `host` as Linux's number for it. The small
-/// numbers are the same on both; of the others, those a socket can give
-/// are named here, and the rest are an error of input and output.
-fn linux_error(host: i32) -> u64 {
-    match host {
-        libc::EAGAIN => EAGAIN,
-        1..=34 => host as u64,
-        libc::EINPROGRESS => 115,
-        libc::EMSGSIZE => 90,
-        libc::EADDRNOTAVAIL => 99,
-        libc::ENETDOWN => 100,
-        libc::ENETUNREACH => ENETUNREACH,
-        libc::ECONNABORTED => 103,
-        libc::ECONNRESET => 104,
-        libc::ENOBUFS => 105,
-        libc::EISCONN => 106,
-        libc::ENOTCONN => 107,
-        libc::ETIMEDOUT => 110,
-        libc::ECONNREFUSED => 111,
-        libc::EHOSTUNREACH => 113,
-        _ => EIO,
-    }
-}
-
-fn last_error() -> u64 {
-    let host = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-    err(linux_error(host))
 }
 
 /// May the tenant connect to `address`?
@@ -247,8 +204,8 @@ fn keep(sockets: &mut Vec<Option<Socket>>, socket: Socket) -> u64 {
     }
 }
 
-/// What is the case for `fd` now, of what `wanted` asks for.
-fn ready(fd: RawFd, wanted: u16) -> u16 {
+/// What to ask the host about `fd`, for what `wanted` asks for.
+fn asks(fd: RawFd, wanted: u16) -> libc::pollfd {
     let mut events = 0;
     if wanted & READABLE != 0 {
         events |= libc::POLLIN;
@@ -256,11 +213,15 @@ fn ready(fd: RawFd, wanted: u16) -> u16 {
     if wanted & WRITABLE != 0 {
         events |= libc::POLLOUT;
     }
-    let mut p = libc::pollfd {
+    libc::pollfd {
         fd,
         events,
         revents: 0,
-    };
+    }
+}
+
+/// What is the case now, of what `p` asks for.
+fn ready(mut p: libc::pollfd) -> u16 {
     if unsafe { libc::poll(&mut p, 1, 0) } <= 0 {
         return 0;
     }
@@ -282,12 +243,14 @@ fn ready(fd: RawFd, wanted: u16) -> u16 {
 /// `writes_memory(op)`.
 pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
     let network = ALLOWED.load(Ordering::SeqCst);
-    if !network && !CONTROL.load(Ordering::SeqCst) {
-        return err(ENETUNREACH);
-    }
     let Ok(mut sockets) = SOCKETS.lock() else {
         return err(EIO);
     };
+    // Without a network, and without a socket that was opened for it
+    // before it started, a tenant has nothing to call for.
+    if !network && sockets.is_empty() {
+        return err(ENETUNREACH);
+    }
     let at = |sockets: &Vec<Option<Socket>>, handle: u64| {
         usize::try_from(handle)
             .ok()
@@ -310,22 +273,8 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
                 _ => return err(EINVAL),
             };
             let Some(fd) = socket(of) else {
-                return last_error();
+                return last();
             };
-            if kind == Kind::Stream {
-                // What is sent goes out at once: whoever sends has
-                // gathered it already.
-                let one: libc::c_int = 1;
-                unsafe {
-                    libc::setsockopt(
-                        fd.as_raw_fd(),
-                        libc::IPPROTO_TCP,
-                        libc::TCP_NODELAY,
-                        (&one as *const libc::c_int).cast(),
-                        core::mem::size_of::<libc::c_int>() as libc::socklen_t,
-                    )
-                };
-            }
             let mut name: libc::sockaddr_in = unsafe { core::mem::zeroed() };
             name.sin_len = core::mem::size_of::<libc::sockaddr_in>() as u8;
             name.sin_family = libc::AF_INET as libc::sa_family_t;
@@ -342,7 +291,7 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             if done != 0
                 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINPROGRESS)
             {
-                return last_error();
+                return last();
             }
             keep(&mut sockets, Socket { fd, kind })
         }
@@ -351,14 +300,14 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
                 return err(EBADF);
             };
             let n = unsafe { libc::send(fd, memory.as_ptr().cast(), memory.len(), 0) };
-            if n < 0 { last_error() } else { n as u64 }
+            if n < 0 { last() } else { n as u64 }
         }
         RECEIVE => {
             let Some((fd, Kind::Stream | Kind::Datagrams)) = at(&sockets, handle) else {
                 return err(EBADF);
             };
             let n = unsafe { libc::recv(fd, memory.as_mut_ptr().cast(), memory.len(), 0) };
-            if n < 0 { last_error() } else { n as u64 }
+            if n < 0 { last() } else { n as u64 }
         }
         ACCEPT => {
             let Some((fd, Kind::Published)) = at(&sockets, handle) else {
@@ -366,7 +315,7 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             };
             let taken = unsafe { libc::accept(fd, core::ptr::null_mut(), core::ptr::null_mut()) };
             if taken < 0 {
-                return last_error();
+                return last();
             }
             let taken = unsafe { OwnedFd::from_raw_fd(taken) };
             // A connection whose other end is gone already cannot be
@@ -397,19 +346,9 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
                 // A handle for nothing is over.
                 let is = match at(&sockets, handle as u64) {
                     Some((fd, _)) => {
-                        let mut events = 0;
-                        if wanted & READABLE != 0 {
-                            events |= libc::POLLIN;
-                        }
-                        if wanted & WRITABLE != 0 {
-                            events |= libc::POLLOUT;
-                        }
-                        waited.push(libc::pollfd {
-                            fd,
-                            events,
-                            revents: 0,
-                        });
-                        ready(fd, wanted)
+                        let asked = asks(fd, wanted);
+                        waited.push(asked);
+                        ready(asked)
                     }
                     None => OVER,
                 };
@@ -437,9 +376,9 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
                 )
             };
             if asked != 0 {
-                last_error()
+                last()
             } else if error != 0 {
-                err(linux_error(error))
+                err(linux(error))
             } else {
                 0
             }
@@ -451,7 +390,7 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             if unsafe { libc::shutdown(fd, libc::SHUT_WR) } == 0 {
                 0
             } else {
-                last_error()
+                last()
             }
         }
         CLOSE => {

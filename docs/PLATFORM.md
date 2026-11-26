@@ -522,9 +522,13 @@ Each step ends with a test in the repository, and none needs the next.
        now.
      Left as it is, and said in the README: a container reaches services
      of this machine that listen on all its addresses; what macOS keeps
-     for the process is outside the limit on memory; a few lines in the
-     host layer are there for speed or for looking into a container that
-     hangs, and could go.
+     for the process is outside the limit on memory.
+     Afterwards (2026-11-27): what a container makes or writes in its
+     directory gets macOS's quarantine mark; and what the readers had
+     called more than is needed went: two copies of the table of error
+     numbers, a second way of asking whether a socket is ready, the
+     branch of the signal handler that reported a hung container's
+     threads, and a socket option that was there for speed.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor

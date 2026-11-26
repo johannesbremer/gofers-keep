@@ -624,9 +624,10 @@ What the run does not have yet:
       what is in it, not its own permission bits or time. Of permission
       bits it sets the nine for reading, writing and running, and no
       others.
-    - What a container writes there has no mark of macOS's that it came
-      from elsewhere (no quarantine): a program it wrote runs on the Mac
-      like one the user wrote.
+    - What a container makes or writes there gets macOS's mark for what
+      came from elsewhere (quarantine), as a download gets it: macOS asks
+      before it opens such a file as a program. A file the container
+      only read gets none, and a symbolic link has none.
     - The free space is made up (1 TiB, half of it free).
     - What is known about every file that was looked at stays in the
       kernel's memory until the file is removed, and each step of a path
