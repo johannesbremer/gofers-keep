@@ -172,6 +172,14 @@ impl Keep {
         self.boxes.gates[self.current].layout().code_base - PAGE_SIZE
     }
 
+    /// Give the guest the host's time and random numbers: its clock goes
+    /// with the host's, a sleep lasts as long as it says, and `getrandom`
+    /// gives the host's random bytes. Without this the guest's time and
+    /// random bytes are its own, and a run can be repeated exactly.
+    pub fn real_time(&mut self) {
+        self.supervisor.real_time(&self.boxes.gates[0]);
+    }
+
     /// Note the guest's system calls from here on.
     pub fn trace(&mut self) {
         self.supervisor.trace = Some(Vec::new());
@@ -293,9 +301,12 @@ extern "C" fn handler() -> u64 {
     }
     // Asked to stop: say what the guest's threads were doing, and stop.
     if ASKED_TO_STOP.load(Ordering::SeqCst) {
-        eprintln!("keep: asked to stop. The guest's threads:");
-        for line in keep.supervisor.threads_report() {
-            eprintln!("keep:   {line}");
+        // For whoever looks into a guest that does not go on.
+        if keep.supervisor.trace.is_some() {
+            eprintln!("keep: asked to stop. The guest's threads:");
+            for line in keep.supervisor.threads_report() {
+                eprintln!("keep:   {line}");
+            }
         }
         std::process::exit(130);
     }

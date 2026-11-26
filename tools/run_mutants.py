@@ -160,6 +160,20 @@ MUTANTS = [
      "      (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)",
      "    ∃ r h', inst.read_image h a len off = ok (r, h') ∧\n"
      "      (∀ x, (mem h').perm x = (mem h).perm x) ∧\n      True"),
+    ("host: reading input may change memory outside the region", GATE,
+     "    ∃ r h', inst.input h a len = ok (r, h') ∧\n"
+     "      (∀ x, (mem h').perm x = (mem h).perm x) ∧\n"
+     "      (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)",
+     "    ∃ r h', inst.input h a len = ok (r, h') ∧\n"
+     "      (∀ x, (mem h').perm x = (mem h).perm x) ∧\n      True"),
+    ("host: random bytes may go outside the region", GATE,
+     "    ∃ b h', inst.random h a len = ok (b, h') ∧\n"
+     "      (∀ x, (mem h').perm x = (mem h).perm x) ∧\n"
+     "      (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)",
+     "    ∃ b h', inst.random h a len = ok (b, h') ∧\n"
+     "      (∀ x, (mem h').perm x = (mem h).perm x) ∧\n      True"),
+    ("host: waiting may change memory", GATE,
+     "∃ h', inst.wait h ns b = ok h' ∧ mem h' = mem h", "∃ h', inst.wait h ns b = ok h' ∧ True"),
     ("host: writing code may write another word", GATE,
      "    ∃ h', inst.write_code h a w = ok h' ∧ mem h' = (mem h).write32 a.bv w.bv\n  read :",
      "    ∃ h', inst.write_code h a w = ok h' ∧ True\n  read :"),

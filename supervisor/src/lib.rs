@@ -124,6 +124,9 @@ pub struct Supervisor {
     actions: alloc::vec::Vec<[u64; 4]>,
     /// The state of the generator behind `getrandom`. Not random.
     random: u64,
+    /// The time of day when the guest's clock was 0, in nanoseconds since
+    /// the start of 1970.
+    epoch: u64,
     /// The guest's open descriptors, apart from the three standard streams.
     files: BTreeMap<u64, File>,
 }
@@ -205,6 +208,8 @@ enum Outcome {
     /// The thread goes on at this guest address, with the registers that
     /// are in the context block: nothing is returned.
     Jump(u64),
+    /// The thread waits, and then makes the call again.
+    Again(Wait),
 }
 
 impl Supervisor {
@@ -228,6 +233,8 @@ impl Supervisor {
             threads: Threads::new(),
             actions: alloc::vec![[0; 4]; 65],
             random: 0x9E37_79B9_7F4A_7C15,
+            // A fixed moment, unless `real_time` is asked for.
+            epoch: 1_700_000_000 * 1_000_000_000,
             files: BTreeMap::new(),
         })
     }
@@ -446,8 +453,6 @@ impl Supervisor {
         const ENOSYS: u64 = 38;
         const ENOMEM: u64 = 12;
         const EOPNOTSUPP: u64 = 95;
-        /// Seconds from 1970 to the moment the guest's clock starts at.
-        const EPOCH: u64 = 1_700_000_000;
         let err = |e: u64| Outcome::Value(e.wrapping_neg());
         let ok_or_fault = |ok: bool| {
             if ok {
@@ -687,6 +692,14 @@ impl Supervisor {
             },
             // read(fd, buf, count): a counter gives its eight bytes and
             // starts again at 0
+            // read(0, buf, count): standard input. The host copies what
+            // there is. If there is nothing yet, the thread waits and
+            // reads again.
+            63 if a0 == 0 => match gate.input(a1, a2) {
+                Some(result) if result == EAGAIN.wrapping_neg() => Outcome::Again(Wait::Input),
+                Some(result) => Outcome::Value(result),
+                None => err(EFAULT),
+            },
             63 => match self.files.get_mut(&a0) {
                 Some(File::Image(at)) => match gate.read_image(a1, a2, *at) {
                     Some(result) => {
@@ -813,7 +826,7 @@ impl Supervisor {
             // clock_gettime(clock, time): the guest's own time. Clock 0 is
             // the time of day.
             113 => {
-                let ns = now + if a0 == 0 { EPOCH * 1_000_000_000 } else { 0 };
+                let ns = now + if a0 == 0 { self.epoch } else { 0 };
                 ok_or_fault(
                     gate.write(a1, ns / 1_000_000_000)
                         && gate.write(a1.wrapping_add(8), ns % 1_000_000_000),
@@ -1001,6 +1014,17 @@ impl Supervisor {
             }
             // getrandom(buffer, length, flags). Not random yet: the same
             // bytes on every run.
+            // getrandom(buf, len, flags). With the host's time the bytes
+            // are the host's random bytes too. Without, they are the same
+            // on every run.
+            278 if self.threads.real.is_some() => {
+                let len = a1.min(256);
+                if gate.random(a0, len) {
+                    Outcome::Value(len)
+                } else {
+                    err(EFAULT)
+                }
+            }
             278 => {
                 let len = a1.min(256);
                 let mut bytes = alloc::vec::Vec::new();
@@ -1041,12 +1065,19 @@ impl Supervisor {
             }
             Outcome::Exit(code) => return Err(Stop::Exit(code)),
             Outcome::Jump(_) => 0,
+            Outcome::Again(wait) => {
+                self.threads.block(wait);
+                u64::MAX
+            }
         };
         if let Some(trace) = &mut self.trace {
             trace.push((nr, [a0, a1, a2, a3], result));
         }
         match outcome {
             Outcome::Jump(to) => return Ok(to),
+            // Back to the instruction of the call, with its registers as
+            // they are.
+            Outcome::Again(_) => return Ok(pc.wrapping_sub(4)),
             Outcome::Wait(_) => {}
             _ => {
                 if !gate.write(slot(0), result) {
@@ -1096,6 +1127,18 @@ impl Supervisor {
             }
         }
         Ok(())
+    }
+
+    /// Give the guest the host's time and random numbers, from here on:
+    /// its clock goes with the host's, a thread that sleeps does so for as
+    /// long as it asked, the time of day is the host's, and `getrandom`
+    /// gives the host's random bytes. Without this the guest's time is its
+    /// own (see [`threads`]), its random bytes are always the same, and a
+    /// run can be repeated exactly.
+    pub fn real_time<H: Host>(&mut self, gate: &Gate<H>) {
+        let start = gate.clock(0);
+        self.epoch = gate.clock(1).saturating_sub(self.threads.clock);
+        self.threads.real = Some(start.saturating_sub(self.threads.clock));
     }
 
     /// What the guest's threads are doing, one line each, and the time.

@@ -385,9 +385,14 @@ Each step ends with a test in the repository, and none needs the next.
      images of Docker's registry run unchanged: `hello-world`, Alpine
      (musl, linked at run time) and busybox (glibc). Tests:
      `keep/tests/containers.rs`.
-   - Not done: a network, files of the host, output while the container
-     runs, users other than root, and the rest of a container's
-     description.
+   - Done: a container has `keep`'s standard input, output and error,
+     as it reads and writes; the host's time, so that a sleep lasts as
+     long as it says; and the host's random numbers. Four more methods of
+     the gate, each proven: `input`, `clock`, `wait`, `random`. With
+     `--repeatable` the clock and the random bytes are the container's
+     own, and every run is the same.
+   - Not done: a network, files of the host, a terminal, users other than
+     root, and the rest of a container's description.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor

@@ -7,10 +7,13 @@
 //! the whole thread in the context block, so a switch is a copy of that
 //! block out and another one in, through the gate.
 //!
-//! Nothing here depends on the host's clock or scheduler. Time is a count
-//! that moves with the guest's own steps, and jumps ahead when every thread
-//! waits for it. The same program with the same input takes the same turns
-//! every time.
+//! By default nothing here depends on the host's clock or scheduler. Time
+//! is a count that moves with the guest's own steps, and jumps ahead when
+//! every thread waits for it. The same program with the same input takes
+//! the same turns every time.
+//!
+//! With real time (`real`), the count is the host's clock, and when every
+//! thread waits, the host waits with them.
 
 use crate::{Sandboxes, Stop};
 use alloc::boxed::Box;
@@ -61,6 +64,9 @@ pub enum Wait {
     Futex { addr: u64, until: Option<u64> },
     /// The time `until`.
     Sleep { until: u64 },
+    /// Something to read on standard input, or its end. The thread then
+    /// makes its call again.
+    Input,
     /// Something to read on a descriptor that the poller `poller` watches,
     /// or the time `until`. `events` is the guest address for what the
     /// poller reports.
@@ -77,6 +83,7 @@ impl Wait {
         match *self {
             Wait::Futex { until, .. } | Wait::Poll { until, .. } => until,
             Wait::Sleep { until } => Some(until),
+            Wait::Input => None,
         }
     }
 }
@@ -132,6 +139,9 @@ pub struct Threads {
     current: usize,
     /// Nanoseconds since the program started.
     pub clock: u64,
+    /// With real time: what the host's clock said when the program
+    /// started. Without, the guest's time is its own.
+    pub real: Option<u64>,
     /// Entries into the nucleus since the current thread got its turn.
     slice: u32,
     next_tid: u64,
@@ -156,6 +166,7 @@ impl Threads {
             }],
             current: 0,
             clock: 0,
+            real: None,
             slice: 0,
             next_tid: 2,
         }
@@ -325,6 +336,27 @@ impl Threads {
             .collect()
     }
 
+    /// The threads that wait for standard input make their calls again.
+    /// Each waits again if there is still nothing to read.
+    fn wake_input(&mut self) {
+        for t in &mut self.threads {
+            if t.wait == Some(Wait::Input) {
+                t.wait = None;
+            }
+        }
+    }
+
+    /// Move the clock: with real time to what the host's says, otherwise
+    /// by `step`.
+    fn tick<H: Host, S: Sandboxes<H>>(&mut self, boxes: &mut S, step: u64) {
+        match (self.real, boxes.gate(0)) {
+            (Some(start), Some(gate)) => {
+                self.clock = self.clock.max(gate.clock(0).saturating_sub(start));
+            }
+            _ => self.clock += step,
+        }
+    }
+
     /// Wake the threads whose time has come.
     fn wake_due(&mut self) {
         for t in &mut self.threads {
@@ -348,7 +380,7 @@ impl Threads {
     /// context block. Called once for each entry into the nucleus, after
     /// the entry has been served.
     pub fn schedule<H: Host, S: Sandboxes<H>>(&mut self, boxes: &mut S) -> Result<(), Stop> {
-        self.clock += TICK;
+        self.tick(boxes, TICK);
         self.slice += 1;
         let cur = self.current;
         let n = self.threads.len();
@@ -360,6 +392,7 @@ impl Threads {
                 if self.slice >= SLICE {
                     self.slice = 0;
                     self.wake_due();
+                    self.wake_input();
                 }
                 return Ok(());
             }
@@ -377,6 +410,8 @@ impl Threads {
             let gate = boxes.gate(self.threads[cur].space).ok_or(Stop::Denied)?;
             self.threads[cur].saved = Some(save(gate).ok_or(Stop::Denied)?);
         }
+        // A thread that waits for input looks again when the turn changes.
+        self.wake_input();
         let next = loop {
             self.wake_due();
             if let Some(i) = (1..=n)
@@ -385,16 +420,27 @@ impl Threads {
             {
                 break i;
             }
-            // Everyone waits: let time pass until the first of them is due.
-            let due = self
-                .threads
-                .iter()
-                .filter(|t| !t.dead)
-                .filter_map(|t| t.wait.and_then(|w| w.until()));
-            match due.min() {
-                Some(t) => self.clock = self.clock.max(t),
-                None => return Err(Stop::Deadlock),
+            // Everyone waits: let time pass until the first of them is due,
+            // or until there is input for one that waits for that.
+            let waiting = || self.threads.iter().filter(|t| !t.dead);
+            let due = waiting()
+                .filter_map(|t| t.wait.and_then(|w| w.until()))
+                .min();
+            let input = waiting().any(|t| t.wait == Some(Wait::Input));
+            if due.is_none() && !input {
+                return Err(Stop::Deadlock);
             }
+            match (self.real, due) {
+                // The guest's own time jumps to the moment. Input is
+                // waited for only if nothing else is to come.
+                (None, Some(t)) => self.clock = self.clock.max(t),
+                _ => {
+                    let ns = due.map_or(u64::MAX, |t| t.saturating_sub(self.clock));
+                    boxes.gate(0).ok_or(Stop::Denied)?.wait(ns, input);
+                    self.tick(boxes, 0);
+                }
+            }
+            self.wake_input();
         };
         self.slice = 0;
         let registers = self.threads[next].saved.take().ok_or(Stop::Denied)?;

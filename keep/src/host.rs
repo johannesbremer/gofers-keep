@@ -352,6 +352,80 @@ impl Host for HostLayer {
             n as u64
         }
     }
+
+    fn clock(&self, which: u32) -> u64 {
+        let id = if which == 0 {
+            libc::CLOCK_MONOTONIC
+        } else {
+            libc::CLOCK_REALTIME
+        };
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        unsafe { libc::clock_gettime(id, &mut t) };
+        (t.tv_sec as u64)
+            .wrapping_mul(1_000_000_000)
+            .wrapping_add(t.tv_nsec as u64)
+    }
+
+    fn input(&mut self, addr: u64, len: u64) -> u64 {
+        // Linux's numbers, which the guest knows.
+        const EAGAIN: u64 = 11;
+        const EFAULT: u64 = 14;
+        const EIO: u64 = 5;
+        // The gate has checked that the range lies in the region. It has
+        // to be memory the guest can write.
+        if !self.committed(addr, len, true) {
+            return EFAULT.wrapping_neg();
+        }
+        if !readable(0) {
+            return EAGAIN.wrapping_neg();
+        }
+        let n = unsafe { libc::read(0, addr as *mut libc::c_void, len as usize) };
+        if n < 0 { EIO.wrapping_neg() } else { n as u64 }
+    }
+
+    fn wait(&mut self, ns: u64, input: bool) {
+        if input {
+            // In milliseconds, rounded up; for ever if it is too long to
+            // say.
+            let ms = i32::try_from(ns.div_ceil(1_000_000)).unwrap_or(-1);
+            let mut fd = libc::pollfd {
+                fd: 0,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            unsafe { libc::poll(&mut fd, 1, ms) };
+        } else {
+            let t = libc::timespec {
+                tv_sec: (ns / 1_000_000_000).min(i64::MAX as u64) as libc::time_t,
+                tv_nsec: (ns % 1_000_000_000) as libc::c_long,
+            };
+            unsafe { libc::nanosleep(&t, core::ptr::null_mut()) };
+        }
+    }
+
+    fn random(&mut self, addr: u64, len: u64) -> bool {
+        // The gate has checked that the range lies in the region. It has
+        // to be memory the guest can write.
+        if !self.committed(addr, len, true) {
+            return false;
+        }
+        unsafe { libc::arc4random_buf(addr as *mut libc::c_void, len as usize) };
+        true
+    }
+}
+
+/// Is there something to read on the host's descriptor `fd`, or is it at
+/// its end?
+fn readable(fd: i32) -> bool {
+    let mut p = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    unsafe { libc::poll(&mut p, 1, 0) > 0 }
 }
 
 unsafe extern "C" {

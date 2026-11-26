@@ -25,25 +25,39 @@ fn main() {
         }
         exit(0);
     }
-    const USAGE: &str = "usage: keep run [--kernel KERNEL] IMAGE [COMMAND [ARGUMENT]...]\n       \
+    const USAGE: &str = "usage: keep run [--kernel KERNEL] [--repeatable] IMAGE [COMMAND [ARGUMENT]...]\n       \
         keep [--env NAME=VALUE]... PROGRAM [ARGUMENT]...\n       \
         keep --scan PROGRAM\n\n\
         `keep run` starts a container from IMAGE, a Docker image as `docker save` writes it,\n\
         and runs COMMAND in it, or the command the image names. KERNEL is the container's\n\
         kernel (gvisor/build.sh builds it); without --kernel it is $KEEP_KERNEL.\n\
+        With --repeatable the container's clock and random numbers are its own: the\n\
+        clock starts at a fixed moment, a sleep takes no time, and the random bytes\n\
+        are always the same, so that every run is the same.\n\
         The second form runs a static arm64 Linux program in the sandbox by itself.";
     let usage = || -> ! {
         eprintln!("{USAGE}");
         exit(2);
     };
     let mut env: Vec<String> = Vec::new();
+    // A container has the host's time and random numbers, unless told
+    // otherwise. A program by itself has its own.
+    let mut real_time = false;
     let args = if args.len() > 1 && args[1] == "run" {
         // keep run [--kernel KERNEL] IMAGE [COMMAND [ARGUMENT]...]
         let mut at = 2;
         let mut kernel = std::env::var("KEEP_KERNEL").ok();
-        if at + 1 < args.len() && args[at] == "--kernel" {
-            kernel = Some(args[at + 1].clone());
-            at += 2;
+        real_time = true;
+        loop {
+            if at + 1 < args.len() && args[at] == "--kernel" {
+                kernel = Some(args[at + 1].clone());
+                at += 2;
+            } else if at < args.len() && args[at] == "--repeatable" {
+                real_time = false;
+                at += 1;
+            } else {
+                break;
+            }
         }
         if at >= args.len() || args[at].starts_with("--") {
             usage();
@@ -85,6 +99,9 @@ fn main() {
         exit(2);
     });
     // `KEEP_TRACE=1` lists the program's system calls when it has stopped.
+    if real_time {
+        keep.real_time();
+    }
     // `KEEP_TRACE=live` shows each one as it is made.
     let trace = std::env::var_os("KEEP_TRACE").is_some();
     if std::env::var("KEEP_TRACE").is_ok_and(|v| v == "live") {

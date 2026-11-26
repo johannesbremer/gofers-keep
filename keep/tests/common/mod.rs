@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
 
 /// Build the guest programs once and give the directory they are in.
@@ -31,14 +31,31 @@ pub fn run(name: &str) -> (Option<i32>, String, String) {
 /// Run `keep` with these arguments: its exit status, and what it wrote to
 /// standard output and standard error.
 pub fn keep(args: &[&str]) -> (Option<i32>, String, String) {
+    keep_with_input(args, "")
+}
+
+/// As `keep`, with `input` as its standard input.
+pub fn keep_with_input(args: &[&str], input: &str) -> (Option<i32>, String, String) {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_keep"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The input is short: it fits into the pipe, and the pipe ends here.
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
     let Output {
         status,
         stdout,
         stderr,
-    } = Command::new(env!("CARGO_BIN_EXE_keep"))
-        .args(args)
-        .output()
-        .unwrap();
+    } = child.wait_with_output().unwrap();
     (
         status.code(),
         String::from_utf8(stdout).unwrap(),

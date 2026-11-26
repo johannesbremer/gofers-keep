@@ -43,8 +43,9 @@ nothing else; writing data changes bytes of the region only; reading and
 output change no memory; mapping and unmapping change bytes and permissions
 of the region only (`cells` holds both), also when it is a memory object
 that is mapped; making a memory object changes no memory that has an
-address; reading the container's image changes bytes of the region only;
-none of them fails.
+address; reading the container's image and standard input changes bytes
+of the region only, and so does filling memory with random bytes; asking
+for the time and waiting change no memory; none of them fails.
 
 That memory of an object is the same bytes at every place it is mapped is
 not said here: the engine's memory has no such thing. It is the move
@@ -80,6 +81,16 @@ structure HostOk {H : Type} (inst : Host H) (mem : H → Memory) (L : Sfi.Layout
   read_image : ∀ h (a len off : U64), L.base ≤ a.val →
     a.val + len.val ≤ L.base + Sfi.dataSize →
     ∃ r h', inst.read_image h a len off = ok (r, h') ∧
+      (∀ x, (mem h').perm x = (mem h).perm x) ∧
+      (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)
+  clock : ∀ h (which : U32), ∃ r, inst.clock h which = ok r
+  input : ∀ h (a len : U64), L.base ≤ a.val → a.val + len.val ≤ L.base + Sfi.dataSize →
+    ∃ r h', inst.input h a len = ok (r, h') ∧
+      (∀ x, (mem h').perm x = (mem h).perm x) ∧
+      (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)
+  wait : ∀ h (ns : U64) (b : Bool), ∃ h', inst.wait h ns b = ok h' ∧ mem h' = mem h
+  random : ∀ h (a len : U64), L.base ≤ a.val → a.val + len.val ≤ L.base + Sfi.dataSize →
+    ∃ b h', inst.random h a len = ok (b, h') ∧
       (∀ x, (mem h').perm x = (mem h).perm x) ∧
       (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)
 
@@ -295,6 +306,62 @@ theorem read_image_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi
   simp
   exact ⟨hperm, hcells⟩
 
+/-- `clock` does not panic. It has no effect. -/
+theorem clock_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) (g : Gate H) (which : U32) :
+    Gate.clock inst g which ⦃ _ => True ⦄ := by
+  unfold Gate.clock
+  obtain ⟨r, hr⟩ := hok.clock g.host which
+  simp [hr]
+
+/-- `input` does not panic. It changes no permission and no byte outside
+the tenant's region. -/
+theorem input_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) {g : Gate H} (hl : LayoutRel g.layout L) (hp : Placed L)
+    (x len : U64) :
+    Gate.input inst g x len ⦃ _ g' => g'.layout = g.layout ∧
+      (∀ a, (mem g'.host).perm a = (mem g.host).perm a) ∧
+      (∀ a : BitVec 64, ¬ Sfi.validAddr L a.toNat →
+        (mem g'.host).cells a = (mem g.host).cells a) ⦄ := by
+  unfold Gate.input
+  have hds : checker.DATA_SIZE.val = 4294967296 := by simp [checker.DATA_SIZE]
+  have hlim := hp.dataLimit
+  simp only [Sfi.dataSize, hl.base, hl.guard] at hlim
+  step*
+  obtain ⟨r, h', he, hperm, hcells⟩ := hok.input g.host i1 len
+    (by rw [hl.base]; scalar_tac) (by rw [hl.base]; simp only [Sfi.dataSize]; scalar_tac)
+  simp only [he]
+  simp
+  exact ⟨hperm, hcells⟩
+
+/-- `random` does not panic. It changes no permission and no byte outside
+the tenant's region. -/
+theorem random_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) {g : Gate H} (hl : LayoutRel g.layout L) (hp : Placed L)
+    (x len : U64) :
+    Gate.random inst g x len ⦃ _ g' => g'.layout = g.layout ∧
+      (∀ a, (mem g'.host).perm a = (mem g.host).perm a) ∧
+      (∀ a : BitVec 64, ¬ Sfi.validAddr L a.toNat →
+        (mem g'.host).cells a = (mem g.host).cells a) ⦄ := by
+  unfold Gate.random
+  have hds : checker.DATA_SIZE.val = 4294967296 := by simp [checker.DATA_SIZE]
+  have hlim := hp.dataLimit
+  simp only [Sfi.dataSize, hl.base, hl.guard] at hlim
+  step*
+  obtain ⟨b, h', he, hperm, hcells⟩ := hok.random g.host i1 len
+    (by rw [hl.base]; scalar_tac) (by rw [hl.base]; simp only [Sfi.dataSize]; scalar_tac)
+  simp only [he]
+  simp
+  exact ⟨hperm, hcells⟩
+
+/-- `wait` does not panic and changes no memory. -/
+theorem wait_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) (g : Gate H) (ns : U64) (b : Bool) :
+    Gate.wait inst g ns b ⦃ g' => g'.layout = g.layout ∧ mem g'.host = mem g.host ⦄ := by
+  unfold Gate.wait
+  obtain ⟨h', he, hm⟩ := hok.wait g.host ns b
+  simp [he, hm]
+
 /-! ## Any use of the gate -/
 
 /-- Any number of calls of the gate's methods that can change it, with any
@@ -320,6 +387,12 @@ inductive Calls {H : Type} (inst : Host H) : Gate H → Gate H → Prop where
   | read_image {g g' g'' : Gate H} (x len off : U64) (r : Option U64)
       (h : Gate.read_image inst g x len off = ok (r, g')) (hr : Calls inst g' g'') :
       Calls inst g g''
+  | input {g g' g'' : Gate H} (x len : U64) (r : Option U64)
+      (h : Gate.input inst g x len = ok (r, g')) (hr : Calls inst g' g'') : Calls inst g g''
+  | wait {g g' g'' : Gate H} (ns : U64) (b : Bool)
+      (h : Gate.wait inst g ns b = ok g') (hr : Calls inst g' g'') : Calls inst g g''
+  | random {g g' g'' : Gate H} (x len : U64) (b : Bool)
+      (h : Gate.random inst g x len = ok (b, g')) (hr : Calls inst g' g'') : Calls inst g g''
 
 /-- Whatever is called on the gate: the layout stays, the code cache still
 holds only what may be there, no permission outside the tenant's region has
@@ -436,6 +509,33 @@ theorem calls_keep {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
     exact ⟨i1.trans hlay, i2, fun b hr => by rw [i3 b hr, hperm b],
       fun b hb hr => by rw [i4 b hb hr, hcells b hr],
       fun i hi => by rw [i5 i hi, hcells _ (hslot i hi)]⟩
+
+  | input x len r h _ ih =>
+    have hs := input_spec hok hl hp x len
+    rw [h] at hs
+    simp only [WP.spec_ok, WP.uncurry'_pair] at hs
+    obtain ⟨hlay, hperm, hcells⟩ := hs
+    obtain ⟨i1, i2, i3, i4, i5⟩ := ih (hlay ▸ hl) (hc.of_outside hp.fits hcells)
+    exact ⟨i1.trans hlay, i2, fun b hr => by rw [i3 b hr, hperm b],
+      fun b hb hr => by rw [i4 b hb hr, hcells b hr],
+      fun i hi => by rw [i5 i hi, hcells _ (hslot i hi)]⟩
+  | random x len b h _ ih =>
+    have hs := random_spec hok hl hp x len
+    rw [h] at hs
+    simp only [WP.spec_ok, WP.uncurry'_pair] at hs
+    obtain ⟨hlay, hperm, hcells⟩ := hs
+    obtain ⟨i1, i2, i3, i4, i5⟩ := ih (hlay ▸ hl) (hc.of_outside hp.fits hcells)
+    exact ⟨i1.trans hlay, i2, fun b hr => by rw [i3 b hr, hperm b],
+      fun b hb hr => by rw [i4 b hb hr, hcells b hr],
+      fun i hi => by rw [i5 i hi, hcells _ (hslot i hi)]⟩
+  | @wait g1 _ _ ns b h _ ih =>
+    have hs := wait_spec hok g1 ns b
+    rw [h] at hs
+    simp only [WP.spec_ok] at hs
+    obtain ⟨hlay, hm⟩ := hs
+    obtain ⟨i1, i2, i3, i4, i5⟩ := ih (hlay ▸ hl) (hm ▸ hc)
+    exact ⟨i1.trans hlay, i2, fun b hr => by rw [i3 b hr, hm],
+      fun b hb hr => by rw [i4 b hb hr, hm], fun i hi => by rw [i5 i hi, hm]⟩
 
 /-! ## The invariant after the gate -/
 

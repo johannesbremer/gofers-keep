@@ -536,6 +536,14 @@ machine at hand.
      unpacks the image into memory and starts its command. Unmodified
      images of Docker's registry run: `hello-world`, Alpine, busybox.
 
+   - **A container has streams, time and random numbers.** Its standard
+     input, output and error are those of `keep`, as it reads and writes.
+     Its clock is the host's, and when every thread waits the host waits
+     with them. Its random bytes are the host's. All through new methods
+     of the gate. The guest's own time and fixed random bytes stay as a
+     mode (`--repeatable`), for tests and for looking into a run that
+     went wrong: the hang of gVisor's kernel was found that way.
+
    - **gVisor's kernel runs programs.** With a platform package in
      gVisor's source (`gvisor/`), gVisor's kernel runs static programs in
      further sandboxes: C and Go programs print under it what they print

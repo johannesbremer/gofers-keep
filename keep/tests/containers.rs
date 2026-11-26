@@ -6,7 +6,7 @@
 //! one is made here from the guest programs.
 
 mod common;
-use common::{guests, keep};
+use common::{guests, keep, keep_with_input};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
@@ -66,10 +66,12 @@ fn guest_image() -> &'static String {
 }
 
 /// Start a container from `image` with `command`, or with the image's own
-/// if that is empty: its exit status and what it wrote.
+/// if that is empty: its exit status and what it wrote. The container's
+/// time is its own, so that every run is the same.
 fn container(image: &str, command: &[&str]) -> (Option<i32>, String, String) {
     let kernel = gvisor().join("kernel");
-    let mut args = vec!["run", "--kernel", kernel.to_str().unwrap(), image];
+    let kernel = kernel.to_str().unwrap();
+    let mut args = vec!["run", "--kernel", kernel, "--repeatable", image];
     args.extend(command);
     keep(&args)
 }
@@ -147,10 +149,13 @@ fn a_busybox_container() {
 fn a_container_ends_as_its_command_does() {
     let alpine = pinned("IMAGE_ALPINE");
     assert_eq!(container(&alpine, &["sh", "-c", "exit 7"]).0, Some(7));
-    let (code, out, _) = container(&alpine, &["sh", "-c", "nonexistent; echo $?"]);
     assert_eq!(
-        (code, out.as_str()),
-        (Some(0), "sh: nonexistent: not found\n127\n")
+        container(&alpine, &["sh", "-c", "nonexistent; echo $?"]),
+        (
+            Some(0),
+            "127\n".into(),
+            "sh: nonexistent: not found\n".into()
+        )
     );
     // A command that the image does not have is not started at all.
     let (code, out, err) = container(&alpine, &["nonexistent"]);
@@ -189,17 +194,10 @@ fn programs_print_in_a_container_what_they_print_alone() {
     for name in [
         "chello", "mtest", "malloc", "shared", "gohello", "gonil", "gotest",
     ] {
-        // In a container the program's standard output and error are one
-        // file. None of these programs writes to both.
         let alone = guests().join("pages64").join(name);
-        let (code, out, err) = keep(&[alone.to_str().unwrap()]);
-        assert_eq!(code, Some(0), "{name} alone: {err}");
-        assert!(out.is_empty() || err.is_empty(), "{name} alone");
-        assert_eq!(
-            container(guest_image(), &[name]),
-            (Some(0), format!("{out}{err}"), String::new()),
-            "{name}"
-        );
+        let alone = keep(&[alone.to_str().unwrap()]);
+        assert_eq!(alone.0, Some(0), "{name} alone: {}", alone.2);
+        assert_eq!(container(guest_image(), &[name]), alone, "{name}");
     }
 }
 
@@ -234,6 +232,80 @@ fn faults_and_signals_reach_a_program_in_a_container() {
     let (_, alone_out, _) = keep(&[alone.to_str().unwrap()]);
     let (code, out, _) = container(image, &["signal"]);
     assert_eq!((code, out), (Some(128 + 10), alone_out));
+}
+
+/// A container's standard input, output and error are those of `keep`:
+/// what is typed reaches it, what it writes to the one and to the other
+/// stays apart, and the end of the input is its end of input.
+#[test]
+fn a_container_has_keeps_streams() {
+    let kernel = gvisor().join("kernel");
+    let kernel = kernel.to_str().unwrap();
+    let alpine = pinned("IMAGE_ALPINE");
+    let run = |script: &str, input: &str| {
+        let args = [
+            "run",
+            "--kernel",
+            kernel,
+            "--repeatable",
+            &alpine,
+            "sh",
+            "-c",
+            script,
+        ];
+        keep_with_input(&args, input)
+    };
+    assert_eq!(
+        run(
+            "read first; echo got: $first; echo aside >&2; wc -l",
+            "one\ntwo\nthree\n"
+        ),
+        (Some(0), "got: one\n2\n".into(), "aside\n".into())
+    );
+    assert_eq!(
+        run("cat; echo end", ""),
+        (Some(0), "end\n".into(), String::new())
+    );
+}
+
+/// A container has the host's time: a sleep lasts as long as it says, and
+/// the date is today's. With its own time, a sleep takes no time and the
+/// clock starts at a fixed moment.
+#[test]
+fn a_container_has_the_hosts_time() {
+    let kernel = gvisor().join("kernel");
+    let kernel = kernel.to_str().unwrap();
+    let alpine = pinned("IMAGE_ALPINE");
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+
+    let (before, started) = (now(), std::time::Instant::now());
+    let args = [
+        "run",
+        "--kernel",
+        kernel,
+        alpine.as_str(),
+        "sh",
+        "-c",
+        "sleep 2; date +%s",
+    ];
+    let (code, out, _) = keep(&args);
+    assert_eq!(code, Some(0));
+    assert!(started.elapsed().as_secs() >= 2, "{:?}", started.elapsed());
+    let said: u64 = out.trim().parse().unwrap();
+    assert!(before + 2 <= said && said <= now(), "{before} {said}");
+
+    let started = std::time::Instant::now();
+    let (code, out, _) = container(&alpine, &["sh", "-c", "sleep 600; date +%s"]);
+    assert_eq!(code, Some(0));
+    // The fixed moment, the sleep, and the little the rest took.
+    let said: u64 = out.trim().parse().unwrap();
+    assert!((1_700_000_600..1_700_000_610).contains(&said), "{said}");
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
 }
 
 /// gVisor's own program loads and gets through its start-up: the Go

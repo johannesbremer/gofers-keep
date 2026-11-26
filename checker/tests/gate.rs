@@ -51,6 +51,16 @@ impl Host for Yes {
     fn read_image(&mut self, _addr: u64, len: u64, _offset: u64) -> u64 {
         len
     }
+    fn clock(&self, which: u32) -> u64 {
+        1000 + which as u64
+    }
+    fn input(&mut self, _addr: u64, len: u64) -> u64 {
+        len
+    }
+    fn wait(&mut self, _ns: u64, _input: bool) {}
+    fn random(&mut self, _addr: u64, _len: u64) -> bool {
+        true
+    }
 }
 
 /// A host layer that says yes to one range of memory only: `0x4000` bytes
@@ -100,6 +110,16 @@ impl Host for Only {
     }
     fn read_image(&mut self, addr: u64, len: u64, offset: u64) -> u64 {
         (addr == BASE + 0x8000 && len == 0x4000 && offset == 77) as u64
+    }
+    fn clock(&self, _which: u32) -> u64 {
+        0
+    }
+    fn input(&mut self, addr: u64, len: u64) -> u64 {
+        (addr == BASE + 0x8000 && len == 0x4000) as u64
+    }
+    fn wait(&mut self, _ns: u64, _input: bool) {}
+    fn random(&mut self, addr: u64, len: u64) -> bool {
+        addr == BASE + 0x8000 && len == 0x4000
     }
 }
 
@@ -169,6 +189,16 @@ impl Host for Places {
     }
     fn read_image(&mut self, _addr: u64, _len: u64, _offset: u64) -> u64 {
         0
+    }
+    fn clock(&self, _which: u32) -> u64 {
+        0
+    }
+    fn input(&mut self, _addr: u64, _len: u64) -> u64 {
+        0
+    }
+    fn wait(&mut self, _ns: u64, _input: bool) {}
+    fn random(&mut self, _addr: u64, _len: u64) -> bool {
+        false
     }
 }
 
@@ -360,6 +390,54 @@ fn read_image_reaches_the_host_with_what_was_asked() {
     assert_eq!(g.read_image(0xC000, 0x4000, 77), Some(0));
     assert_eq!(g.read_image(0x8000, 0x8000, 77), Some(0));
     assert_eq!(g.read_image(0x8000, 0x4000, 78), Some(0));
+}
+
+#[test]
+fn input_goes_into_the_region_only() {
+    let mut g = gate();
+    assert_eq!((g.clock(0), g.clock(1)), (1000, 1001));
+    g.wait(5, true);
+    assert_eq!(g.input(0, 0x4000), Some(0x4000));
+    assert_eq!(g.input(DATA_SIZE - 5, 5), Some(5));
+    assert_eq!(g.input(DATA_SIZE, 0), Some(0));
+    // Into the guard zone, past it, and around the end of the address space.
+    assert_eq!(g.input(DATA_SIZE - 5, 6), None);
+    assert_eq!(g.input(DATA_SIZE + 1, 0), None);
+    assert_eq!(g.input(0, DATA_SIZE + 1), None);
+    assert_eq!(g.input(0x4000, u64::MAX), None);
+    assert_eq!(g.input(u64::MAX, 0x4000), None);
+    // To where the code cache lies, as a guest address.
+    assert_eq!(g.input(CODE - BASE, 0x4000), None);
+}
+
+#[test]
+fn random_bytes_go_into_the_region_only() {
+    let mut g = gate();
+    assert!(g.random(0, 0x4000));
+    assert!(g.random(DATA_SIZE - 5, 5));
+    assert!(g.random(DATA_SIZE, 0));
+    // Into the guard zone, past it, and around the end of the address space.
+    assert!(!g.random(DATA_SIZE - 5, 6));
+    assert!(!g.random(DATA_SIZE + 1, 0));
+    assert!(!g.random(0, DATA_SIZE + 1));
+    assert!(!g.random(0x4000, u64::MAX));
+    assert!(!g.random(u64::MAX, 0x4000));
+    // To where the code cache lies, as a guest address.
+    assert!(!g.random(CODE - BASE, 0x4000));
+
+    let mut g = Gate::setup(Only, 0).unwrap();
+    assert!(g.random(0x8000, 0x4000));
+    assert!(!g.random(0xC000, 0x4000));
+    assert!(!g.random(0x8000, 0x8000));
+}
+
+#[test]
+fn input_reaches_the_host_with_what_was_asked() {
+    let mut g = Gate::setup(Only, 0).unwrap();
+    assert_eq!(g.input(0x8000, 0x4000), Some(1));
+    // Another address or length.
+    assert_eq!(g.input(0xC000, 0x4000), Some(0));
+    assert_eq!(g.input(0x8000, 0x8000), Some(0));
 }
 
 #[test]

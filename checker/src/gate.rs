@@ -29,6 +29,12 @@
 //!   else. It is the only thing of the host's file system that a tenant
 //!   gets.
 //!
+//! * [`Gate::input`] copies what there is to read on standard input into
+//!   the tenant's region and nowhere else. [`Gate::clock`] says what time
+//!   it is, and [`Gate::wait`] lets time pass. Neither of the two touches
+//!   memory. [`Gate::random`] fills memory of the region with random
+//!   bytes of the host.
+//!
 //! A tenant can have several sandboxes, each with a gate of its own.
 //! [`apart`] says whether two of them share no memory; the host asks it
 //! before it lets a new sandbox be used.
@@ -197,6 +203,27 @@ pub trait Host {
     /// and writable. Nothing but the `len` bytes at `addr` is written. The
     /// gate calls this only for ranges of the region.
     fn read_image(&mut self, addr: u64, len: u64, offset: u64) -> u64;
+    /// The time in nanoseconds. For `which` 0 it is counted from some
+    /// moment that stays the same and never goes back; for anything else
+    /// it is the time of day, counted from the start of 1970.
+    fn clock(&self, which: u32) -> u64;
+    /// Copy up to `len` bytes that are there to be read on standard input
+    /// to host address `addr`, without waiting. The result is what Linux's
+    /// `read` would return for a descriptor that does not wait: how many
+    /// bytes were copied, 0 at the end of the input, or an error, which is
+    /// `EAGAIN` if there is nothing to read now. Nothing but the `len`
+    /// bytes at `addr` is written. The gate calls this only for ranges of
+    /// the region.
+    fn input(&mut self, addr: u64, len: u64) -> u64;
+    /// Let up to `ns` nanoseconds pass. If `input` says so, come back
+    /// earlier when standard input has something to read or is at its
+    /// end. Changes no memory.
+    fn wait(&mut self, ns: u64, input: bool);
+    /// Fill the `len` bytes at host address `addr` with random bytes of
+    /// the host. Returns whether it did: not if the memory is not all
+    /// mapped and writable. Nothing but those bytes is written. The gate
+    /// calls this only for ranges of the region.
+    fn random(&mut self, addr: u64, len: u64) -> bool;
 }
 
 /// The layout and the host layer, behind the gate's methods.
@@ -407,6 +434,40 @@ impl<H: Host> Gate<H> {
         } else {
             None
         }
+    }
+
+    /// The host's time in nanoseconds: since a fixed moment for `which` 0,
+    /// since the start of 1970 otherwise.
+    pub fn clock(&self, which: u32) -> u64 {
+        self.host.clock(which)
+    }
+
+    /// Copy up to `len` bytes that are there to be read on standard input
+    /// to guest address `g`, without waiting. The result is what Linux's
+    /// `read` would return. `None` if the range is not the tenant's.
+    pub fn input(&mut self, g: u64, len: u64) -> Option<u64> {
+        if g <= DATA_SIZE && len <= DATA_SIZE - g {
+            Some(self.host.input(self.layout.base + g, len))
+        } else {
+            None
+        }
+    }
+
+    /// Fill the `len` bytes at guest address `g` with random bytes of the
+    /// host. Returns whether it did: not if the range is not the tenant's,
+    /// or not memory it can write.
+    pub fn random(&mut self, g: u64, len: u64) -> bool {
+        if g <= DATA_SIZE && len <= DATA_SIZE - g {
+            self.host.random(self.layout.base + g, len)
+        } else {
+            false
+        }
+    }
+
+    /// Let up to `ns` nanoseconds pass, or fewer if `input` says so and
+    /// standard input has something to read.
+    pub fn wait(&mut self, ns: u64, input: bool) {
+        self.host.wait(ns, input)
     }
 
     /// The registers for the first entry into the sandbox: the guest's

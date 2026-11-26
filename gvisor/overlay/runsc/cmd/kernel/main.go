@@ -27,9 +27,9 @@
 //
 //	kernel [COMMAND [ARGUMENT]...]
 //
-// What the container writes to its standard output and error is shown when
-// its first process is over, and this program leaves with that process's
-// exit status.
+// The container's standard input, output and error are this program's own,
+// and this program leaves with the exit status of the container's first
+// process.
 //
 // This is not gVisor's own way to start a container (runsc), which starts
 // several processes of the host and passes them descriptors. There is no
@@ -68,7 +68,6 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/time"
 	"gvisor.dev/gvisor/pkg/sentry/usage"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
-	"gvisor.dev/gvisor/pkg/usermem"
 )
 
 func check(what string, err error) {
@@ -197,11 +196,11 @@ func main() {
 	if wd == "" {
 		wd = "/"
 	}
-	in := fs.open("/.stdin", linux.O_CREAT|linux.O_RDONLY, 0600)
-	out := fs.open("/.stdout", linux.O_CREAT|linux.O_RDWR, 0600)
 	fdTable := k.NewFDTable()
-	for fd, file := range []*vfs.FileDescription{in, out, out} {
-		_, err := fdTable.NewFDAt(ctx, int32(fd), file, kernel.FDFlags{})
+	for fd, flags := range []uint32{linux.O_RDONLY, linux.O_WRONLY, linux.O_WRONLY} {
+		file, err := newStream(ctx, vfsObj, fd, flags)
+		check("the descriptors", err)
+		_, err = fdTable.NewFDAt(ctx, int32(fd), file, kernel.FDFlags{})
 		check("the descriptors", err)
 	}
 	args := kernel.CreateProcessArgs{
@@ -229,17 +228,8 @@ func main() {
 	tg.WaitExited()
 	step("over")
 
-	// What the container wrote, and how its first process ended: as a
-	// shell says it, 128 and the signal's number for a signal.
-	written := make([]byte, 1<<16)
-	for at := int64(0); ; {
-		n, _ := out.PRead(ctx, usermem.BytesIOSequence(written), at, vfs.ReadOptions{})
-		if n == 0 {
-			break
-		}
-		os.Stdout.Write(written[:n])
-		at += n
-	}
+	// How its first process ended: as a shell says it, 128 and the
+	// signal's number for a signal.
 	status := tg.ExitStatus()
 	if status.Signaled() {
 		os.Exit(128 + int(status.TerminationSignal()))
