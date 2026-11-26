@@ -99,9 +99,10 @@ pub const CTX_TP: u64 = CTX + 8 * 35;
 /// Guest address of the slot for the guest's flags, as the system register
 /// `nzcv` has them, while the guest is in the nucleus.
 pub const CTX_FLAGS: u64 = CTX + 8 * 36;
-/// Guest address of the slot that is not 0 between an exclusive load and
-/// the exclusive store that belongs to it. The supervisor does not give
-/// the turn to another thread in between.
+/// Guest address of the slot that is all ones between an exclusive load
+/// and the exclusive store that belongs to it, and 0 otherwise. The
+/// supervisor makes it 0 when another thread gets its turn or a signal
+/// handler is called, and the store then does not go through.
 pub const CTX_EXCL: u64 = CTX + 8 * 37;
 /// Guest address of the SIMD and floating-point registers `v0` to `v31`,
 /// 16 bytes each.
@@ -1180,33 +1181,66 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         }
         return true;
     }
-    // Exclusive loads and stores, as plain ones. The guest's threads run
-    // one at a time, so the pair is atomic if no other thread gets its turn
-    // in between. The load notes in the context block that a pair is open,
-    // and the store that it is closed; the supervisor looks there before
-    // it switches threads.
-    // ldxr, ldaxr xt, [xn]
+    // Exclusive loads and stores. The guest's threads run one at a time,
+    // so the pair is atomic if no other thread got its turn in between,
+    // and no signal handler ran on this one. The load notes in the context
+    // block that a pair is open: all ones. The supervisor makes that 0
+    // when it gives the context block to a thread. The store goes through
+    // only if the pair is still open, and says whether it did, as on the
+    // machine; a program tries a pair again whose store did not.
+    // ldxr, ldaxr xt, [xn]; ldar, ldlar xt, [xn]
     if w & 0x3F7F_7C00 == 0x085F_7C00 {
         let size = fld(w, 30, 2);
         let b = o.base(rn, T1);
         o.guard(b);
         o.access(Kind::Load, size, rd, RA, 0);
-        o.mov_imm(T0, 1);
-        o.store_ctx(T0, CTX_EXCL);
+        // ldar, ldlar (bit 23) are loads like any other.
+        if fld(w, 23, 1) == 0 {
+            o.mov_imm(T0, u64::MAX);
+            o.store_ctx(T0, CTX_EXCL);
+        }
         return true;
     }
-    // stxr, stlxr ws, xt, [xn]
+    // stxr, stlxr ws, xt, [xn]; stlr, stllr xt, [xn]
     if w & 0x3F60_7C00 == 0x0800_7C00 {
         let size = fld(w, 30, 2);
         let b = o.base(rn, T1);
         o.guard(b);
-        o.access(Kind::Store, size, rd, RA, 0);
+        // stlr, stllr (bit 23) are stores like any other.
+        if fld(w, 23, 1) == 1 {
+            o.access(Kind::Store, size, rd, RA, 0);
+            return true;
+        }
+        // Without a branch: what is stored is the new value if the pair
+        // is open, and what the memory holds if it is not. No other
+        // thread runs within this code, so storing what is there changes
+        // nothing.
+        //   x16 := new ^ old;  x16 &= open;  x16 ^= old
+        let load = 0x3940_0000 | size << 30 | RA << 5 | T1;
+        let t = o.read31(rd, R31::Zr, T0);
+        o.emit(load);
+        if t == 31 {
+            // mov x16, x17
+            o.emit(0xAA00_03E0 | T1 << 16 | T0);
+        } else {
+            // eor x16, xt, x17
+            o.emit(0xCA00_0000 | T1 << 16 | t << 5 | T0);
+        }
+        o.load_ctx(T1, CTX_EXCL);
+        // and x16, x16, x17
+        o.emit(0x8A00_0000 | T1 << 16 | T0 << 5 | T0);
+        o.emit(load);
+        // eor x16, x16, x17
+        o.emit(0xCA00_0000 | T1 << 16 | T0 << 5 | T0);
+        o.emit(0x3900_0000 | size << 30 | RA << 5 | T0);
+        // ws := 0 if the store went through, 1 if not; and the pair is
+        // closed.
+        o.load_ctx(T1, CTX_EXCL);
         o.store_ctx(31, CTX_EXCL);
-        // The store went through: ws := 0.
         let ws = rm;
         if ws != 31 {
             let d = o.dest(ws, R31::Zr);
-            o.mov_imm(d, 0);
+            o.add_imm(d, T1, 1);
             o.finish(ws, R31::Zr);
         }
         return true;

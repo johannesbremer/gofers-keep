@@ -45,9 +45,8 @@
 //	                     port of the host, and so on
 //	--dns ADDRESS        a server that the container asks for names
 //	--volume PLACE       the one directory of the host that the nucleus
-//	                     lets this program reach is copied to PLACE, and
-//	                     written back when the container's first process
-//	                     is over
+//	                     lets this program reach is at PLACE, as a file
+//	                     system that reads and writes the host's files
 //
 // The container's standard input, output and error are this program's own,
 // and this program leaves with the exit status of the container's first
@@ -240,14 +239,13 @@ func main() {
 	check("the names", fs.names(desc.hostname, desc.dns, desc.network))
 	step("mounts")
 
-	// The container's directory of the host, if it was given one: its
-	// files are copied in now, and written back at the end.
-	var shared *volume
+	// The container's directory of the host, if it was given one: a file
+	// system that reads and writes the host's files as they are.
+	var shared *hostFSType
 	if at := desc.volume; at != "" {
-		shared = &volume{fs: fs, at: path.Clean("/" + at), loaded: map[string]bool{}}
-		check(shared.at, fs.mkdirAll(shared.at))
-		check(shared.at, shared.load(0, shared.at))
-		shared.note("symbolic links or special files were not copied into the container")
+		shared = &hostFSType{mf: k.MemoryFile()}
+		vfsObj.MustRegisterFilesystemType(hostFSName, shared, &vfs.RegisterFilesystemTypeOptions{})
+		check(at, fs.mount(path.Clean("/"+at)))
 		step("directory")
 	}
 
@@ -334,9 +332,10 @@ func main() {
 	}
 	step("over")
 
-	if shared != nil {
-		check(shared.at, shared.store(0, shared.at))
-		shared.note("files were not written back: symbolic links, special files, or files the host did not let be written")
+	// What was changed in mapped memory and is not on the host yet goes
+	// there now, whoever still has it mapped.
+	if shared != nil && shared.made != nil {
+		shared.made.flush(ctx)
 	}
 
 	// How its first process ended: as a shell says it, 128 and the

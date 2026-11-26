@@ -130,9 +130,6 @@ pub struct Thread {
 const TICK: u64 = 500;
 /// After this many entries into the nucleus another thread gets its turn.
 const SLICE: u32 = 2000;
-/// For so many more entries a thread keeps its turn while it has an
-/// exclusive load without its store.
-const PATIENCE: u32 = 64;
 /// How long a thread that waits for something from outside goes without
 /// looking for it while other threads run, in nanoseconds.
 const LOOK: u64 = 1_000_000;
@@ -273,10 +270,7 @@ impl Threads {
         self.current().wait = Some(wait);
     }
 
-    /// The current thread gives up its turn. If it has an exclusive load
-    /// without its store, it keeps the turn for the little while that
-    /// `schedule` allows, counted from the first time it asks: a thread
-    /// that asks again and again does not start that while anew.
+    /// The current thread gives up its turn.
     pub fn yield_now(&mut self) {
         self.slice = self.slice.max(SLICE);
     }
@@ -446,14 +440,6 @@ impl Threads {
                 }
                 return Ok(());
             }
-            // Not between an exclusive load and the store that belongs to
-            // it: the pair has to stay atomic. A thread that leaves a pair
-            // open is waited for a little while only.
-            let gate = boxes.gate(self.threads[cur].space);
-            let open = gate.is_some_and(|g| g.read(CTX_EXCL).is_some_and(|x| x != 0));
-            if open && self.slice < SLICE + PATIENCE {
-                return Ok(());
-            }
         }
         // The current thread leaves the context block, unless it is over.
         if !self.threads[cur].dead && self.threads[cur].saved.is_none() {
@@ -509,6 +495,13 @@ impl Threads {
         let registers = self.threads[next].saved.take().ok_or(Stop::Denied)?;
         let gate = boxes.gate(self.threads[next].space).ok_or(Stop::Denied)?;
         load(gate, &registers).ok_or(Stop::Denied)?;
+        // Another thread may have had its turn since this one's last
+        // exclusive load: the store that belongs to it must not go
+        // through, and no pair that another thread left open is this
+        // thread's.
+        if next != cur && !gate.write(CTX_EXCL, 0) {
+            return Err(Stop::Denied);
+        }
         self.current = next;
         Ok(())
     }

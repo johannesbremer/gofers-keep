@@ -343,6 +343,18 @@ is the mitigation, not a proof.
 - **Network.** gVisor's netstack wants raw packets, which an unprivileged
   process cannot send. Either the nucleus does user-mode NAT over host
   sockets, or the Sentry's sockets are forwarded to host sockets.
+- **Files of the host.** Three ways to give a container a directory:
+  a copy made at the start and written back at the end; the host's files
+  as they are, with files that are mapped into memory as copies; and the
+  same with mapped files shared with the host. Decided on 2026-11-26: the
+  second. The first cannot do "edit on the host, run in the container".
+  The third needs a new method of the gate with its proof and new trusted
+  code to map a file of the host into a region, and a program of the host
+  that shortens a mapped file would make the next access fault, also
+  while the container's kernel is the one touching the memory. The second
+  needs no proof and no new kind of trusted code: more file calls of the
+  kind there was (a handle and one name). Its cost is that a mapped file
+  reaches the host only when it is synced, closed or unmapped.
 - **Speed.** The Sentry itself runs translated. Indirect jumps need a lookup
   from guest address to code-cache address. Nothing is measured.
 - **Sizes.** The refinement proofs name the core's sizes as numbers. They
@@ -448,6 +460,8 @@ machine at hand.
      keeps all of SIMD off the whitelist for now, at a cost in speed.
    - The thread pointer (`tpidr_el0`) is a slot in the tenant's memory.
    - Exclusive loads and stores are plain ones while there is one thread.
+     With more threads the store goes through only if no other thread had
+     its turn since the load (2026-11-26).
 
    Memory from the system (`brk`, `mmap`, `munmap`, `mprotect`) works, so
    `malloc` does. The gate has two more methods, `map` and `unmap`. They

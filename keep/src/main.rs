@@ -66,10 +66,11 @@ fn main() {
         --dns ADDRESS         a server the container asks for names, in place of the\n                        \
         ones this machine asks\n  \
         --volume DIRECTORY:PLACE\n                        \
-        the container gets DIRECTORY of this machine at PLACE: its files are\n                        \
-        copied in when the container starts, and what the container made of\n                        \
-        them is written back when its command is over. Symbolic links are\n                        \
-        left alone\n  \
+        the container gets DIRECTORY of this machine at PLACE, as it is:\n                        \
+        what the container writes there is written on this machine at once,\n                        \
+        and what changes here, the container reads next. A file that is\n                        \
+        mapped into memory is written back when it is synced, closed or\n                        \
+        unmapped\n  \
         --repeatable          the container's clock and random numbers are its own: the\n                        \
         clock starts at a fixed moment, a sleep takes no time, and the\n                        \
         random bytes are always the same, so that every run is the same.\n                        \

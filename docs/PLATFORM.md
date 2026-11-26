@@ -395,10 +395,21 @@ Each step ends with a test in the repository, and none needs the next.
      (`--volume DIRECTORY:PLACE`). One more method of the gate, `file`,
      proven to keep the memory of a call in the region. The calls
      themselves are trusted code (`keep/src/files.rs`): a handle and one
-     name, never a path, and nothing through a symbolic link. In this
-     first stage the directory is copied into the container at its start
-     and written back at its end. A file system in gVisor that works on
-     the host's files as they are can use the same calls later.
+     name, never a path, and nothing through a symbolic link.
+   - Done: that directory is the host's files as they are (decided on
+     2026-11-26; before, it was copied in and written back). It is a file
+     system of the container's kernel, built on gVisor's `kernfs`
+     (`gvisor/overlay/runsc/cmd/kernel/hostfs.go`, untrusted, in the
+     sandbox), which keeps nothing: reads and writes go to the host, and
+     every step of a path asks the host what the name is now. A file
+     mapped into memory is the exception: its mapped pages are copies in
+     the container's memory, written back when a program asks, closes the
+     file or lets the last mapping go, and at the container's end. The
+     gate did not change. The host got seven more file calls, each on a
+     handle or on a handle and one name, none following a link: look at a
+     name, rename, read a link, make a link, set permission bits, set the
+     time of the last change, and sync. I had said one, rename; a file
+     system that programs can use needed the others.
    - Done: a container that is started at a terminal has a terminal. It
      is a pseudo-terminal of gVisor's kernel, so lines, echo, the
      interrupt key and the foreground are handled inside the sandbox;
@@ -433,8 +444,7 @@ Each step ends with a test in the repository, and none needs the next.
      container reaches the host. `wait` now says what to come back for
      (input, sockets), so that a container that waits for the network
      costs no processor time.
-   - Not done: files of the host as they are, limits, and a second
-     command in a running container.
+   - Not done: limits, and a second command in a running container.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor
@@ -451,6 +461,26 @@ Each step ends with a test in the repository, and none needs the next.
    - The scheduler let a thread that asks again and again to give up its
      turn keep it for ever, if an exclusive load was open. gVisor's kernel
      hung on that in the middle of a shell script.
+   - `madvise` with `MADV_DONTNEED` was answered with "done" and nothing
+     was done. Linux promises that such memory reads as zeros afterwards,
+     and the Go runtime counts on it: it gives unused memory of its heap
+     back that way and takes it again without clearing it. So gVisor's
+     kernel found old contents in new objects, and failed in one way or
+     another (a pointer to a free object, a lock in a state it cannot
+     have, a map written while it is read) as soon as a container started
+     and ended enough processes: about four runs in ten of a shell loop
+     with 200 of them, and one hung. Found on 2026-11-26, with a run that
+     is the same every time (`--repeatable`). The memory is now replaced
+     by fresh memory (`Memory::discard`, `guest/musl/fresh.c`,
+     `a_container_starts_many_processes`).
+   - An exclusive store went through whether or not another thread had
+     its turn since the load. The supervisor tried not to switch in
+     between, but only for a while, and it took every atomic load
+     (`ldar`) for the start of a pair, so it often ran out of that while.
+     Now the store goes through only if no other thread and no signal
+     handler ran since the load, and says whether it did, as on the
+     machine. Found while looking for the fault above; not seen to fail
+     by itself.
 
 ## Limits this design accepts
 

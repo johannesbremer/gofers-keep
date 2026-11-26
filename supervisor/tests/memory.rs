@@ -20,6 +20,15 @@ const EINVAL: u64 = -22i64 as u64;
 const RW: u64 = 3;
 const ANON: u64 = 0x22;
 
+thread_local! {
+    /// How many pages this thread's host layer has given as fresh memory.
+    static FRESH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn fresh() -> u64 {
+    FRESH.with(|n| n.get())
+}
+
 /// A host layer that notes which pages are mapped. `read` says whether the
 /// page of an address is. For a page of a memory object it gives the
 /// object's number, the page of the object, and whether it is writable, as
@@ -56,6 +65,7 @@ impl Host for Pages {
         for p in addr / PAGE..(addr + len) / PAGE {
             self.0.insert(p);
             self.1.remove(&p);
+            FRESH.with(|n| n.set(n.get() + 1));
         }
         true
     }
@@ -239,6 +249,40 @@ fn brk_moves_in_its_space() {
     assert_eq!(m.brk(&mut g, ARENA + 1), LO + PAGE);
     assert_eq!(m.brk(&mut g, ARENA), ARENA);
     assert_eq!(m.mmap(&mut g, 0, PAGE, RW, ANON), ARENA);
+}
+
+/// Memory the guest says it does not need any more is given anew where it
+/// is the guest's own, and nowhere else: not where there is address space
+/// only, and not where a memory object is mapped.
+#[test]
+fn memory_that_is_not_needed_is_fresh_memory() {
+    let (mut g, mut m) = setup();
+    let a = m.mmap(&mut g, 0, 2 * PAGE, RW, ANON);
+    let reserved = m.mmap(&mut g, 0, PAGE, 0, ANON);
+    let made = g.new_object().unwrap();
+    let object = m.mmap_object(&mut g, 0, PAGE, RW, 0x01, made, 3 * PAGE);
+    assert_eq!(m.brk(&mut g, LO + 2 * PAGE), LO + 2 * PAGE);
+    let before = fresh();
+    // Everything from the start of `brk`'s space to behind the object.
+    assert_eq!(m.discard(&mut g, LO, object + PAGE - LO), 0);
+    // Two pages of `brk` and two of `mmap` were mapped anew.
+    assert_eq!(fresh() - before, 4);
+    assert!(has(&g, LO) && has(&g, LO + PAGE) && !has(&g, LO + 2 * PAGE));
+    assert!(has(&g, a) && has(&g, a + PAGE));
+    assert!(!has(&g, reserved));
+    assert_eq!(g.read(object), shared(made, 3, true));
+    // Part of a page counts as the page.
+    let before = fresh();
+    assert_eq!(m.discard(&mut g, a, 1), 0);
+    assert_eq!(fresh() - before, 1);
+    // Not a page's address, and a range that wraps around.
+    assert_eq!(m.discard(&mut g, a + 8, PAGE), EINVAL);
+    assert_eq!(m.discard(&mut g, a, u64::MAX), EINVAL);
+    // Memory the loader set up, and no memory at all: nothing happens.
+    let before = fresh();
+    assert_eq!(m.discard(&mut g, 0x4000, PAGE), 0);
+    assert_eq!(m.discard(&mut g, HI, PAGE), 0);
+    assert_eq!(fresh(), before);
 }
 
 /// What the fake host layer says of a page of a memory object.

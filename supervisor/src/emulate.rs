@@ -914,8 +914,11 @@ fn vector<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
         };
         return cpu.set_v(rd, (sum & ones(out)) as u128);
     }
-    // Shifts by a constant: shl, sli, sshr, ushr, sri
-    if w & 0x9F80_0400 == 0x0F00_0400 && fld(w, 19, 4) != 0 {
+    // Shifts by a constant: shl, sli, sshr, ushr, sri. With bit 28, the
+    // same for the lowest 64 bits alone.
+    let alone = w & 0xDFC0_0400 == 0x5F40_0400;
+    if (w & 0x9F80_0400 == 0x0F00_0400 && fld(w, 19, 4) != 0) || alone {
+        let bytes = if alone { 8 } else { bytes };
         let immh = fld(w, 19, 4);
         let size = 1usize << (3 - immh.leading_zeros().saturating_sub(28));
         let bits = 8 * size as u32;

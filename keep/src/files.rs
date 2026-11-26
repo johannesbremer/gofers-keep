@@ -12,13 +12,22 @@
 //!   open refuses one (`O_NOFOLLOW`). So every handle is for something
 //!   that was reached from the directory step by step, each step one name
 //!   down.
+//! * No other call follows a symbolic link either. A link is looked at,
+//!   read, renamed, removed and made as the link it is. What a link says
+//!   is text that the tenant gets and makes something of among its own
+//!   files; no call here goes where it points.
 //! * Only files and directories are opened: no devices, no pipes, no
 //!   sockets.
 //! * A handle is a number into a table here. The first one, 0, is the
 //!   directory itself, which `keep` opened before the tenant started.
 //!
 //! A hard link inside the directory to a file outside it is that file:
-//! whoever gives a tenant a directory gives it what is in it.
+//! whoever gives a tenant a directory gives it what is in it. And a tenant
+//! puts into its directory what it likes: files, and symbolic links that
+//! say anything, a place outside the directory too. The tenant does not
+//! get there, but a program of the host that follows links in this
+//! directory does, as it runs what a tenant wrote if it runs files from
+//! there.
 
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -34,13 +43,16 @@ pub const READ: u32 = 2;
 /// Copy the call's memory into the file `handle`, from its byte `arg` on.
 /// Returns how many bytes.
 pub const WRITE: u32 = 3;
-/// Write what `handle` is into the call's memory, as four numbers of eight
+/// Write what `handle` is into the call's memory, as six numbers of eight
 /// bytes: 1 for a file or 2 for a directory, its size, its permission
-/// bits, and when it was last changed in nanoseconds since 1970.
+/// bits, when it was last changed in nanoseconds since 1970, the number
+/// the host knows it by, and how many names it has.
 pub const STAT: u32 = 4;
-/// Write names of the directory `handle` into the call's memory, each as
-/// two bytes for its length and then its bytes, leaving out the first `arg`
-/// names. Returns how many bytes were written: 0 when there are no more.
+/// Write names of the directory `handle` into the call's memory, leaving
+/// out the first `arg` names. Each is two bytes for the name's length, one
+/// byte for what it is (as `LOOK` says it, or 0 if the directory does not
+/// say), eight bytes for the number the host knows it by, and the name.
+/// Returns how many bytes were written: 0 when there are no more.
 pub const LIST: u32 = 5;
 /// Remove the file or the empty directory with the name in the call's
 /// memory from the directory `handle`.
@@ -49,6 +61,33 @@ pub const REMOVE: u32 = 6;
 pub const CLOSE: u32 = 7;
 /// Make the file `handle` `arg` bytes long.
 pub const TRUNCATE: u32 = 8;
+/// Write what the name in the first `arg` bytes of the call's memory is,
+/// in the directory `handle`, into the call's memory, as `STAT` does. It is
+/// not opened for this. A symbolic link is itself, and is 3; anything else
+/// that is neither a file nor a directory is 0.
+pub const LOOK: u32 = 9;
+/// Give a new name to what is in the directory `handle`. The call's memory
+/// holds its name, a `/`, and the new name, which is one in the directory
+/// with the handle `arg`. What has the new name already is replaced.
+pub const RENAME: u32 = 10;
+/// Copy what the symbolic link says, whose name is in the first `arg` bytes
+/// of the call's memory and which is in the directory `handle`, into the
+/// call's memory. Returns how many bytes. The link is not followed: what
+/// it says is for the tenant to make something of, among its own files.
+pub const READ_LINK: u32 = 11;
+/// Make a symbolic link in the directory `handle`. The call's memory holds
+/// its name, a `/`, and what the link says. No call here follows a link,
+/// this one or any other.
+pub const MAKE_LINK: u32 = 12;
+/// Set the permission bits to `arg`: of the name in the call's memory, in
+/// the directory `handle`, or of `handle` itself if the memory is empty.
+pub const SET_MODE: u32 = 13;
+/// Set when it was last changed to `arg`, in nanoseconds since 1970: for
+/// the name in the call's memory, in the directory `handle`, or for
+/// `handle` itself if the memory is empty.
+pub const SET_TIMES: u32 = 14;
+/// Have the host write the file `handle` to where it keeps files.
+pub const SYNC: u32 = 15;
 
 /// `OPEN`: to write as well as to read.
 pub const TO_WRITE: u64 = 1;
@@ -61,7 +100,7 @@ pub const DIRECTORY: u64 = 8;
 
 /// Does the call `op` write into its memory? The others only read it.
 pub fn writes_memory(op: u32) -> bool {
-    matches!(op, READ | STAT | LIST)
+    matches!(op, READ | STAT | LIST | LOOK | READ_LINK)
 }
 
 /// How many handles there can be.
@@ -73,6 +112,19 @@ static HANDLES: Mutex<Vec<Option<OwnedFd>>> = Mutex::new(Vec::new());
 
 /// Make `directory` the tenant's directory: handle 0.
 pub fn set_directory(directory: std::fs::File) {
+    // The tenant's open files are open files of `keep`, and macOS lets a
+    // program have few of them unless it asks: ask for what it gives.
+    unsafe {
+        let mut limit: libc::rlimit = core::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+            // More than this macOS gives no program (`OPEN_MAX`).
+            let most = limit.rlim_max.min(10240);
+            if limit.rlim_cur < most {
+                limit.rlim_cur = most;
+                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            }
+        }
+    }
     if let Ok(mut handles) = HANDLES.lock() {
         handles.clear();
         handles.push(Some(OwnedFd::from(directory)));
@@ -100,6 +152,8 @@ fn last_error() -> u64 {
         libc::ELOOP => 40,
         libc::ENAMETOOLONG => 36,
         libc::ENOTEMPTY => 39,
+        libc::EILSEQ => 84,
+        libc::ENOTSUP => 95,
         libc::EDQUOT => 122,
         _ => EIO,
     };
@@ -116,6 +170,12 @@ fn name(memory: &[u8]) -> Option<CString> {
         return None;
     }
     CString::new(memory).ok()
+}
+
+/// The two parts of `memory` around its first `/`.
+fn halves(memory: &[u8]) -> Option<(&[u8], &[u8])> {
+    let at = memory.iter().position(|b| *b == b'/')?;
+    Some((&memory[..at], &memory[at + 1..]))
 }
 
 /// A call. `memory` is the memory of the call, which the caller knows to
@@ -171,10 +231,10 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             }
             let opened = unsafe { OwnedFd::from_raw_fd(opened) };
             // Files and directories only.
-            let Some((kind, ..)) = stat(opened.as_raw_fd()) else {
+            let Some(is) = stat(opened.as_raw_fd()) else {
                 return err(EIO);
             };
-            if kind == 0 {
+            if is[0] != FILE && is[0] != DIRECTORY_IS {
                 return err(EINVAL);
             }
             match handles.iter().position(|h| h.is_none()) {
@@ -204,16 +264,10 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             if n < 0 { last_error() } else { n as u64 }
         }
         STAT => {
-            let Some((kind, size, mode, changed)) = stat(fd) else {
+            let Some(is) = stat(fd) else {
                 return last_error();
             };
-            if memory.len() < 32 {
-                return err(EINVAL);
-            }
-            for (i, v) in [kind, size, mode, changed].iter().enumerate() {
-                memory[8 * i..8 * i + 8].copy_from_slice(&v.to_le_bytes());
-            }
-            0
+            say(memory, is)
         }
         LIST => list(fd, memory, arg),
         REMOVE => {
@@ -250,37 +304,174 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
                 last_error()
             }
         }
+        LOOK => {
+            let Some(name) = usize::try_from(arg)
+                .ok()
+                .and_then(|n| memory.get(..n))
+                .and_then(name)
+            else {
+                return err(EINVAL);
+            };
+            let mut st: libc::stat = unsafe { core::mem::zeroed() };
+            let flags = libc::AT_SYMLINK_NOFOLLOW;
+            if unsafe { libc::fstatat(fd, name.as_ptr(), &mut st, flags) } != 0 {
+                return last_error();
+            }
+            say(memory, what(&st))
+        }
+        RENAME => {
+            let Some((from, to)) = halves(memory) else {
+                return err(EINVAL);
+            };
+            let (Some(from), Some(to)) = (name(from), name(to)) else {
+                return err(EINVAL);
+            };
+            let Some(into) = usize::try_from(arg)
+                .ok()
+                .and_then(|i| handles.get(i))
+                .and_then(|h| h.as_ref())
+                .map(|h| h.as_raw_fd())
+            else {
+                return err(EBADF);
+            };
+            // The name itself gets the new name, link or not.
+            if unsafe { libc::renameat(fd, from.as_ptr(), into, to.as_ptr()) } == 0 {
+                0
+            } else {
+                last_error()
+            }
+        }
+        READ_LINK => {
+            let Some(name) = usize::try_from(arg)
+                .ok()
+                .and_then(|n| memory.get(..n))
+                .and_then(name)
+            else {
+                return err(EINVAL);
+            };
+            let n = unsafe {
+                libc::readlinkat(fd, name.as_ptr(), memory.as_mut_ptr().cast(), memory.len())
+            };
+            if n < 0 { last_error() } else { n as u64 }
+        }
+        MAKE_LINK => {
+            let Some((link, says)) = halves(memory) else {
+                return err(EINVAL);
+            };
+            let Some(link) = name(link) else {
+                return err(EINVAL);
+            };
+            if says.is_empty() {
+                return err(ENOENT);
+            }
+            let Ok(says) = CString::new(says) else {
+                return err(EINVAL);
+            };
+            if unsafe { libc::symlinkat(says.as_ptr(), fd, link.as_ptr()) } == 0 {
+                0
+            } else {
+                last_error()
+            }
+        }
+        SET_MODE => {
+            let mode = (arg & 0o777) as libc::mode_t;
+            let done = if memory.is_empty() {
+                unsafe { libc::fchmod(fd, mode) }
+            } else {
+                let Some(name) = name(memory) else {
+                    return err(EINVAL);
+                };
+                unsafe { libc::fchmodat(fd, name.as_ptr(), mode, libc::AT_SYMLINK_NOFOLLOW) }
+            };
+            if done == 0 { 0 } else { last_error() }
+        }
+        SET_TIMES => {
+            // When it was last read stays as it is.
+            let times = [
+                libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: libc::UTIME_OMIT,
+                },
+                libc::timespec {
+                    tv_sec: (arg / 1_000_000_000) as libc::time_t,
+                    tv_nsec: (arg % 1_000_000_000) as libc::c_long,
+                },
+            ];
+            let done = if memory.is_empty() {
+                unsafe { libc::futimens(fd, times.as_ptr()) }
+            } else {
+                let Some(name) = name(memory) else {
+                    return err(EINVAL);
+                };
+                let flags = libc::AT_SYMLINK_NOFOLLOW;
+                unsafe { libc::utimensat(fd, name.as_ptr(), times.as_ptr(), flags) }
+            };
+            if done == 0 { 0 } else { last_error() }
+        }
+        SYNC => {
+            if unsafe { libc::fsync(fd) } == 0 {
+                0
+            } else {
+                last_error()
+            }
+        }
         _ => err(EINVAL),
     }
 }
 
-/// What the open `fd` is: 1 for a file, 2 for a directory, 0 for anything
-/// else; its size; its permission bits; and when it was last changed, in
-/// nanoseconds since 1970.
-fn stat(fd: i32) -> Option<(u64, u64, u64, u64)> {
+/// What something is, as `STAT` and `LOOK` say it.
+const FILE: u64 = 1;
+const DIRECTORY_IS: u64 = 2;
+const LINK: u64 = 3;
+
+/// Write the six numbers into `memory`.
+fn say(memory: &mut [u8], is: [u64; 6]) -> u64 {
+    if memory.len() < 48 {
+        return err(EINVAL);
+    }
+    for (i, v) in is.iter().enumerate() {
+        memory[8 * i..8 * i + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    0
+}
+
+/// What the open `fd` is, as `what` says it.
+fn stat(fd: i32) -> Option<[u64; 6]> {
     let mut st: libc::stat = unsafe { core::mem::zeroed() };
     if unsafe { libc::fstat(fd, &mut st) } != 0 {
         return None;
     }
+    Some(what(&st))
+}
+
+/// What the host says something is: 1 for a file, 2 for a directory, 3
+/// for a symbolic link, 0 for anything else; its size; its permission
+/// bits; when it was last changed, in nanoseconds since 1970; the number
+/// the host knows it by; and how many names it has.
+fn what(st: &libc::stat) -> [u64; 6] {
     let kind = match st.st_mode & libc::S_IFMT {
-        libc::S_IFREG => 1,
-        libc::S_IFDIR => 2,
+        libc::S_IFREG => FILE,
+        libc::S_IFDIR => DIRECTORY_IS,
+        libc::S_IFLNK => LINK,
         _ => 0,
     };
     let changed = (st.st_mtime as u64)
         .wrapping_mul(1_000_000_000)
         .wrapping_add(st.st_mtime_nsec as u64);
-    Some((
+    [
         kind,
         st.st_size as u64,
         (st.st_mode & 0o777) as u64,
         changed,
-    ))
+        st.st_ino,
+        st.st_nlink as u64,
+    ]
 }
 
 /// The names in the directory `fd`, without the first `skip`, into
-/// `memory`: two bytes of length and the name, one after another, as many
-/// as fit whole. Returns how many bytes were written.
+/// `memory`, one after another, as many as fit whole: two bytes of length,
+/// what it is, the host's number for it, and the name. Returns how many
+/// bytes were written.
 fn list(fd: i32, memory: &mut [u8], skip: u64) -> u64 {
     // A stream of its own for the directory, from its start.
     let copy = unsafe { libc::dup(fd) };
@@ -308,12 +499,21 @@ fn list(fd: i32, memory: &mut [u8], skip: u64) -> u64 {
         if seen <= skip {
             continue;
         }
-        if at + 2 + name.len() > memory.len() {
+        if at + 11 + name.len() > memory.len() {
             break;
         }
+        let kind = match unsafe { (*entry).d_type } {
+            libc::DT_REG => FILE,
+            libc::DT_DIR => DIRECTORY_IS,
+            libc::DT_LNK => LINK,
+            _ => 0,
+        };
+        let number = unsafe { (*entry).d_ino };
         memory[at..at + 2].copy_from_slice(&(name.len() as u16).to_le_bytes());
-        memory[at + 2..at + 2 + name.len()].copy_from_slice(name);
-        at += 2 + name.len();
+        memory[at + 2] = kind as u8;
+        memory[at + 3..at + 11].copy_from_slice(&number.to_le_bytes());
+        memory[at + 11..at + 11 + name.len()].copy_from_slice(name);
+        at += 11 + name.len();
     }
     unsafe { libc::closedir(dir) };
     at as u64

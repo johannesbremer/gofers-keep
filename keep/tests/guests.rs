@@ -67,6 +67,19 @@ fn the_c_library_gets_memory_from_the_system() {
     assert_eq!(run("malloc"), (Some(0), expected.into(), String::new()));
 }
 
+/// Memory a program says it does not need any more reads as zeros
+/// afterwards, as Linux promises (`madvise` with `MADV_DONTNEED`). The Go
+/// runtime counts on that for the memory of its heap that it gives back
+/// and takes again.
+#[test]
+fn memory_that_is_not_needed_reads_as_zeros() {
+    let expected = "mmap: 1 1 1
+again: 1
+brk: 1 1 1
+";
+    assert_eq!(run("fresh"), (Some(0), expected.into(), String::new()));
+}
+
 /// The Go runtime: it starts threads, sets up its heap and its signal
 /// handlers, and prints. `println` writes to standard error.
 #[test]

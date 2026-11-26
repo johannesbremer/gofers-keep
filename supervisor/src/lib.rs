@@ -971,8 +971,7 @@ impl Supervisor {
             172 => Outcome::Value(1),
             173..=177 => Outcome::Value(0),
             178 => Outcome::Value(tid),
-            // Memory: brk, munmap, mmap, mprotect. madvise is advice, and
-            // not taking it is allowed.
+            // Memory: brk, munmap, mmap, mprotect, madvise.
             // Where memory goes away or comes fresh, translations of what
             // was there are no longer good.
             214 => {
@@ -1010,6 +1009,17 @@ impl Supervisor {
                 Outcome::Value(at)
             }
             226 => Outcome::Value(self.memory.mprotect(gate, a0, a1, a2)),
+            // madvise(addr, len, advice). Most advice is advice, and not
+            // taking it is allowed. Not so "this is not needed any more"
+            // (MADV_DONTNEED, and MADV_FREE, which may do the same): what
+            // is read there afterwards has to be zeros.
+            233 if a2 == 4 || a2 == 8 => {
+                let result = self.memory.discard(gate, a0, a1);
+                if result == 0 {
+                    self.spaces[0].forget(a0, a1);
+                }
+                Outcome::Value(result)
+            }
             233 => Outcome::Value(0),
             // clone(flags, stack, parent_tid, tls, child_tid): a thread of
             // this program. The child has the parent's registers, and 0

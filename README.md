@@ -26,6 +26,11 @@ $ keep run $IMAGE_ALPINE                    # at a terminal: the image's shell, 
 / # exit
 $ keep run $IMAGE_ALPINE sh -c 'apk add --no-cache curl >/dev/null && curl -sI https://example.com | head -1'
 HTTP/2 200
+$ echo from the Mac > notes/a.txt           # a directory of this machine, as it is
+$ keep run --volume $PWD/notes:/notes $IMAGE_ALPINE sh -c 'cat /notes/a.txt; echo from the container > /notes/b.txt'
+from the Mac
+$ cat notes/b.txt
+from the container
 ```
 
 An image is a file as `docker save` writes it. The container's kernel is
@@ -38,7 +43,7 @@ memory a sandboxed thread can execute ([The first run](#the-first-run)).
 This is a first run, not a product. A container has its standard input,
 output and error, a terminal if it is started at one, the host's time and
 random numbers, a network, and one directory of the host if it is given
-one, whose files are copied in at its start and written back at its end.
+one, whose files it reads and writes where they are.
 Its connections are made for it by `keep`, one by one, to any address but
 this machine's own loopback. It has nothing else of the host, and
 one thread of the host for all its processes ([Limits](#limits) and the
@@ -91,7 +96,7 @@ is older still and not connected to the core.
 | `tools/run_mutants.py` | Weakens one assumption of the whole-run theorem at a time, or lets the model of a run do more (47 mutants), and expects the proof to fail | All 47 fail |
 | `translator/` | Rewrites guest arm64 code, a block at a time, into code the checker accepts, and makes the stubs that move the guest's registers, stack pointer and flags to the tenant's own memory and back around each entry into the nucleus. Floating-point and SIMD instructions it sends to the supervisor. Untrusted; Rust without `unsafe` and without the standard library | `cargo test` passes: for 200k random guest blocks, and for the stubs, the checker accepts every emitted word |
 | `supervisor/` | Loads the program (ELF reader, initial stack), finds or translates the block for a guest address, emulates the guest's system calls and its floating-point and SIMD instructions, and, for a program that is a kernel of its own, further sandboxes for its applications (`platform.rs`: six calls to get a sandbox, map memory objects into it, and let a thread go on in it until the application makes a system call or faults); it runs the guest's threads one at a time on the sandbox's one host thread, with a clock of its own. Untrusted; Rust without `unsafe` and without the standard library, acts only through the gate | `cargo test` passes (the address space; floating point against the machine's own, 600k cases); also tested through `keep/` |
-| `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. What is trusted and not proven is here: the host layer (the host's system calls for memory, output, input, time, files, sockets, the terminal and signals, as the gate asks; `host.rs`, `files.rs`, `net.rs` and `outside.rs`), the handler the entry code calls, the call of the prologue, and the fault handler. No machine code is written here any more | `cargo test` passes in the debug and the optimised build: twenty-three tests with guest programs pass, thirteen more start containers or gVisor's own program (`tests/containers.rs`), one tries the file calls on a real directory (`tests/files.rs`) and one the socket calls on real sockets (`tests/net.rs`), five give a container a network with servers on this machine (`tests/network.rs`), four run a container at a pseudo-terminal or send `keep` signals (`tests/terminal.rs`), and the gate's setup and `install` are tried on real memory |
+| `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. What is trusted and not proven is here: the host layer (the host's system calls for memory, output, input, time, files, sockets, the terminal and signals, as the gate asks; `host.rs`, `files.rs`, `net.rs` and `outside.rs`), the handler the entry code calls, the call of the prologue, and the fault handler. No machine code is written here any more | `cargo test` passes in the debug and the optimised build: twenty-four tests with guest programs pass, thirteen more start containers or gVisor's own program (`tests/containers.rs`), four give a container a directory of the host (`tests/directory.rs`), one tries the file calls on a real directory (`tests/files.rs`) and one the socket calls on real sockets (`tests/net.rs`), five give a container a network with servers on this machine (`tests/network.rs`), four run a container at a pseudo-terminal or send `keep` signals (`tests/terminal.rs`), and the gate's setup and `install` are tried on real memory |
 | `gvisor/` | The container's kernel. A platform package for gVisor (`overlay/pkg/sentry/platform/keep`, about 250 lines of Go) that asks the supervisor for sandboxes with the six calls of `supervisor/src/platform.rs`; the start of a container (`overlay/runsc/cmd/kernel`, about 2200 lines of Go): gVisor's kernel is set up with gVisor's own network stack, the image is unpacked into a file system in memory, `/proc`, `/sys` and `/dev` are mounted, and the container's command is started as its description and its image say (command and entry point, environment, directory, user, name), with a pseudo-terminal of gVisor's kernel as its terminal if `keep` was started at one, and with a second network stack as the container's gateway, which turns every connection of the container into a socket call; one file of ours in gVisor's package for pseudo-terminals (`overlay/pkg/sentry/fsimpl/devpts/keep.go`, about 40 lines), so that the start-up program can hold a terminal's other end; a patch that gives gVisor a layout for an address space of 4 GiB; and `build.sh`, which puts these into gVisor's source at the commit pinned in `flake.nix` and compiles it. Untrusted, and only ever run inside the sandbox | Containers start from three images of Docker's registry, unchanged (`hello-world`, Alpine, busybox), and from an image of the guest programs, which print in a container what they print alone (`keep/tests/containers.rs`, thirteen tests) |
 | `sfi-arm64/SfiArm64/EntryCode.lean` | The instruction words of the nucleus's page: the entry code (10), the way out (13), the prologue (11) and the start code (8), and the word of the entry slot | Proven equal to the Rust constants the setup writes (`page_words`, `slot_word`) |
 | `sfi-arm64/SfiArm64/Entry.lean` | The entry code and the start code run on the engine's arm64 semantics: from the entry slot to the call of the handler (`entry_call`), from its return back into the sandbox (`entry_return`), that an entry into the nucleus and back keeps the invariant if the handler does its part (`entry_inv`), and what the start code does to the registers (`start_run`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
@@ -409,6 +414,8 @@ What the guest programs in `guest/` show:
 | `gonil` | Go: a nil pointer becomes a panic, and the program recovers from it, twice |
 | `goargs` | Go: prints its arguments and a variable of its environment |
 | `goatomic` | Go: eight goroutines add to one counter and swap another, 160,000 times in all. No update is lost |
+| `fresh` | C with musl: memory the program says it does not need any more (`madvise` with `MADV_DONTNEED`) reads as zeros afterwards, from `mmap` and from `brk`, and what is beside it stays |
+| `mapped` | C with musl: a file mapped into memory, for the tests with a directory of the host. What is written through the mapping is read from the file, what is written to the file is in the mapping, and a second process with a mapping of its own sees the same memory |
 | `unsupported` | Reads a system register that only an operating system may read. The translator does not know the instruction; the checker would refuse it anyway |
 
 How far the proof reaches into this program. `keep_run`
@@ -481,7 +488,7 @@ The table says what the theorem rests on.
 | Such a call connects only where a tenant may: not at all without a network, never to this machine's own loopback unless that was allowed, never to an address for many machines; and a tenant takes connections only on ports that `keep` opened for it before it started | `keep/src/net.rs`, about 440 lines with `unsafe`, and macOS's sockets | Assumed, tested (`keep/tests/net.rs`, `keep/tests/network.rs`). The connections are `keep`'s own: a container reaches what the user who started `keep` reaches, apart from the loopback |
 | At a terminal, the host does nothing with the keys and the output but pass them on, and gives the terminal its settings back when `keep` ends; a second signal that asks `keep` to end does end it | `keep/src/outside.rs`, about 190 lines with `unsafe`, and macOS's terminal | Assumed, tested (`keep/tests/terminal.rs`). What a terminal does with lines and keys is done by the container's kernel, inside the sandbox |
 | A call on the files of a tenant's directory reads and writes memory of its region only | The gate's `file` | Proven, of the Rust code (`file_spec`, `calls_keep`) |
-| Such a call reaches only what is in the directory that `keep` opened for the tenant: it takes a handle and one name, never a path, and opens nothing through a symbolic link | `keep/src/files.rs`, about 320 lines with `unsafe`, and macOS's `openat` with `O_NOFOLLOW` | Assumed, tested (`keep/tests/files.rs`) |
+| Such a call reaches only what is in the directory that `keep` opened for the tenant: it takes a handle and one name, never a path, and follows no symbolic link, to open, to look, to rename, or to change permission bits or times. A link is read and made as the text it is | `keep/src/files.rs`, about 520 lines with `unsafe`, and macOS's `openat`, `fstatat`, `renameat`, `readlinkat`, `symlinkat`, `fchmodat` and `utimensat`, none of which follows a link as they are called | Assumed, tested (`keep/tests/files.rs`). A tenant puts into its directory what it likes, links that point out of it too: a program of the host that follows links there, or runs files from there, does what the tenant wrote |
 | Of the host's files a tenant gets the bytes of one, its image, as copies in its region | The gate's `read_image`, and the host layer, which opens the image before the tenant starts | Proven, of the Rust code, that the copy goes into the region only (`read_image_spec`); that the host layer reads that file and no other is assumed |
 | The host layer does what the gate asks: reserved region memory cannot be accessed; reserved code memory is zero, executable, and written only through the gate; mapping changes the region only; making a memory object changes no memory that has an address; and a memory object is mapped nowhere but where the gate said | `keep/src/host.rs`, about 450 lines with `unsafe`, on macOS | Assumed (`SetupOk`, `HostOk`), tested |
 | A store to memory that is at more than one place shows at the other places, all of them in the tenant's region | macOS's shared memory, mapped by the host layer where the gate said | Assumed (`Move.share`: while sandboxed code runs, bytes of the region may change in any way) |
@@ -561,13 +568,43 @@ What the run does not have yet:
     and ended. Names are asked of the servers this machine asks; if it
     asks only itself, of 8.8.8.8 and 8.8.4.4, as Docker does. With
     `--repeatable` there is no network.
-  - Files of the host as they are. A container's own files are in memory
-    and gone when it ends. The one directory of the host it can be given
-    (`--volume`) is a copy while the container runs: read at its start,
-    written back when its command is over, and not at all if the
-    container's kernel does not get that far. Everything in it is held in
-    memory. Symbolic links in it are left alone on both sides, and
-    permission bits of files that exist are not changed on the host.
+  - All of what Linux does with files, in the host's directory. A
+    container's own files are in memory and gone when it ends. The one
+    directory of the host it can be given (`--volume`) is the host's
+    files as they are: what the container writes is on the host at once,
+    and what a program of the host changes, the container reads next
+    (`gvisor/overlay/runsc/cmd/kernel/hostfs.go`, in the sandbox). Not
+    as on Linux:
+    - A file that is mapped into memory is a copy there, for all the
+      container's processes together. What they change through the
+      mapping is on the host when a program asks for it (`msync`,
+      `fsync`), closes the file, or lets the last mapping of a page go,
+      and when the container ends; not if `keep` is killed before. A
+      program of the host does not see it before, and what it changes
+      meanwhile is not seen in pages that are mapped. A program of the
+      host and one of the container that both write one mapped file (a
+      database in use from both sides) spoil it.
+    - Locks on a file hold among the container's processes, not against
+      programs of the host.
+    - A program that waits to be told about changes (inotify) is told
+      about the container's, not about the host's.
+    - Whoever looks at a file is its owner, root or not, and changing the
+      owner does nothing: the files are one user's on the host.
+    - A file has one name (no hard links), and there are no sockets,
+      pipes or devices in the directory: those of the host are not shown
+      and none can be made. A rename that must not replace anything
+      (`RENAME_NOREPLACE`) is refused.
+    - A symbolic link is the container's to follow, among its own files:
+      one that points out of the directory leads to the container's
+      files, not the host's. A link the container makes can say
+      anything, and a program of the host that follows it goes where it
+      says.
+    - Names are the host's: on a Mac, `Makefile` and `makefile` are one
+      file.
+    - The free space is made up (1 TiB, half of it free).
+    - What is known about every file that was looked at stays in the
+      kernel's memory until the file is removed, and each step of a path
+      asks the host again.
   - A way out of a container at a terminal that does not answer. At a
     terminal every key is the container's, the interrupt key too, so
     `keep` has to be sent a signal from another terminal, twice. `keep`
@@ -630,10 +667,16 @@ What the run does not have yet:
   with its proof. Not emulated: half precision, and SIMD instructions the
   programs so far did not use.
 - **The newer atomic instructions and AES.** The guest is told the CPU has
-  neither, so the Go runtime uses exclusive loads and stores. Those are
-  translated as plain ones. That is right because the guest's threads run
-  one at a time and the supervisor does not switch between an exclusive
-  load and the store that belongs to it.
+  neither, so the Go runtime uses exclusive loads and stores. The guest's
+  threads run one at a time, so a pair is atomic if no other thread had
+  its turn in between and no signal handler ran. The load notes in the
+  context block that a pair is open; the supervisor takes the note away
+  when it gives the context block to another thread or calls a handler;
+  and the store goes through only if the note is there, and says so, as
+  on the machine. (Until 2026-11-26 the store always went through and the
+  supervisor tried not to switch inside a pair, for a while. It also took
+  every atomic load for the start of a pair. A switch inside a pair lost
+  an update.)
 - **Speed.** Every branch goes through the nucleus; blocks are not linked.
 
 ## The core's model: main result

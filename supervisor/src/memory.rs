@@ -314,6 +314,44 @@ impl Memory {
         0
     }
 
+    /// `madvise(addr, len, MADV_DONTNEED)`: the guest does not need what
+    /// is in the range. Linux promises that its own memory there reads as
+    /// zeros afterwards, and programs count on it: the Go runtime gives
+    /// unused memory of its heap back this way and takes it into use again
+    /// without clearing it. So the memory is replaced by fresh memory.
+    /// Pages of a memory object stay: what is in them is the object's.
+    /// Memory the loader set up stays as it is, too.
+    pub fn discard<H: Host>(&mut self, gate: &mut Gate<H>, addr: u64, len: u64) -> u64 {
+        let Some(end) = addr
+            .checked_add(len)
+            .and_then(|e| e.checked_next_multiple_of(self.page))
+        else {
+            return err(EINVAL);
+        };
+        if addr % self.page != 0 {
+            return err(EINVAL);
+        }
+        // What `brk` gave.
+        let top = self.brk.next_multiple_of(self.page);
+        let (from, to) = (addr.max(self.brk_lo), end.min(top));
+        if from < to && !gate.map(from, to - from) {
+            return err(ENOMEM);
+        }
+        // What `mmap` gave.
+        let from = addr.max(self.arena);
+        let to = end.min(self.addr(self.pages.len()));
+        if from < to {
+            let lo = ((from - self.arena) / self.page) as usize;
+            let hi = ((to - self.arena) / self.page) as usize;
+            for (a, b) in self.runs(lo, hi, |p| p == Page::Mapped) {
+                if !gate.map(self.addr(a), (b - a) as u64 * self.page) {
+                    return err(ENOMEM);
+                }
+            }
+        }
+        0
+    }
+
     /// `mprotect(addr, len, prot)`. In the arena, address space without
     /// memory gets memory when the guest asks for access. Everything else
     /// stays as it is.

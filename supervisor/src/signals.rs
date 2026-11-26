@@ -16,6 +16,7 @@ use crate::loader;
 use crate::threads::{Registers, SP};
 use alloc::vec;
 use checker::gate::{Gate, Host};
+use translator::CTX_EXCL;
 
 /// `struct rt_sigframe` of Linux on arm64: `siginfo`, then `ucontext`.
 const UC: usize = 128;
@@ -123,6 +124,11 @@ pub fn deliver<H: Host>(
     put(FRAME, r[29]);
     put(FRAME + 8, r[30]);
     loader::put(gate, frame, &b)?;
+    // An exclusive load that the handler interrupts has lost its store:
+    // the handler, or what runs before it is over, may write there.
+    if !gate.write(CTX_EXCL, 0) {
+        return None;
+    }
     // handler(signal, &info, &context), to return into the trampoline.
     r[0] = signal;
     r[1] = frame;
@@ -145,7 +151,11 @@ pub fn deliver<H: Host>(
 /// `rt_sigreturn`: continue with the registers in the frame at the
 /// thread's stack pointer. Returns where the thread goes on and the
 /// signals that are blocked again, or `None` if there is no memory there.
-pub fn restore<H: Host>(gate: &Gate<H>, r: &mut Registers) -> Option<(u64, u64)> {
+pub fn restore<H: Host>(gate: &mut Gate<H>, r: &mut Registers) -> Option<(u64, u64)> {
+    // A pair the handler left open is not the interrupted code's.
+    if !gate.write(CTX_EXCL, 0) {
+        return None;
+    }
     let frame = r[SP];
     let word = |at: usize| gate.read(frame.checked_add(at as u64)?);
     let mask = word(UC_SIGMASK)?;

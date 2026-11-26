@@ -3,9 +3,10 @@
 //! directory.
 
 use keep::files::{
-    CLOSE, CREATE, DIRECTORY, EXCLUSIVE, LIST, OPEN, READ, REMOVE, STAT, TO_WRITE, TRUNCATE, WRITE,
-    call, set_directory,
+    CLOSE, CREATE, DIRECTORY, EXCLUSIVE, LIST, LOOK, MAKE_LINK, OPEN, READ, READ_LINK, REMOVE,
+    RENAME, SET_MODE, SET_TIMES, STAT, SYNC, TO_WRITE, TRUNCATE, WRITE, call, set_directory,
 };
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 
 const ENOENT: u64 = -2i64 as u64;
@@ -22,12 +23,13 @@ fn with(op: u32, handle: u64, bytes: &[u8], arg: u64) -> u64 {
     call(op, handle, &mut memory, arg)
 }
 
-/// The names in the directory `handle`, sorted.
-fn names(handle: u64) -> Vec<String> {
+/// The names in the directory `handle`, sorted, each with what the
+/// directory says it is.
+fn listed(handle: u64) -> Vec<(String, u8)> {
     let mut names = Vec::new();
     loop {
         // Room for a few names only, so that it takes several calls.
-        let mut memory = [0u8; 24];
+        let mut memory = [0u8; 48];
         let n = call(LIST, handle, &mut memory, names.len() as u64) as usize;
         if n == 0 {
             break;
@@ -35,12 +37,44 @@ fn names(handle: u64) -> Vec<String> {
         let mut at = 0;
         while at < n {
             let len = u16::from_le_bytes([memory[at], memory[at + 1]]) as usize;
-            names.push(String::from_utf8(memory[at + 2..at + 2 + len].to_vec()).unwrap());
-            at += 2 + len;
+            let number = u64::from_le_bytes(memory[at + 3..at + 11].try_into().unwrap());
+            assert_ne!(number, 0);
+            let name = String::from_utf8(memory[at + 11..at + 11 + len].to_vec()).unwrap();
+            names.push((name, memory[at + 2]));
+            at += 11 + len;
         }
     }
     names.sort();
     names
+}
+
+/// The names in the directory `handle`, sorted.
+fn names(handle: u64) -> Vec<String> {
+    listed(handle).into_iter().map(|(name, _)| name).collect()
+}
+
+/// What `LOOK` says about `name` in the directory `handle`: the six
+/// numbers, or the error.
+fn look(handle: u64, name: &[u8]) -> Result<[u64; 6], u64> {
+    let mut memory = [0u8; 300];
+    memory[..name.len()].copy_from_slice(name);
+    match call(LOOK, handle, &mut memory, name.len() as u64) {
+        0 => Ok(core::array::from_fn(|i| {
+            u64::from_le_bytes(memory[8 * i..8 * i + 8].try_into().unwrap())
+        })),
+        error => Err(error),
+    }
+}
+
+/// What the link `name` in the directory `handle` says.
+fn read_link(handle: u64, name: &[u8]) -> Result<Vec<u8>, u64> {
+    let mut memory = [0u8; 300];
+    memory[..name.len()].copy_from_slice(name);
+    let n = call(READ_LINK, handle, &mut memory, name.len() as u64);
+    if n > 300 {
+        return Err(n);
+    }
+    Ok(memory[..n as usize].to_vec())
 }
 
 // One test: the table of handles is one for the whole process.
@@ -65,11 +99,16 @@ fn file_calls_stay_in_the_directory() {
     assert_eq!(&memory[..5], b"hello");
     assert_eq!(call(READ, a, &mut memory, 3), 2);
     assert_eq!(&memory[..2], b"lo");
-    let mut stat = [0u8; 32];
+    let mut stat = [0u8; 48];
     assert_eq!(call(STAT, a, &mut stat, 0), 0);
     assert_eq!(u64::from_le_bytes(stat[0..8].try_into().unwrap()), 1);
     assert_eq!(u64::from_le_bytes(stat[8..16].try_into().unwrap()), 5);
-    assert_eq!(call(STAT, a, &mut [0u8; 31], 0), EINVAL);
+    assert_eq!(
+        u64::from_le_bytes(stat[32..40].try_into().unwrap()),
+        std::fs::metadata(root.join("inside/a")).unwrap().ino()
+    );
+    assert_eq!(u64::from_le_bytes(stat[40..48].try_into().unwrap()), 1);
+    assert_eq!(call(STAT, a, &mut [0u8; 47], 0), EINVAL);
     // Opened to read: not to be written.
     assert_eq!(with(WRITE, a, b"x", 0), EBADF);
     assert_eq!(with(CLOSE, a, b"", 0), 0);
@@ -151,12 +190,133 @@ fn file_calls_stay_in_the_directory() {
     assert_eq!(with(REMOVE, 0, b"to-file", 0), 0);
     assert_eq!(names(0), ["a", "deeper", "to-dir", "to-root"]);
 
+    // Looking at a name does not open it, and does not follow a link.
+    assert_eq!(
+        listed(0),
+        [
+            ("a".to_string(), 1),
+            ("deeper".to_string(), 2),
+            ("to-dir".to_string(), 3),
+            ("to-root".to_string(), 3)
+        ]
+    );
+    let is = look(0, b"a").unwrap();
+    assert_eq!((is[0], is[1], is[5]), (1, 5, 1));
+    assert_eq!(look(0, b"deeper").unwrap()[0], 2);
+    assert_eq!(look(0, b"to-root").unwrap()[0], 3);
+    assert_eq!(look(0, b"missing"), Err(ENOENT));
+    for name in [
+        &b""[..],
+        b".",
+        b"..",
+        b"deeper/..",
+        b"/etc",
+        b"to-dir/secret",
+    ] {
+        assert_eq!(look(0, name), Err(EINVAL), "{name:?}");
+        assert_eq!(read_link(0, name), Err(EINVAL), "{name:?}");
+        assert_eq!(
+            with(SET_MODE, 0, name, 0o777),
+            if name.is_empty() { 0 } else { EINVAL }
+        );
+    }
+    // The call above with no name was for the directory itself.
+    let mode = |path: &str| {
+        std::fs::symlink_metadata(root.join(path))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777
+    };
+    assert_eq!(mode("inside"), 0o777);
+    assert_eq!(with(LOOK, 0, b"a", 2), EINVAL);
+    let mut short = [0u8; 47];
+    short[0] = b'a';
+    assert_eq!(call(LOOK, 0, &mut short, 1), EINVAL);
+
+    // A link says what it says, to the tenant. It is not followed.
+    assert_eq!(read_link(0, b"to-root").unwrap(), b"/");
+    assert_eq!(read_link(0, b"to-dir").unwrap(), b"..");
+    assert_eq!(read_link(0, b"a"), Err(EINVAL));
+    // A link is made as the tenant likes it, and still not followed.
+    assert_eq!(with(MAKE_LINK, 0, b"out/../secret", 0), 0);
+    assert_eq!(read_link(0, b"out").unwrap(), b"../secret");
+    assert_eq!(with(MAKE_LINK, 0, b"out/elsewhere", 0), EEXIST);
+    assert_eq!(with(OPEN, 0, b"out", 0), ELOOP);
+    assert_eq!(with(OPEN, 0, b"out", TO_WRITE | CREATE), ELOOP);
+    for refused in [&b"no-slash"[..], b"/x", b"../x", b"./x", b"name/"] {
+        let error = with(MAKE_LINK, 0, refused, 0);
+        assert!(error == EINVAL || error == ENOENT, "{refused:?}");
+    }
+    // Permission bits and the time of the last change are those of the
+    // link, not of the file it points to.
+    let secret = || std::fs::metadata(root.join("secret")).unwrap();
+    let (before_mode, before_time) = (secret().permissions().mode(), secret().mtime());
+    assert_eq!(with(SET_MODE, 0, b"out", 0o700), 0);
+    assert_eq!(with(SET_TIMES, 0, b"out", 1_000_000_000), 0);
+    assert_eq!(secret().permissions().mode(), before_mode);
+    assert_eq!(secret().mtime(), before_time);
+    // Of a file, by its name or by its handle. Only the nine bits.
+    assert_eq!(with(SET_MODE, 0, b"a", 0o7640), 0);
+    assert_eq!(mode("inside/a"), 0o640);
+    assert_eq!(with(SET_TIMES, 0, b"a", 5_000_000_007), 0);
+    let changed = std::fs::metadata(root.join("inside/a")).unwrap();
+    assert_eq!((changed.mtime(), changed.mtime_nsec()), (5, 7));
+    let a = with(OPEN, 0, b"a", TO_WRITE);
+    assert_eq!(with(SET_MODE, a, b"", 0o600), 0);
+    assert_eq!(mode("inside/a"), 0o600);
+    assert_eq!(with(SET_TIMES, a, b"", 9_000_000_000), 0);
+    assert_eq!(std::fs::metadata(root.join("inside/a")).unwrap().mtime(), 9);
+    assert_eq!(with(SYNC, a, b"", 0), 0);
+    assert_eq!(with(CLOSE, a, b"", 0), 0);
+    assert_eq!(with(SYNC, a, b"", 0), EBADF);
+
+    // A new name, in the same directory or in another one of the
+    // tenant's. No path, no way up.
+    let deeper = with(OPEN, 0, b"deeper", DIRECTORY);
+    assert_eq!(with(RENAME, 0, b"a/b", 0), 0);
+    assert_eq!(names(0), ["b", "deeper", "out", "to-dir", "to-root"]);
+    assert_eq!(with(RENAME, 0, b"b/c", deeper), 0);
+    assert_eq!(names(deeper), ["c"]);
+    assert_eq!(
+        std::fs::read(root.join("inside/deeper/c")).unwrap(),
+        b"hello"
+    );
+    // A link gets the new name itself, not what it points to.
+    assert_eq!(with(RENAME, 0, b"out/moved", deeper), 0);
+    assert_eq!(read_link(deeper, b"moved").unwrap(), b"../secret");
+    assert_eq!(with(RENAME, deeper, b"missing/x", 0), ENOENT);
+    for refused in [
+        &b"c"[..],
+        b"c/",
+        b"/c",
+        b"c/..",
+        b"c/.",
+        b"../secret/c",
+        b"c/../x",
+        b"c/x/y",
+        b"./x",
+    ] {
+        assert_eq!(with(RENAME, deeper, refused, 0), EINVAL, "{refused:?}");
+    }
+    assert_eq!(with(RENAME, deeper, b"c/x", 77), EBADF);
+    assert_eq!(with(RENAME, deeper, b"c/x", u64::MAX), EBADF);
+    assert_eq!(with(RENAME, deeper, b"c/a", 0), 0);
+    assert_eq!(with(REMOVE, deeper, b"moved", 0), 0);
+    assert_eq!(with(CLOSE, deeper, b"", 0), 0);
+    assert_eq!(names(0), ["a", "deeper", "to-dir", "to-root"]);
+
     // Nothing outside the directory has changed.
     assert_eq!(
         std::fs::read(root.join("secret")).unwrap(),
         b"outside the directory"
     );
     assert!(!root.join("made").exists());
+    assert_eq!(
+        std::fs::read_dir(&root).unwrap().count(),
+        2,
+        "something is beside the directory and the secret"
+    );
 
     // A pipe in the directory is not opened, and does not make the call
     // wait.
@@ -164,4 +324,5 @@ fn file_calls_stay_in_the_directory() {
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
     assert_eq!(with(OPEN, 0, b"pipe", 0), EINVAL);
     assert_eq!(with(OPEN, 0, b"pipe", TO_WRITE), EINVAL);
+    assert_eq!(look(0, b"pipe").unwrap()[0], 0);
 }
