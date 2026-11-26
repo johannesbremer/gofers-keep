@@ -155,13 +155,15 @@ pub fn signals() -> u64 {
 }
 
 /// Let up to `ns` nanoseconds pass. Come back earlier when a signal came,
-/// and, if `input` says so, when standard input has something to read or
-/// is at its end.
-pub fn wait(ns: u64, input: bool) {
-    // A short while, and no input to look for: sleep exactly that long.
-    // A signal ends the sleep, unless it comes just before, and then the
-    // sleep is short.
-    if !input && ns < 1_000_000 {
+/// and for what `what` names: with `WAIT_INPUT`, when standard input has
+/// something to read or is at its end; with `WAIT_NETWORK`, when one of
+/// the tenant's sockets is as the tenant last asked to wait for.
+pub fn wait(ns: u64, what: u32) {
+    use checker::gate::{WAIT_INPUT, WAIT_NETWORK};
+    // A short while, and nothing else to look for: sleep exactly that
+    // long. A signal ends the sleep, unless it comes just before, and
+    // then the sleep is short.
+    if what == 0 && ns < 1_000_000 {
         let t = libc::timespec {
             tv_sec: 0,
             tv_nsec: ns as libc::c_long,
@@ -170,26 +172,29 @@ pub fn wait(ns: u64, input: bool) {
         return;
     }
     // In milliseconds: rounded down, since whoever waits looks at the
-    // clock again, but up for one who waits for input and may wait for
-    // ever. For ever if it is too long to say.
-    let ms = if input {
+    // clock again, but up for one who waits for something else too and
+    // may wait for ever. For ever if it is too long to say.
+    let ms = if what != 0 {
         ns.div_ceil(1_000_000)
     } else {
         ns / 1_000_000
     };
     let ms = i32::try_from(ms).unwrap_or(-1);
     // A descriptor below 0 is not looked at.
-    let mut fds = [
+    let mut fds = vec![
         libc::pollfd {
             fd: WAKE[0].load(Ordering::SeqCst),
             events: libc::POLLIN,
             revents: 0,
         },
         libc::pollfd {
-            fd: if input { 0 } else { -1 },
+            fd: if what & WAIT_INPUT != 0 { 0 } else { -1 },
             events: libc::POLLIN,
             revents: 0,
         },
     ];
-    unsafe { libc::poll(fds.as_mut_ptr(), 2, ms) };
+    if what & WAIT_NETWORK != 0 {
+        fds.extend(crate::net::waited_for());
+    }
+    unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
 }

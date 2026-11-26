@@ -37,6 +37,7 @@ compile_error!("keep runs on macOS on Apple Silicon only, so far");
 
 pub mod files;
 pub mod host;
+pub mod net;
 pub mod outside;
 
 use checker::DATA_SIZE;

@@ -419,8 +419,22 @@ Each step ends with a test in the repository, and none needs the next.
      groups the image lists the user in. All of it in the start-up
      program, inside the sandbox; nothing in the gate or the host layer
      changed for it.
-   - Not done: a network, files of the host as they are, limits, and a
-     second command in a running container.
+   - Done: a container has a network, as agreed on 2026-11-26. One more
+     method of the gate, `net`, proven like `file` to keep the memory of
+     a call in the region. The calls themselves are trusted code
+     (`keep/src/net.rs`): connect to an address and a port (a stream or
+     datagrams), send, receive, take a connection on a port that `keep`
+     opened before the container started, say which sockets are ready.
+     The host layer decides which addresses a container may reach. In
+     the sandbox, the container's kernel has gVisor's own network stack,
+     and a second stack in the start-up program is its gateway: it takes
+     every connection the container makes, to any address, and carries
+     its bytes to a socket of the host and back. No packet of the
+     container reaches the host. `wait` now says what to come back for
+     (input, sockets), so that a container that waits for the network
+     costs no processor time.
+   - Not done: files of the host as they are, limits, and a second
+     command in a running container.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor

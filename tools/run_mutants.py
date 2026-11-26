@@ -179,7 +179,13 @@ MUTANTS = [
      "    ∃ r h', inst.file h op hd a len arg = ok (r, h') ∧\n"
      "      (∀ x, (mem h').perm x = (mem h).perm x) ∧\n      True"),
     ("host: waiting may change memory", GATE,
-     "∃ h', inst.wait h ns b = ok h' ∧ mem h' = mem h", "∃ h', inst.wait h ns b = ok h' ∧ True"),
+     "∃ h', inst.wait h ns w = ok h' ∧ mem h' = mem h", "∃ h', inst.wait h ns w = ok h' ∧ True"),
+    ("host: a network call may change memory outside the region", GATE,
+     "    ∃ r h', inst.net h op hd a len arg = ok (r, h') ∧\n"
+     "      (∀ x, (mem h').perm x = (mem h).perm x) ∧\n"
+     "      (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)",
+     "    ∃ r h', inst.net h op hd a len arg = ok (r, h') ∧\n"
+     "      (∀ x, (mem h').perm x = (mem h).perm x) ∧\n      True"),
     ("host: asking for signals may change memory", GATE,
      "∃ r h', inst.signals h = ok (r, h') ∧ mem h' = mem h",
      "∃ r h', inst.signals h = ok (r, h') ∧ True"),

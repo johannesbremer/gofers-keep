@@ -127,6 +127,8 @@ pub struct Supervisor {
     /// The time of day when the guest's clock was 0, in nanoseconds since
     /// the start of 1970.
     epoch: u64,
+    /// A thread asked that the call which waits for sockets comes back.
+    net_woken: bool,
     /// The guest's open descriptors, apart from the three standard streams.
     files: BTreeMap<u64, File>,
 }
@@ -171,6 +173,15 @@ enum File {
 
 /// The number of the call on the files of the tenant's directory.
 const FILE_CALL: u64 = 0x4B10;
+/// A call on the tenant's sockets: net(op, handle, addr, len, arg).
+const NET_CALL: u64 = 0x4B11;
+/// `net`: say which of some sockets are ready, and wait if `arg` is not 0
+/// and none is. The host layer's number for it.
+const NET_WAIT: u64 = 5;
+/// `net`: the call that waits for sockets, or the next one that would,
+/// comes back at once. This one is the supervisor's own, and does not
+/// reach the host layer.
+const NET_WAKE: u64 = 100;
 
 /// The path at which the guest finds the container's image, if the tenant
 /// has one.
@@ -238,6 +249,7 @@ impl Supervisor {
             random: 0x9E37_79B9_7F4A_7C15,
             // A fixed moment, unless `real_time` is asked for.
             epoch: 1_700_000_000 * 1_000_000_000,
+            net_woken: false,
             files: BTreeMap::new(),
         })
     }
@@ -1038,6 +1050,27 @@ impl Supervisor {
             // and the host layer say what it may do. Not one of Linux's
             // calls: a kernel in the sandbox makes it for its container.
             FILE_CALL => match gate.file(a0 as u32, a1, a2, a3, a4) {
+                Some(result) => Outcome::Value(result),
+                None => err(EFAULT),
+            },
+            // A call on the tenant's sockets, if it has a network:
+            // net(op, handle, addr, len, arg). As for files, the gate and
+            // the host layer say what it may do. No call waits but the one
+            // that asks which sockets are ready: it is made again until
+            // one is, or until another thread wakes it.
+            NET_CALL if a0 == NET_WAKE => {
+                self.net_woken = true;
+                self.threads.wake_network();
+                Outcome::Value(0)
+            }
+            NET_CALL => match gate.net(a0 as u32, a1, a2, a3, a4) {
+                Some(0) if a0 == NET_WAIT && a4 != 0 => {
+                    if core::mem::take(&mut self.net_woken) {
+                        Outcome::Value(0)
+                    } else {
+                        Outcome::Again(Wait::Network)
+                    }
+                }
                 Some(result) => Outcome::Value(result),
                 None => err(EFAULT),
             },

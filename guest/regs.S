@@ -83,6 +83,41 @@ _start:
     cmp     x19, #3
     b.ne    fail
 
+    // 8: a multiplication with three sources that live in memory, and a
+    // destination that does: the long forms, and the plain ones.
+    mov     x25, #1
+    movk    x25, #1, lsl #16           // 0x10001
+    movk    x25, #0xffff, lsl #32      // the upper half does not count
+    mov     x28, #0x30000
+    mov     x27, #7
+    umaddl  x26, w25, w28, x27         // 0x10001 * 0x30000 + 7
+    mov     x10, #0x0007
+    movk    x10, #0x0003, lsl #16
+    movk    x10, #0x0003, lsl #32
+    mov     x0, #8
+    cmp     x26, x10
+    b.ne    fail
+    umsubl  x26, w25, w28, x27         // 7 - 0x10001 * 0x30000
+    add     x26, x26, x10
+    mov     x0, #9
+    cmp     x26, #14
+    b.ne    fail
+    mov     x25, #-3
+    mov     x28, #5
+    mov     x27, #100
+    smaddl  x24, w25, w28, x27         // -3 * 5 + 100
+    mov     x0, #10
+    cmp     x24, #85
+    b.ne    fail
+    madd    w26, w25, w28, w27         // the same in 32 bits
+    mov     x0, #11
+    cmp     x26, #85
+    b.ne    fail
+    msub    x26, x25, x28, x27         // 100 - (-3 * 5)
+    mov     x0, #12
+    cmp     x26, #115
+    b.ne    fail
+
     mov     x0, #0
 fail:
     mov     x8, #93

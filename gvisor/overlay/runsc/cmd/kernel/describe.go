@@ -44,6 +44,13 @@ type description struct {
 	entrypoint *string
 	// volume is where the directory of the host is in the container.
 	volume string
+	// network says whether the container has a way out of itself.
+	network bool
+	// published are the container's ports that connections from outside
+	// go to, in the order of the host's ports that were opened for it.
+	published []uint16
+	// dns are the servers that the container asks for names.
+	dns []string
 	// command is the command, or the arguments of the entry point.
 	command []string
 }
@@ -59,6 +66,11 @@ func describe(args []string) (*description, error) {
 		}
 		if !strings.HasPrefix(option, "--") {
 			break
+		}
+		if option == "--network" {
+			d.network = true
+			args = args[1:]
+			continue
 		}
 		if len(args) < 2 {
 			return nil, fmt.Errorf("%s: nothing follows", option)
@@ -81,6 +93,14 @@ func describe(args []string) (*description, error) {
 			d.entrypoint = &value
 		case "--volume":
 			d.volume = value
+		case "--publish":
+			port, err := strconv.ParseUint(value, 10, 16)
+			if err != nil || port == 0 {
+				return nil, fmt.Errorf("--publish %s: not a port", value)
+			}
+			d.published = append(d.published, uint16(port))
+		case "--dns":
+			d.dns = append(d.dns, value)
 		default:
 			return nil, fmt.Errorf("%s: no such option", option)
 		}

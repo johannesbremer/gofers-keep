@@ -45,7 +45,8 @@ of the region only (`cells` holds both), also when it is a memory object
 that is mapped; making a memory object changes no memory that has an
 address; reading the container's image and standard input changes bytes
 of the region only, and so do filling memory with random bytes and a call
-on the files of the tenant's directory, whatever the call is; asking for
+on the files of the tenant's directory or on one of its sockets, whatever
+the call is; asking for
 the time and waiting change no memory, and neither do asking for the
 terminal's size and for the signals from outside; none of them fails.
 
@@ -90,7 +91,7 @@ structure HostOk {H : Type} (inst : Host H) (mem : H → Memory) (L : Sfi.Layout
     ∃ r h', inst.input h a len = ok (r, h') ∧
       (∀ x, (mem h').perm x = (mem h).perm x) ∧
       (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)
-  wait : ∀ h (ns : U64) (b : Bool), ∃ h', inst.wait h ns b = ok h' ∧ mem h' = mem h
+  wait : ∀ h (ns : U64) (w : U32), ∃ h', inst.wait h ns w = ok h' ∧ mem h' = mem h
   terminal : ∀ h, ∃ r, inst.terminal h = ok r
   signals : ∀ h, ∃ r h', inst.signals h = ok (r, h') ∧ mem h' = mem h
   random : ∀ h (a len : U64), L.base ≤ a.val → a.val + len.val ≤ L.base + Sfi.dataSize →
@@ -100,6 +101,11 @@ structure HostOk {H : Type} (inst : Host H) (mem : H → Memory) (L : Sfi.Layout
   file : ∀ h (op : U32) (hd a len arg : U64), L.base ≤ a.val →
     a.val + len.val ≤ L.base + Sfi.dataSize →
     ∃ r h', inst.file h op hd a len arg = ok (r, h') ∧
+      (∀ x, (mem h').perm x = (mem h).perm x) ∧
+      (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)
+  net : ∀ h (op : U32) (hd a len arg : U64), L.base ≤ a.val →
+    a.val + len.val ≤ L.base + Sfi.dataSize →
+    ∃ r h', inst.net h op hd a len arg = ok (r, h') ∧
       (∀ x, (mem h').perm x = (mem h).perm x) ∧
       (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)
 
@@ -383,12 +389,32 @@ theorem file_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layou
   simp
   exact ⟨hperm, hcells⟩
 
+/-- `net` does not panic. Whatever the call on the tenant's sockets is, it
+changes no permission and no byte outside the tenant's region. -/
+theorem net_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) {g : Gate H} (hl : LayoutRel g.layout L) (hp : Placed L)
+    (op : U32) (hd x len arg : U64) :
+    Gate.net inst g op hd x len arg ⦃ _ g' => g'.layout = g.layout ∧
+      (∀ a, (mem g'.host).perm a = (mem g.host).perm a) ∧
+      (∀ a : BitVec 64, ¬ Sfi.validAddr L a.toNat →
+        (mem g'.host).cells a = (mem g.host).cells a) ⦄ := by
+  unfold Gate.net
+  have hds : checker.DATA_SIZE.val = 4294967296 := by simp [checker.DATA_SIZE]
+  have hlim := hp.dataLimit
+  simp only [Sfi.dataSize, hl.base, hl.guard] at hlim
+  step*
+  obtain ⟨r, h', he, hperm, hcells⟩ := hok.net g.host op hd i1 len arg
+    (by rw [hl.base]; scalar_tac) (by rw [hl.base]; simp only [Sfi.dataSize]; scalar_tac)
+  simp only [he]
+  simp
+  exact ⟨hperm, hcells⟩
+
 /-- `wait` does not panic and changes no memory. -/
 theorem wait_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
-    (hok : HostOk inst mem L) (g : Gate H) (ns : U64) (b : Bool) :
-    Gate.wait inst g ns b ⦃ g' => g'.layout = g.layout ∧ mem g'.host = mem g.host ⦄ := by
+    (hok : HostOk inst mem L) (g : Gate H) (ns : U64) (w : U32) :
+    Gate.wait inst g ns w ⦃ g' => g'.layout = g.layout ∧ mem g'.host = mem g.host ⦄ := by
   unfold Gate.wait
-  obtain ⟨h', he, hm⟩ := hok.wait g.host ns b
+  obtain ⟨h', he, hm⟩ := hok.wait g.host ns w
   simp [he, hm]
 
 /-- `terminal` does not panic. It has no effect. -/
@@ -434,14 +460,17 @@ inductive Calls {H : Type} (inst : Host H) : Gate H → Gate H → Prop where
       Calls inst g g''
   | input {g g' g'' : Gate H} (x len : U64) (r : Option U64)
       (h : Gate.input inst g x len = ok (r, g')) (hr : Calls inst g' g'') : Calls inst g g''
-  | wait {g g' g'' : Gate H} (ns : U64) (b : Bool)
-      (h : Gate.wait inst g ns b = ok g') (hr : Calls inst g' g'') : Calls inst g g''
+  | wait {g g' g'' : Gate H} (ns : U64) (w : U32)
+      (h : Gate.wait inst g ns w = ok g') (hr : Calls inst g' g'') : Calls inst g g''
   | signals {g g' g'' : Gate H} (r : U64)
       (h : Gate.signals inst g = ok (r, g')) (hr : Calls inst g' g'') : Calls inst g g''
   | random {g g' g'' : Gate H} (x len : U64) (b : Bool)
       (h : Gate.random inst g x len = ok (b, g')) (hr : Calls inst g' g'') : Calls inst g g''
   | file {g g' g'' : Gate H} (op : U32) (hd x len arg : U64) (r : Option U64)
       (h : Gate.file inst g op hd x len arg = ok (r, g')) (hr : Calls inst g' g'') :
+      Calls inst g g''
+  | net {g g' g'' : Gate H} (op : U32) (hd x len arg : U64) (r : Option U64)
+      (h : Gate.net inst g op hd x len arg = ok (r, g')) (hr : Calls inst g' g'') :
       Calls inst g g''
 
 /-- Whatever is called on the gate: the layout stays, the code cache still
@@ -587,6 +616,15 @@ theorem calls_keep {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
     exact ⟨i1.trans hlay, i2, fun b hr => by rw [i3 b hr, hperm b],
       fun b hb hr => by rw [i4 b hb hr, hcells b hr],
       fun i hi => by rw [i5 i hi, hcells _ (hslot i hi)]⟩
+  | net op hd x len arg r h _ ih =>
+    have hs := net_spec hok hl hp op hd x len arg
+    rw [h] at hs
+    simp only [WP.spec_ok, WP.uncurry'_pair] at hs
+    obtain ⟨hlay, hperm, hcells⟩ := hs
+    obtain ⟨i1, i2, i3, i4, i5⟩ := ih (hlay ▸ hl) (hc.of_outside hp.fits hcells)
+    exact ⟨i1.trans hlay, i2, fun b hr => by rw [i3 b hr, hperm b],
+      fun b hb hr => by rw [i4 b hb hr, hcells b hr],
+      fun i hi => by rw [i5 i hi, hcells _ (hslot i hi)]⟩
   | @signals g1 _ _ r h _ ih =>
     have hs := signals_spec hok g1
     rw [h] at hs
@@ -595,8 +633,8 @@ theorem calls_keep {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
     obtain ⟨i1, i2, i3, i4, i5⟩ := ih (hlay ▸ hl) (hm ▸ hc)
     exact ⟨i1.trans hlay, i2, fun b hr => by rw [i3 b hr, hm],
       fun b hb hr => by rw [i4 b hb hr, hm], fun i hi => by rw [i5 i hi, hm]⟩
-  | @wait g1 _ _ ns b h _ ih =>
-    have hs := wait_spec hok g1 ns b
+  | @wait g1 _ _ ns w h _ ih =>
+    have hs := wait_spec hok g1 ns w
     rw [h] at hs
     simp only [WP.spec_ok] at hs
     obtain ⟨hlay, hm⟩ := hs

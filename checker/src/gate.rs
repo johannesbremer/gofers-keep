@@ -219,10 +219,11 @@ pub trait Host {
     /// bytes at `addr` is written. The gate calls this only for ranges of
     /// the region.
     fn input(&mut self, addr: u64, len: u64) -> u64;
-    /// Let up to `ns` nanoseconds pass. If `input` says so, come back
-    /// earlier when standard input has something to read or is at its
-    /// end. Changes no memory.
-    fn wait(&mut self, ns: u64, input: bool);
+    /// Let up to `ns` nanoseconds pass. Come back earlier for what `what`
+    /// names: with `WAIT_INPUT`, when standard input has something to read
+    /// or is at its end; with `WAIT_NETWORK`, when one of the tenant's
+    /// sockets is as the tenant last asked to wait for. Changes no memory.
+    fn wait(&mut self, ns: u64, what: u32);
     /// The size of the terminal that the tenant's standard streams are:
     /// its rows times 65536 plus its columns. 0 if they are no terminal
     /// for the tenant.
@@ -245,7 +246,22 @@ pub trait Host {
     /// number that is not negative, or an error. Nothing but those bytes
     /// is written. The gate calls this only for ranges of the region.
     fn file(&mut self, op: u32, handle: u64, addr: u64, len: u64, arg: u64) -> u64;
+    /// A call on a socket of the tenant: a connection to another machine,
+    /// or a port of the host that the tenant was given before it started.
+    /// `handle` names a socket that an earlier call made. What `op` and
+    /// `arg` mean, and which addresses a tenant may reach, is the host
+    /// layer's to say. The memory the call reads or writes is the `len`
+    /// bytes at host address `addr`: an address, or bytes that are sent or
+    /// received. The result is what Linux would return: a number that is
+    /// not negative, or an error. Nothing but those bytes is written. The
+    /// gate calls this only for ranges of the region.
+    fn net(&mut self, op: u32, handle: u64, addr: u64, len: u64, arg: u64) -> u64;
 }
+
+/// `wait`: come back when standard input has something to read.
+pub const WAIT_INPUT: u32 = 1;
+/// `wait`: come back when a socket is as the tenant asked to wait for.
+pub const WAIT_NETWORK: u32 = 2;
 
 /// The layout and the host layer, behind the gate's methods.
 pub struct Gate<H: Host> {
@@ -497,10 +513,22 @@ impl<H: Host> Gate<H> {
         }
     }
 
-    /// Let up to `ns` nanoseconds pass, or fewer if `input` says so and
-    /// standard input has something to read.
-    pub fn wait(&mut self, ns: u64, input: bool) {
-        self.host.wait(ns, input)
+    /// A call on a socket of the tenant, with the `len` bytes at guest
+    /// address `g` as its memory. The result is what Linux would return.
+    /// `None` if the range is not the tenant's.
+    pub fn net(&mut self, op: u32, handle: u64, g: u64, len: u64, arg: u64) -> Option<u64> {
+        if g <= DATA_SIZE && len <= DATA_SIZE - g {
+            Some(self.host.net(op, handle, self.layout.base + g, len, arg))
+        } else {
+            None
+        }
+    }
+
+    /// Let up to `ns` nanoseconds pass, or fewer if what `what` names
+    /// comes first: input (`WAIT_INPUT`), or what the tenant waits for on
+    /// its sockets (`WAIT_NETWORK`).
+    pub fn wait(&mut self, ns: u64, what: u32) {
+        self.host.wait(ns, what)
     }
 
     /// The size of the terminal that the tenant's standard streams are:

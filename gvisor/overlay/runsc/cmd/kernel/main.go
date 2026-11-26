@@ -36,6 +36,14 @@
 //	--hostname NAME      the container's name for itself
 //	--entrypoint PROGRAM the program that gets COMMAND as its arguments, in
 //	                     place of the image's; none if PROGRAM is empty
+//	--network            the container has a network: what leaves through
+//	                     its interface becomes connections of the host,
+//	                     made with the nucleus's call for sockets
+//	--publish PORT       connections that come in on a port of the host
+//	                     which was opened for the container go to its port
+//	                     PORT; the first --publish is for the first such
+//	                     port of the host, and so on
+//	--dns ADDRESS        a server that the container asks for names
 //	--volume PLACE       the one directory of the host that the nucleus
 //	                     lets this program reach is copied to PLACE, and
 //	                     written back when the container's first process
@@ -59,6 +67,7 @@ import (
 	"io"
 	"os"
 	"path"
+	gotime "time"
 
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/cpuid"
@@ -83,6 +92,10 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 	_ "gvisor.dev/gvisor/pkg/sentry/platform/keep"
+	_ "gvisor.dev/gvisor/pkg/sentry/socket/netlink"
+	_ "gvisor.dev/gvisor/pkg/sentry/socket/netlink/route"
+	_ "gvisor.dev/gvisor/pkg/sentry/socket/netstack"
+	_ "gvisor.dev/gvisor/pkg/sentry/socket/unix"
 	_ "gvisor.dev/gvisor/pkg/sentry/syscalls/linux"
 	"gvisor.dev/gvisor/pkg/sentry/time"
 	"gvisor.dev/gvisor/pkg/sentry/usage"
@@ -146,13 +159,27 @@ func main() {
 	tk.SetClocks(time.NewCalibratedClocks(false), params)
 	step("clocks")
 
+	// The container's network stack. A container without a network has
+	// one too, with its loopback interface alone.
+	netStack, err := newStack(tk)
+	check("the network", err)
+	var outside *network
+	if desc.network {
+		outside, err = connect(netStack.Stack)
+		check("the network", err)
+		for handle, port := range desc.published {
+			go outside.published(uint32(handle), port)
+		}
+	}
+	step("network")
+
 	userns := auth.NewRootUserNamespace()
 	creds := auth.NewRootCredentials(userns)
 	check("the kernel", k.Init(kernel.InitKernelArgs{
 		FeatureSet:           cpuid.HostFeatureSet().Fixed(),
 		Timekeeper:           tk,
 		RootUserNamespace:    userns,
-		RootNetworkNamespace: inet.NewRootNamespace(nil, nil, userns),
+		RootNetworkNamespace: inet.NewRootNamespace(netStack, nil, userns),
 		ApplicationCores:     1,
 		Vdso:                 vdso,
 		VdsoParams:           params,
@@ -210,6 +237,7 @@ func main() {
 		})
 		check(m.at, err)
 	}
+	check("the names", fs.names(desc.hostname, desc.dns, desc.network))
 	step("mounts")
 
 	// The container's directory of the host, if it was given one: its
@@ -289,6 +317,20 @@ func main() {
 	tg.WaitExited()
 	if term != nil {
 		term.finish()
+	}
+	if outside != nil {
+		// With its first process, the container's other processes end,
+		// and their connections. What they sent last still goes out.
+		over := make(chan struct{})
+		go func() {
+			k.WaitExited()
+			outside.finish(3 * gotime.Second)
+			close(over)
+		}()
+		select {
+		case <-over:
+		case <-gotime.After(5 * gotime.Second):
+		}
 	}
 	step("over")
 

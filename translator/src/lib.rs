@@ -752,8 +752,36 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
     if w & 0x7F00_0000 == 0x1B00_0000 {
         let op = fld(w, 21, 3);
         let high = (op == 2 || op == 6) && fld(w, 15, 1) == 0 && fld(w, 10, 5) == 31;
-        if (op == 0 || (is64 && (op == 1 || op == 5 || high))) && arith(o, w, &[5, 16, 10], R31::Zr)
-        {
+        let known = op == 0 || (is64 && (op == 1 || op == 5 || high));
+        if known && arith(o, w, &[5, 16, 10], R31::Zr) {
+            return true;
+        }
+        // Three sources that live in memory are one too many for the two
+        // scratch registers. The product first, then the sum or the
+        // difference with the third. The high multiplications have two
+        // sources only.
+        if known && !high {
+            let ra = fld(w, 10, 5);
+            let n = o.read31(rn, R31::Zr, T0);
+            let m = o.read31(rm, R31::Zr, T1);
+            // The same multiplication, with nothing added: into x16.
+            let product = with_fld(with_fld(w, 10, 5, 31), 15, 1, 0);
+            o.emit(with_fld(
+                with_fld(with_fld(product, 16, 5, m), 5, 5, n),
+                0,
+                5,
+                T0,
+            ));
+            let a = o.read31(ra, R31::Zr, T1);
+            let d = o.dest(rd, R31::Zr);
+            // add or sub xd, xa, x16: of 32 bits for the 32-bit form.
+            let sum = if fld(w, 15, 1) == 0 {
+                0x0B00_0000
+            } else {
+                0x4B00_0000
+            };
+            o.emit(sum | (w & 0x8000_0000) | T0 << 16 | a << 5 | d);
+            o.finish(rd, R31::Zr);
             return true;
         }
     }

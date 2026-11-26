@@ -386,8 +386,8 @@ impl Host for HostLayer {
         if n < 0 { EIO.wrapping_neg() } else { n as u64 }
     }
 
-    fn wait(&mut self, ns: u64, input: bool) {
-        crate::outside::wait(ns, input)
+    fn wait(&mut self, ns: u64, what: u32) {
+        crate::outside::wait(ns, what)
     }
 
     fn terminal(&self) -> u64 {
@@ -423,6 +423,23 @@ impl Host for HostLayer {
             unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len as usize) }
         };
         crate::files::call(op, handle, memory, arg)
+    }
+
+    fn net(&mut self, op: u32, handle: u64, addr: u64, len: u64, arg: u64) -> u64 {
+        const EFAULT: u64 = 14;
+        // The gate has checked that the range lies in the region. It has
+        // to be memory the guest has, and can write if the call writes it.
+        if !self.committed(addr, len, crate::net::writes_memory(op)) {
+            return EFAULT.wrapping_neg();
+        }
+        // No thread of the guest runs while this does: the memory is this
+        // call's alone.
+        let memory: &mut [u8] = if len == 0 {
+            &mut []
+        } else {
+            unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len as usize) }
+        };
+        crate::net::call(op, handle, memory, arg)
     }
 }
 

@@ -18,7 +18,7 @@
 use crate::{Sandboxes, Stop};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use checker::gate::{Gate, Host};
+use checker::gate::{Gate, Host, WAIT_INPUT, WAIT_NETWORK};
 use translator::{CTX_EXCL, CTX_FLAGS, CTX_SP, CTX_TP, slot, vslot};
 
 /// A thread's registers as words: `x0` to `x30`, the stack pointer, the
@@ -67,6 +67,9 @@ pub enum Wait {
     /// Something to read on standard input, or its end. The thread then
     /// makes its call again.
     Input,
+    /// One of the sockets that the thread's call asked about to be ready.
+    /// The thread then makes its call again.
+    Network,
     /// Something to read on a descriptor that the poller `poller` watches,
     /// or the time `until`. `events` is the guest address for what the
     /// poller reports.
@@ -83,7 +86,7 @@ impl Wait {
         match *self {
             Wait::Futex { until, .. } | Wait::Poll { until, .. } => until,
             Wait::Sleep { until } => Some(until),
-            Wait::Input => None,
+            Wait::Input | Wait::Network => None,
         }
     }
 }
@@ -130,6 +133,9 @@ const SLICE: u32 = 2000;
 /// For so many more entries a thread keeps its turn while it has an
 /// exclusive load without its store.
 const PATIENCE: u32 = 64;
+/// How long a thread that waits for something from outside goes without
+/// looking for it while other threads run, in nanoseconds.
+const LOOK: u64 = 1_000_000;
 
 const EINTR: u64 = 4;
 const ETIMEDOUT: u64 = 110;
@@ -144,6 +150,9 @@ pub struct Threads {
     pub real: Option<u64>,
     /// Entries into the nucleus since the current thread got its turn.
     slice: u32,
+    /// What the clock said when the threads that wait for something from
+    /// outside last looked for it.
+    looked: u64,
     next_tid: u64,
 }
 
@@ -168,6 +177,7 @@ impl Threads {
             clock: 0,
             real: None,
             slice: 0,
+            looked: 0,
             next_tid: 2,
         }
     }
@@ -225,7 +235,7 @@ impl Threads {
             && t.sigmask & bit == 0
         {
             t.wait = None;
-            if wait != Wait::Input
+            if !matches!(wait, Wait::Input | Wait::Network)
                 && let Some(r) = &mut t.saved
             {
                 r[0] = EINTR.wrapping_neg();
@@ -355,11 +365,32 @@ impl Threads {
             .collect()
     }
 
-    /// The threads that wait for standard input make their calls again.
-    /// Each waits again if there is still nothing to read.
+    /// The threads that wait for standard input or for their sockets make
+    /// their calls again. Each waits again if there is still nothing.
     fn wake_input(&mut self) {
+        self.looked = self.clock;
         for t in &mut self.threads {
-            if t.wait == Some(Wait::Input) {
+            if matches!(t.wait, Some(Wait::Input | Wait::Network)) {
+                t.wait = None;
+            }
+        }
+    }
+
+    /// The same, but not more often than every `LOOK` of the clock: while
+    /// other threads run, those that wait for something from outside look
+    /// for it now and then. When every thread waits, the host waits for
+    /// it, and they look when it comes back.
+    fn look(&mut self) {
+        if self.clock.saturating_sub(self.looked) >= LOOK {
+            self.wake_input();
+        }
+    }
+
+    /// The threads that wait for their sockets make their calls again:
+    /// another thread asked for that.
+    pub fn wake_network(&mut self) {
+        for t in &mut self.threads {
+            if t.wait == Some(Wait::Network) {
                 t.wait = None;
             }
         }
@@ -411,7 +442,7 @@ impl Threads {
                 if self.slice >= SLICE {
                     self.slice = 0;
                     self.wake_due();
-                    self.wake_input();
+                    self.look();
                 }
                 return Ok(());
             }
@@ -429,8 +460,9 @@ impl Threads {
             let gate = boxes.gate(self.threads[cur].space).ok_or(Stop::Denied)?;
             self.threads[cur].saved = Some(save(gate).ok_or(Stop::Denied)?);
         }
-        // A thread that waits for input looks again when the turn changes.
-        self.wake_input();
+        // A thread that waits for input looks again when the turn
+        // changes, if it has not just looked.
+        self.look();
         let next = loop {
             self.wake_due();
             if let Some(i) = (1..=n)
@@ -445,7 +477,14 @@ impl Threads {
             let due = waiting()
                 .filter_map(|t| t.wait.and_then(|w| w.until()))
                 .min();
-            let input = waiting().any(|t| t.wait == Some(Wait::Input));
+            let mut what = 0;
+            if waiting().any(|t| t.wait == Some(Wait::Input)) {
+                what |= WAIT_INPUT;
+            }
+            if waiting().any(|t| t.wait == Some(Wait::Network)) {
+                what |= WAIT_NETWORK;
+            }
+            let input = what != 0;
             if due.is_none() && !input {
                 return Err(Stop::Deadlock);
             }
@@ -456,7 +495,7 @@ impl Threads {
                 _ => {
                     let ns = due.map_or(u64::MAX, |t| t.saturating_sub(self.clock));
                     let gate = boxes.gate(0).ok_or(Stop::Denied)?;
-                    gate.wait(ns, input);
+                    gate.wait(ns, what);
                     // A signal from outside ends the wait, and the wait of
                     // the thread that gets it.
                     let came = gate.signals();

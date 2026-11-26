@@ -1,6 +1,21 @@
 use keep::{Keep, Stop};
 use std::process::exit;
 
+/// The servers this machine asks for names, as /etc/resolv.conf lists
+/// them: those with an address of the Internet protocol, version 4, that
+/// a container can reach.
+fn name_servers() -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string("/etc/resolv.conf") else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| line.trim().strip_prefix("nameserver"))
+        .filter_map(|rest| rest.trim().parse::<std::net::Ipv4Addr>().ok())
+        .filter(|a| !a.is_loopback() && !a.is_unspecified())
+        .map(|a| a.to_string())
+        .collect()
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().collect();
     // `keep --scan PROGRAM` lists the instruction words in the program's
@@ -39,6 +54,17 @@ fn main() {
         --hostname NAME       the container's name for itself\n  \
         --entrypoint PROGRAM  the program that gets COMMAND as its arguments, in place\n                        \
         of the image's; none if PROGRAM is empty\n  \
+        --network none        no network: the container reaches nothing but itself.\n                        \
+        Without this it has one: its connections are made by keep, as this\n                        \
+        user, to any address but this machine's own loopback\n  \
+        --host-loopback       the container may connect to this machine's own loopback:\n                        \
+        in the container it is the address 10.0.2.2\n  \
+        --publish [ADDRESS:]PORT:CONTAINER-PORT\n                        \
+        connections to PORT of this machine (at ADDRESS, or else at\n                        \
+        127.0.0.1, where only this machine reaches it) go to the\n                        \
+        container's CONTAINER-PORT\n  \
+        --dns ADDRESS         a server the container asks for names, in place of the\n                        \
+        ones this machine asks\n  \
         --volume DIRECTORY:PLACE\n                        \
         the container gets DIRECTORY of this machine at PLACE: its files are\n                        \
         copied in when the container starts, and what the container made of\n                        \
@@ -46,7 +72,8 @@ fn main() {
         left alone\n  \
         --repeatable          the container's clock and random numbers are its own: the\n                        \
         clock starts at a fixed moment, a sleep takes no time, and the\n                        \
-        random bytes are always the same, so that every run is the same\n\n\
+        random bytes are always the same, so that every run is the same.\n                        \
+        Such a container has no network\n\n\
         If `keep run` is started at a terminal, the container has the terminal: its\n\
         command reads what is typed and can ask for the terminal's size.\n\
         An interrupt, or another signal that asks keep to end, is passed on to the\n\
@@ -68,6 +95,11 @@ fn main() {
         // What the container's kernel is told of the container.
         let mut description: Vec<String> = Vec::new();
         real_time = true;
+        // A container has a network, unless told otherwise.
+        let mut network = true;
+        let mut host_loopback = false;
+        let mut dns: Vec<String> = Vec::new();
+        let mut published: Vec<String> = Vec::new();
         loop {
             let option = args.get(at).map(String::as_str);
             let value = args.get(at + 1);
@@ -77,7 +109,47 @@ fn main() {
                     at += 1;
                     continue;
                 }
+                (Some("--host-loopback"), _) => {
+                    host_loopback = true;
+                    at += 1;
+                    continue;
+                }
                 (Some("--kernel"), Some(value)) => kernel = Some(value.clone()),
+                (Some("--network"), Some(value)) => match value.as_str() {
+                    "none" => network = false,
+                    "host" => network = true,
+                    _ => usage(),
+                },
+                (Some("--dns"), Some(value)) => {
+                    if value.parse::<std::net::Ipv4Addr>().is_err() {
+                        eprintln!("keep: --dns {value}: not an address like 192.0.2.1");
+                        exit(2);
+                    }
+                    dns.push(value.clone());
+                }
+                (Some("--publish"), Some(value)) => {
+                    // [ADDRESS:]PORT:PORT-OF-THE-CONTAINER. The port of
+                    // this machine is opened here, once, before the
+                    // container starts.
+                    let parts: Vec<&str> = value.split(':').collect();
+                    let (address, port, inside) = match parts[..] {
+                        [port, inside] => ("127.0.0.1", port, inside),
+                        [address, port, inside] => (address, port, inside),
+                        _ => usage(),
+                    };
+                    let (Ok(address), Ok(port), Ok(inside)) = (
+                        address.parse::<std::net::Ipv4Addr>(),
+                        port.parse::<u16>(),
+                        inside.parse::<u16>(),
+                    ) else {
+                        usage();
+                    };
+                    if let Err(e) = keep::net::publish(address, port) {
+                        eprintln!("keep: --publish {value}: {e}");
+                        exit(2);
+                    }
+                    published.push(inside.to_string());
+                }
                 (Some("--volume"), Some(value)) => {
                     let Some((directory, place)) = value.split_once(':') else {
                         usage();
@@ -122,6 +194,37 @@ fn main() {
             exit(2);
         });
         keep::host::set_image(image);
+        // What comes from other machines is not the same on every run, and
+        // takes time that a clock of the container's own does not have.
+        if !real_time {
+            if host_loopback || !published.is_empty() {
+                eprintln!("keep: --repeatable leaves a container no network");
+                exit(2);
+            }
+            network = false;
+        }
+        if network {
+            keep::net::allow(host_loopback);
+            description.push("--network".into());
+            for port in published {
+                description.extend(["--publish".into(), port]);
+            }
+            // Where the container asks for names: where it was told to,
+            // or where this machine asks, or, if this machine asks itself,
+            // at a server everyone can ask.
+            if dns.is_empty() {
+                dns = name_servers();
+            }
+            if dns.is_empty() {
+                dns = vec!["8.8.8.8".into(), "8.8.4.4".into()];
+            }
+            for server in dns {
+                description.extend(["--dns".into(), server]);
+            }
+        } else if !published.is_empty() {
+            eprintln!("keep: --publish needs a network");
+            exit(2);
+        }
         let mut all = vec![kernel];
         all.extend(description);
         all.push("--".into());

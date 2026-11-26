@@ -548,6 +548,22 @@ machine at hand.
      For now the directory is copied in at the start and written back at
      the end.
 
+   - **A container's network is sockets of the host, not packets.** The
+     host makes connections for a container, one call each, and decides
+     for each address whether it does. A container's packets never leave
+     the sandbox: gVisor's network stack in the container's kernel talks
+     to a second stack beside it, which ends every connection there and
+     asks the host for one in its place. So `keep` stays an ordinary
+     program (packets would need root or an entitlement of Apple's), and
+     the trusted code for the network is a table of sockets and a rule
+     about addresses, about 440 lines, not a network stack. The price is
+     that every byte passes two stacks inside the sandbox, and that a
+     container cannot do what needs packets: echo requests, raw sockets.
+     Outgoing connections are allowed by default, to anything but this
+     machine's own loopback, because images expect a network; incoming
+     ones only on ports that were named, and those on the loopback
+     unless an address is given.
+
    - **A container has a terminal, and signals reach it.** The terminal
      is a pseudo-terminal of gVisor's kernel, not the host's: what a
      terminal does with lines and keys is a lot of code, and this way it

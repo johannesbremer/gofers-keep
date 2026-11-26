@@ -57,7 +57,7 @@ impl Host for Yes {
     fn input(&mut self, _addr: u64, len: u64) -> u64 {
         len
     }
-    fn wait(&mut self, _ns: u64, _input: bool) {}
+    fn wait(&mut self, _ns: u64, _what: u32) {}
     fn terminal(&self) -> u64 {
         24 << 16 | 80
     }
@@ -69,6 +69,9 @@ impl Host for Yes {
     }
     fn file(&mut self, op: u32, handle: u64, _addr: u64, len: u64, arg: u64) -> u64 {
         op as u64 + handle + len + arg
+    }
+    fn net(&mut self, op: u32, handle: u64, _addr: u64, len: u64, arg: u64) -> u64 {
+        op as u64 + handle + len + arg + 1
     }
 }
 
@@ -126,7 +129,7 @@ impl Host for Only {
     fn input(&mut self, addr: u64, len: u64) -> u64 {
         (addr == BASE + 0x8000 && len == 0x4000) as u64
     }
-    fn wait(&mut self, _ns: u64, _input: bool) {}
+    fn wait(&mut self, _ns: u64, _what: u32) {}
     fn terminal(&self) -> u64 {
         0
     }
@@ -138,6 +141,9 @@ impl Host for Only {
     }
     fn file(&mut self, op: u32, handle: u64, addr: u64, len: u64, arg: u64) -> u64 {
         (op == 3 && handle == 5 && addr == BASE + 0x8000 && len == 0x4000 && arg == 77) as u64
+    }
+    fn net(&mut self, op: u32, handle: u64, addr: u64, len: u64, arg: u64) -> u64 {
+        (op == 2 && handle == 9 && addr == BASE + 0xC000 && len == 0x8000 && arg == 55) as u64
     }
 }
 
@@ -214,7 +220,7 @@ impl Host for Places {
     fn input(&mut self, _addr: u64, _len: u64) -> u64 {
         0
     }
-    fn wait(&mut self, _ns: u64, _input: bool) {}
+    fn wait(&mut self, _ns: u64, _what: u32) {}
     fn terminal(&self) -> u64 {
         0
     }
@@ -225,6 +231,9 @@ impl Host for Places {
         false
     }
     fn file(&mut self, _op: u32, _handle: u64, _addr: u64, _len: u64, _arg: u64) -> u64 {
+        0
+    }
+    fn net(&mut self, _op: u32, _handle: u64, _addr: u64, _len: u64, _arg: u64) -> u64 {
         0
     }
 }
@@ -423,7 +432,7 @@ fn read_image_reaches_the_host_with_what_was_asked() {
 fn input_goes_into_the_region_only() {
     let mut g = gate();
     assert_eq!((g.clock(0), g.clock(1)), (1000, 1001));
-    g.wait(5, true);
+    g.wait(5, checker::gate::WAIT_INPUT | checker::gate::WAIT_NETWORK);
     assert_eq!((g.terminal(), g.signals()), (24 << 16 | 80, 1 << 1));
     assert_eq!(g.input(0, 0x4000), Some(0x4000));
     assert_eq!(g.input(DATA_SIZE - 5, 5), Some(5));
@@ -457,6 +466,31 @@ fn random_bytes_go_into_the_region_only() {
     assert!(g.random(0x8000, 0x4000));
     assert!(!g.random(0xC000, 0x4000));
     assert!(!g.random(0x8000, 0x8000));
+}
+
+#[test]
+fn a_network_call_has_its_memory_in_the_region_only() {
+    let mut g = gate();
+    assert_eq!(g.net(1, 2, 0, 0x4000, 3), Some(1 + 2 + 0x4000 + 3 + 1));
+    assert_eq!(g.net(1, 2, DATA_SIZE - 5, 5, 3), Some(12));
+    assert_eq!(g.net(0, 0, DATA_SIZE, 0, 0), Some(1));
+    // Into the guard zone, past it, and around the end of the address space.
+    assert_eq!(g.net(1, 2, DATA_SIZE - 5, 6, 3), None);
+    assert_eq!(g.net(1, 2, DATA_SIZE + 1, 0, 3), None);
+    assert_eq!(g.net(1, 2, 0, DATA_SIZE + 1, 3), None);
+    assert_eq!(g.net(1, 2, 0x4000, u64::MAX, 3), None);
+    assert_eq!(g.net(1, 2, u64::MAX, 0x4000, 3), None);
+    // To where the code cache lies, as a guest address.
+    assert_eq!(g.net(1, 2, CODE - BASE, 0x4000, 3), None);
+
+    // The host gets what was asked, with the address in the region.
+    let mut g = Gate::setup(Only, 0).unwrap();
+    assert_eq!(g.net(2, 9, 0xC000, 0x8000, 55), Some(1));
+    assert_eq!(g.net(3, 9, 0xC000, 0x8000, 55), Some(0));
+    assert_eq!(g.net(2, 8, 0xC000, 0x8000, 55), Some(0));
+    assert_eq!(g.net(2, 9, 0x8000, 0x8000, 55), Some(0));
+    assert_eq!(g.net(2, 9, 0xC000, 0x4000, 55), Some(0));
+    assert_eq!(g.net(2, 9, 0xC000, 0x8000, 56), Some(0));
 }
 
 #[test]

@@ -71,7 +71,7 @@ impl Host for Page {
     fn input(&mut self, _addr: u64, _len: u64) -> u64 {
         0
     }
-    fn wait(&mut self, _ns: u64, _input: bool) {}
+    fn wait(&mut self, _ns: u64, _what: u32) {}
     fn terminal(&self) -> u64 {
         0
     }
@@ -82,6 +82,9 @@ impl Host for Page {
         false
     }
     fn file(&mut self, _op: u32, _handle: u64, _addr: u64, _len: u64, _arg: u64) -> u64 {
+        0
+    }
+    fn net(&mut self, _op: u32, _handle: u64, _addr: u64, _len: u64, _arg: u64) -> u64 {
         0
     }
 }
