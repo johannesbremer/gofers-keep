@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Mutation tests for the Rust checker, the gate and the two decisions of
-the host layer (checker/src/).
+"""Mutation tests for the Rust checker, the gate with its count of a
+tenant's memory, and the two decisions of the host layer (checker/src/).
 
 Each mutant puts one bug into the checker, the layout constructor, the
-gate or one of the two decisions. Two things must then fail:
+gate, the account of memory or one of the two decisions. Two things must then fail:
   * the tests: the differential test against the Lean rules
     (checker/tests/model.rs) and the tests of the layout constructor, of
     the gate and of the decisions;
@@ -26,6 +26,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 LIB = ROOT / "checker" / "src" / "lib.rs"
 GATE = ROOT / "checker" / "src" / "gate.rs"
 POLICY = ROOT / "checker" / "src" / "policy.rs"
+ACCOUNT = ROOT / "checker" / "src" / "account.rs"
 GENERATED = [ROOT / "refinement" / "Checker" / f for f in ("Funs.lean", "Types.lean")]
 
 # (name, text to replace, replacement). Each text must occur exactly once.
@@ -159,31 +160,13 @@ MUTANTS = [
     ("gate output: range may end past the region",
      "(fd == 1 || fd == 2) && g <= DATA_SIZE && len <= DATA_SIZE - g {",
      "(fd == 1 || fd == 2) && g <= DATA_SIZE && len <= DATA_SIZE {"),
-    ("gate map: range may end past the region",
-     "        if g <= DATA_SIZE && len <= DATA_SIZE - g {\n            self.host.map(",
-     "        if g <= DATA_SIZE && len <= DATA_SIZE {\n            self.host.map("),
-    ("gate map: any range",
-     "        if g <= DATA_SIZE && len <= DATA_SIZE - g {\n            self.host.map(",
-     "        if true {\n            self.host.map("),
     ("gate map: at the code cache",
      "self.host.map(self.layout.base + g, len)", "self.host.map(self.layout.code_base + g, len)"),
     ("gate map: a guest address taken as a host address",
      "self.host.map(self.layout.base + g, len)", "self.host.map(g, len)"),
-    ("gate unmap: range may end past the region",
-     "        if g <= DATA_SIZE && len <= DATA_SIZE - g {\n            self.host.unmap(",
-     "        if g <= DATA_SIZE && len <= DATA_SIZE {\n            self.host.unmap("),
-    ("gate unmap: any range",
-     "        if g <= DATA_SIZE && len <= DATA_SIZE - g {\n            self.host.unmap(",
-     "        if true {\n            self.host.unmap("),
     ("gate unmap: at the code cache",
      "self.host.unmap(self.layout.base + g, len)",
      "self.host.unmap(self.layout.code_base + g, len)"),
-    ("gate map_object: range may end past the region",
-     "        if g <= DATA_SIZE && len <= DATA_SIZE - g {\n            self.host\n                .map_object(",
-     "        if g <= DATA_SIZE && len <= DATA_SIZE {\n            self.host\n                .map_object("),
-    ("gate map_object: any range",
-     "        if g <= DATA_SIZE && len <= DATA_SIZE - g {\n            self.host\n                .map_object(",
-     "        if true {\n            self.host\n                .map_object("),
     ("gate map_object: at the code cache",
      ".map_object(self.layout.base + g, len, object, offset, writable)",
      ".map_object(self.layout.code_base + g, len, object, offset, writable)"),
@@ -281,6 +264,155 @@ MUTANTS = [
     ("gate write: any guest address",
      "        if g <= DATA_SIZE - 8 {\n            self.host.write(",
      "        if g <= DATA_SIZE {\n            self.host.write("),
+    ("gate map: any range of whole pages",
+     "    pub fn map(&mut self, g: u64, len: u64) -> bool {\n        if g <= DATA_SIZE && len <= DATA_SIZE - g && whole(g) && whole(len) {",
+     "    pub fn map(&mut self, g: u64, len: u64) -> bool {\n        if whole(g) && whole(len) {"),
+    ("gate map: a range that does not start at a page",
+     "    pub fn map(&mut self, g: u64, len: u64) -> bool {\n        if g <= DATA_SIZE && len <= DATA_SIZE - g && whole(g) && whole(len) {",
+     "    pub fn map(&mut self, g: u64, len: u64) -> bool {\n        if g <= DATA_SIZE && len <= DATA_SIZE - g && whole(len) {"),
+    ("gate map: a range that is not whole pages long",
+     "    pub fn map(&mut self, g: u64, len: u64) -> bool {\n        if g <= DATA_SIZE && len <= DATA_SIZE - g && whole(g) && whole(len) {",
+     "    pub fn map(&mut self, g: u64, len: u64) -> bool {\n        if g <= DATA_SIZE && len <= DATA_SIZE - g && whole(g) {"),
+    ("gate unmap: any range of whole pages",
+     "    pub fn unmap(&mut self, g: u64, len: u64) -> bool {\n        if g <= DATA_SIZE && len <= DATA_SIZE - g && whole(g) && whole(len) {",
+     "    pub fn unmap(&mut self, g: u64, len: u64) -> bool {\n        if whole(g) && whole(len) {"),
+    ("gate unmap: a range that does not start at a page",
+     "    pub fn unmap(&mut self, g: u64, len: u64) -> bool {\n        if g <= DATA_SIZE && len <= DATA_SIZE - g && whole(g) && whole(len) {",
+     "    pub fn unmap(&mut self, g: u64, len: u64) -> bool {\n        if g <= DATA_SIZE && len <= DATA_SIZE - g && whole(len) {"),
+    ("gate unmap: a range that is not whole pages long",
+     "    pub fn unmap(&mut self, g: u64, len: u64) -> bool {\n        if g <= DATA_SIZE && len <= DATA_SIZE - g && whole(g) && whole(len) {",
+     "    pub fn unmap(&mut self, g: u64, len: u64) -> bool {\n        if g <= DATA_SIZE && len <= DATA_SIZE - g && whole(g) {"),
+    ("gate map_object: any range of whole pages",
+     "        if g <= DATA_SIZE\n            && len <= DATA_SIZE - g\n            && whole(g)\n",
+     "        if whole(g)\n"),
+    ("gate map_object: a range that does not start at a page",
+     "            && len <= DATA_SIZE - g\n            && whole(g)\n", "            && len <= DATA_SIZE - g\n"),
+    ("gate map_object: a range that is not whole pages long",
+     "            && whole(len)\n            && whole(offset)\n", "            && whole(offset)\n"),
+    ("gate map_object: an offset that is not whole pages",
+     "            && whole(len)\n            && whole(offset)\n", "            && whole(len)\n"),
+    ("gate map_object: any object number",
+     "            && object < OBJECTS\n", ""),
+    ("gate map_object: an offset past all numbers",
+     "            && object < OBJECTS\n            && len <= u64::MAX - offset\n",
+     "            && object < OBJECTS\n"),
+    ("gate map: the tenant's own pages are taken again",
+     "if !self.host.account().take(pages - had) {", "if !self.host.account().take(pages) {"),
+    ("gate map: nothing is taken",
+     "if !self.host.account().take(pages - had) {", "if !self.host.account().take(0) {"),
+    ("gate map: mapped beyond the limit",
+     "            if !self.host.account().take(pages - had) {\n                self.host.over();\n"
+     "                return false;\n            }\n",
+     "            self.host.account().take(pages - had);\n"),
+    ("gate map: the pages are not noted as the tenant's own",
+     "                note(&mut self.own, lo, hi, 1);\n", ""),
+    ("gate map: a mapping the host refused stays counted",
+     "                self.host.account().give(pages);\n", ""),
+    ("gate map: a mapping the host refused gives back only what it took",
+     "self.host.account().give(pages);", "self.host.account().give(pages - had);"),
+    ("gate map: a mapping the host refused leaves the pages noted",
+     "                self.host.account().give(pages);\n                note(&mut self.own, lo, hi, 0);\n",
+     "                self.host.account().give(pages);\n"),
+    ("gate unmap: nothing is given back",
+     "            // Whatever the host says, there is no memory there now.\n"
+     "            self.host.account().give(had);\n",
+     "            // Whatever the host says, there is no memory there now.\n"),
+    ("gate unmap: every page of the range is given back",
+     "            let had = held(&self.own, lo, hi);\n            let did = self.host.unmap(",
+     "            let had = len / PAGE_SIZE;\n            let did = self.host.unmap("),
+    ("gate unmap: the pages stay noted as the tenant's own",
+     "            self.host.account().give(had);\n            note(&mut self.own, lo, hi, 0);\n"
+     "            did\n        } else {\n            false\n        }\n    }\n\n"
+     "    /// Make a memory object",
+     "            self.host.account().give(had);\n"
+     "            did\n        } else {\n            false\n        }\n    }\n\n"
+     "    /// Make a memory object"),
+    ("gate map_object: the object is not counted",
+     "            if !self\n                .host\n                .account()\n"
+     "                .reach(object, (offset + len) / PAGE_SIZE)\n            {\n"
+     "                self.host.over();\n                return false;\n            }\n",
+     ""),
+    ("gate map_object: the object is counted up to the first page asked for",
+     ".reach(object, (offset + len) / PAGE_SIZE)", ".reach(object, offset / PAGE_SIZE)"),
+    ("gate map_object: mapped beyond the limit",
+     "            if !self\n                .host\n                .account()\n"
+     "                .reach(object, (offset + len) / PAGE_SIZE)\n            {\n"
+     "                self.host.over();\n                return false;\n            }\n",
+     "            self.host\n                .account()\n"
+     "                .reach(object, (offset + len) / PAGE_SIZE);\n"),
+    ("gate map_object: the tenant's own pages stay counted",
+     "            // Mapped or not, what was the tenant's own there is gone.\n"
+     "            self.host.account().give(had);\n",
+     "            // Mapped or not, what was the tenant's own there is gone.\n"),
+    ("gate map_object: the pages stay noted as the tenant's own",
+     "            // Mapped or not, what was the tenant's own there is gone.\n"
+     "            self.host.account().give(had);\n            note(&mut self.own, lo, hi, 0);\n",
+     "            // Mapped or not, what was the tenant's own there is gone.\n"
+     "            self.host.account().give(had);\n"),
+    ("gate install: a new page of code is not counted",
+     "if !self.host.account().take(pages - self.code) {", "if !self.host.account().take(0) {"),
+    ("gate install: the pages before a new page of code are not counted",
+     "if !self.host.account().take(pages - self.code) {", "if !self.host.account().take(1) {"),
+    ("gate install: the count of code pages is not kept",
+     "                self.code = pages;\n", ""),
+    ("gate install: code is written beyond the limit",
+     "                if !self.host.account().take(pages - self.code) {\n"
+     "                    self.host.over();\n                    return false;\n                }\n",
+     "                self.host.account().take(pages - self.code);\n"),
+    ("gate install: the nucleus's page is not counted",
+     "let pages = (addr - self.layout.code_base) / PAGE_SIZE + 2;",
+     "let pages = (addr - self.layout.code_base) / PAGE_SIZE + 1;"),
+    ("gate setup: a sandbox is not counted",
+     "if !host.account().take(2) {", "if !host.account().take(0) {"),
+    ("gate setup: a sandbox beyond the limit",
+     "        if !host.account().take(2) {\n            host.over();\n            return None;\n        }\n",
+     "        host.account().take(2);\n"),
+    ("gate setup: the pages of code start uncounted",
+     "            code: 2,\n", "            code: 0,\n"),
+    ("gate setup: a table with a page too few",
+     "own: vec![0; PAGES],", "own: vec![0; PAGES - 1],"),
+    ("gate setup: a table that says every page is the tenant's own",
+     "own: vec![0; PAGES],", "own: vec![1; PAGES],"),
+    ("gate held: pages that are not the tenant's own are counted",
+     "        if own[i] != 0 {\n            n += 1;\n        }\n", "        n += 1;\n"),
+    ("gate held: the last page is not counted",
+     "    while i < to {\n        if own[i] != 0 {", "    while i + 1 < to {\n        if own[i] != 0 {"),
+    ("gate note: the last page is not noted",
+     "    while i < to {\n        own[i] = is;", "    while i + 1 < to {\n        own[i] = is;"),
+    ("gate note: every page is noted as the tenant's own",
+     "        own[i] = is;\n", "        own[i] = 1;\n"),
+    ("gate whole: half a page is whole",
+     "    x % PAGE_SIZE == 0\n", "    x % (PAGE_SIZE / 2) == 0\n"),
+    ("account new: an account starts with a page taken",
+     "            used: 0,\n", "            used: 1,\n"),
+    ("account new: objects start counted",
+     "            marks: [0; 256],\n", "            marks: [1; 256],\n"),
+    ("account new: what the host layer holds starts high",
+     "            rest: 0,\n", "            rest: 1,\n"),
+    ("account set_rest: what the host layer holds is forgotten",
+     "        self.rest = pages;\n", "        self.rest = 0;\n"),
+    ("account take: a page past the limit",
+     "&& pages <= self.limit - self.rest - self.used", "&& pages <= self.limit - self.rest - self.used + 1"),
+    ("account take: what the host layer holds is not counted",
+     "        if self.rest <= self.limit\n            && self.used <= self.limit - self.rest\n"
+     "            && pages <= self.limit - self.rest - self.used\n",
+     "        if self.used <= self.limit\n            && pages <= self.limit - self.used\n"),
+    ("account take: nothing is taken",
+     "            self.used += pages;\n            true\n", "            true\n"),
+    ("account take: any number of pages",
+     "            && pages <= self.limit - self.rest - self.used\n", ""),
+    ("account give: nothing is given back",
+     "            self.used -= pages;\n", "            self.used -= 0;\n"),
+    ("account give: more than there is leaves a page",
+     "            self.used = 0;\n", "            self.used = 1;\n"),
+    ("account reach: an object is taken whole again",
+     "} else if self.take(end - mark) {", "} else if self.take(end) {"),
+    ("account reach: how far an object is counted is not kept",
+     "            self.marks[i] = end;\n            true\n", "            true\n"),
+    ("account reach: an object is counted less far again",
+     "        if end <= mark {\n            true\n", "        if end <= mark {\n            self.marks[i] = end;\n            true\n"),
+    ("account reach: counted beyond the limit",
+     "} else if self.take(end - mark) {", "} else if self.take(end - mark) || true {"),
     ("policy name: the empty name is one",
      "    n != 0 && n <= 255 && plain(name, 0)", "    n <= 255 && plain(name, 0)"),
     ("policy name: a name of 256 bytes is one",
@@ -352,7 +484,7 @@ def proof() -> tuple[bool, str]:
 
 
 def main() -> int:
-    saved = {p: p.read_text() for p in [LIB, GATE, POLICY, *GENERATED]}
+    saved = {p: p.read_text() for p in [LIB, GATE, POLICY, ACCOUNT, *GENERATED]}
     bad = 0
     only: list[str] = []
     try:
@@ -365,7 +497,8 @@ def main() -> int:
             if only and not any(o in name for o in only):
                 continue
             file = (GATE if name.startswith("gate ")
-                    else POLICY if name.startswith("policy ") else LIB)
+                    else POLICY if name.startswith("policy ")
+                    else ACCOUNT if name.startswith("account ") else LIB)
             src = saved[file]
             if src.count(old) != 1:
                 print(f"STALE     {name}: text occurs {src.count(old)} times")

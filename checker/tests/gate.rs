@@ -1,6 +1,7 @@
 //! The gate, over a host layer that does nothing. Each test is about one
 //! way untrusted code could try to get past the gate.
 
+use checker::account::Account;
 use checker::gate::{GUARD, Gate, Host, PAGE, PAGE_SIZE, SLOT, apart};
 use checker::{ADDR_LIMIT, CODE_SIZE, DATA_SIZE, Layout, layout};
 use std::cell::RefCell;
@@ -12,7 +13,13 @@ const CODE: u64 = 1 << 40;
 /// A host layer that says yes to everything, so that the gate's own
 /// checks are what is tested. `read` gives back the host address it was
 /// asked for, `output` the length.
-struct Yes;
+struct Yes(Account);
+
+/// An account without a limit: these tests are not about the count of
+/// memory (`tests/account.rs` is).
+fn free() -> Account {
+    Account::new(u64::MAX)
+}
 
 impl Host for Yes {
     fn reserve_region(&mut self, _len: u64) -> Option<u64> {
@@ -73,11 +80,15 @@ impl Host for Yes {
     fn net(&mut self, op: u32, handle: u64, _addr: u64, len: u64, arg: u64) -> u64 {
         op as u64 + handle + len + arg + 1
     }
+    fn account(&mut self) -> &mut Account {
+        &mut self.0
+    }
+    fn over(&mut self) {}
 }
 
 /// A host layer that says yes to one range of memory only: `0x4000` bytes
 /// at guest address `0x8000`, as a host address.
-struct Only;
+struct Only(Account);
 
 impl Host for Only {
     fn reserve_region(&mut self, _len: u64) -> Option<u64> {
@@ -145,10 +156,14 @@ impl Host for Only {
     fn net(&mut self, op: u32, handle: u64, addr: u64, len: u64, arg: u64) -> u64 {
         (op == 2 && handle == 9 && addr == BASE + 0xC000 && len == 0x8000 && arg == 55) as u64
     }
+    fn account(&mut self) -> &mut Account {
+        &mut self.0
+    }
+    fn over(&mut self) {}
 }
 
 fn gate() -> Gate<Yes> {
-    Gate::setup(Yes, 0).unwrap()
+    Gate::setup(Yes(free()), 0).unwrap()
 }
 
 /// What `setup` asked of the host.
@@ -167,6 +182,7 @@ struct Places {
     region: Option<u64>,
     code: Option<u64>,
     asked: Rc<RefCell<Asked>>,
+    account: Account,
 }
 
 impl Host for Places {
@@ -236,6 +252,10 @@ impl Host for Places {
     fn net(&mut self, _op: u32, _handle: u64, _addr: u64, _len: u64, _arg: u64) -> u64 {
         0
     }
+    fn account(&mut self) -> &mut Account {
+        &mut self.account
+    }
+    fn over(&mut self) {}
 }
 
 /// Set up with a region at `region` and the nucleus's page at `code`.
@@ -245,6 +265,7 @@ fn setup(region: Option<u64>, code: Option<u64>) -> (Option<Gate<Places>>, Rc<Re
         region,
         code,
         asked: asked.clone(),
+        account: free(),
     };
     (Gate::setup(host, 0x1122_3344_5566_7788), asked)
 }
@@ -376,7 +397,7 @@ fn map_and_unmap_stay_in_the_region() {
 
 #[test]
 fn map_and_unmap_reach_the_host_at_the_region() {
-    let mut g = Gate::setup(Only, 0).unwrap();
+    let mut g = Gate::setup(Only(free()), 0).unwrap();
     assert!(g.map(0x8000, 0x4000));
     assert!(!g.map(0xC000, 0x4000));
     assert!(g.unmap(0x8000, 0x4000));
@@ -419,7 +440,7 @@ fn the_image_is_read_into_the_region_only() {
 
 #[test]
 fn read_image_reaches_the_host_with_what_was_asked() {
-    let mut g = Gate::setup(Only, 0).unwrap();
+    let mut g = Gate::setup(Only(free()), 0).unwrap();
     assert_eq!(g.image_size(), 0);
     assert_eq!(g.read_image(0x8000, 0x4000, 77), Some(1));
     // Another address, length or offset.
@@ -462,7 +483,7 @@ fn random_bytes_go_into_the_region_only() {
     // To where the code cache lies, as a guest address.
     assert!(!g.random(CODE - BASE, 0x4000));
 
-    let mut g = Gate::setup(Only, 0).unwrap();
+    let mut g = Gate::setup(Only(free()), 0).unwrap();
     assert!(g.random(0x8000, 0x4000));
     assert!(!g.random(0xC000, 0x4000));
     assert!(!g.random(0x8000, 0x8000));
@@ -484,7 +505,7 @@ fn a_network_call_has_its_memory_in_the_region_only() {
     assert_eq!(g.net(1, 2, CODE - BASE, 0x4000, 3), None);
 
     // The host gets what was asked, with the address in the region.
-    let mut g = Gate::setup(Only, 0).unwrap();
+    let mut g = Gate::setup(Only(free()), 0).unwrap();
     assert_eq!(g.net(2, 9, 0xC000, 0x8000, 55), Some(1));
     assert_eq!(g.net(3, 9, 0xC000, 0x8000, 55), Some(0));
     assert_eq!(g.net(2, 8, 0xC000, 0x8000, 55), Some(0));
@@ -509,7 +530,7 @@ fn a_file_call_has_its_memory_in_the_region_only() {
     assert_eq!(g.file(1, 2, CODE - BASE, 0x4000, 3), None);
 
     // The host gets what was asked, with the address in the region.
-    let mut g = Gate::setup(Only, 0).unwrap();
+    let mut g = Gate::setup(Only(free()), 0).unwrap();
     assert_eq!(g.file(3, 5, 0x8000, 0x4000, 77), Some(1));
     assert_eq!(g.file(4, 5, 0x8000, 0x4000, 77), Some(0));
     assert_eq!(g.file(3, 6, 0x8000, 0x4000, 77), Some(0));
@@ -520,7 +541,7 @@ fn a_file_call_has_its_memory_in_the_region_only() {
 
 #[test]
 fn input_reaches_the_host_with_what_was_asked() {
-    let mut g = Gate::setup(Only, 0).unwrap();
+    let mut g = Gate::setup(Only(free()), 0).unwrap();
     assert_eq!(g.input(0x8000, 0x4000), Some(1));
     // Another address or length.
     assert_eq!(g.input(0xC000, 0x4000), Some(0));
@@ -529,7 +550,7 @@ fn input_reaches_the_host_with_what_was_asked() {
 
 #[test]
 fn map_object_reaches_the_host_with_what_was_asked() {
-    let mut g = Gate::setup(Only, 0).unwrap();
+    let mut g = Gate::setup(Only(free()), 0).unwrap();
     assert_eq!(g.new_object(), None);
     assert!(g.map_object(0x8000, 0x4000, 7, 0xC000, false));
     // Another address, length, object, offset, or writable.

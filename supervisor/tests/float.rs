@@ -4,6 +4,7 @@
 //! guest's registers are in a context block that a host layer made of a
 //! plain array provides.
 
+use checker::account::Account;
 use checker::gate::{Gate, Host, PAGE_SIZE};
 use supervisor::emulate::emulate;
 use translator::{CTX, CTX_FLAGS, slot, vslot};
@@ -12,7 +13,7 @@ const BASE: u64 = 1 << 36;
 const CODE: u64 = 1 << 40;
 
 /// A host layer with one page of guest memory at the context block.
-struct Page(Vec<u64>);
+struct Page(Vec<u64>, Account);
 
 impl Host for Page {
     fn reserve_region(&mut self, _len: u64) -> Option<u64> {
@@ -83,10 +84,14 @@ impl Host for Page {
     fn net(&mut self, _op: u32, _handle: u64, _addr: u64, _len: u64, _arg: u64) -> u64 {
         0
     }
+    fn account(&mut self) -> &mut Account {
+        &mut self.1
+    }
+    fn over(&mut self) {}
 }
 
 fn gate() -> Gate<Page> {
-    Gate::setup(Page(vec![0; 2048]), 0).unwrap()
+    Gate::setup(Page(vec![0; 2048], Account::new(u64::MAX)), 0).unwrap()
 }
 
 struct XorShift(u64);

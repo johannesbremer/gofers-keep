@@ -43,6 +43,14 @@
 //! [`apart`] says whether two of them share no memory; the host asks it
 //! before it lets a new sandbox be used.
 //!
+//! The gate counts the memory it gives, on the one [`Account`] of the
+//! tenant that the host layer keeps: the pages that [`Gate::map`] makes
+//! the tenant's own, the pages of memory objects that
+//! [`Gate::map_object`] gives addresses, and the pages of code memory
+//! that [`Gate::setup`] and [`Gate::install`] write. Which pages of a
+//! region are the tenant's own, the gate notes for itself. Beyond the
+//! account's limit it gives nothing.
+//!
 //! The fields of a `Gate` are private, and this crate and its users outside
 //! the host layer have no `unsafe`, so Rust's rules keep untrusted code to
 //! these methods. `refinement/CheckerProof/Gate.lean` proves that whatever
@@ -51,7 +59,10 @@
 //!
 //! The host layer behind [`Host`] is trusted and assumed.
 
+use crate::account::{Account, OBJECTS};
 use crate::{ADDR_LIMIT, CODE_SIZE, DATA_SIZE, Layout, layout, may_install, valid_pc};
+use alloc::vec;
+use alloc::vec::Vec;
 
 /// Size of the guard zone behind the tenant's region.
 pub const GUARD: u64 = 65536;
@@ -59,6 +70,9 @@ pub const GUARD: u64 = 65536;
 /// From the nucleus's page to the code cache, in bytes. The entry slot
 /// jumps this far back.
 pub const PAGE_SIZE: u64 = 16384;
+
+/// How many pages the tenant's region has.
+pub const PAGES: usize = 262144;
 
 /// The entry slot, the first word of the code cache: `b` to the start of
 /// the nucleus's page, `PAGE_SIZE` bytes back.
@@ -175,14 +189,14 @@ pub trait Host {
     fn output(&mut self, fd: u32, addr: u64, len: u64) -> u64;
     /// Put fresh memory at the `len` bytes at host address `addr`:
     /// readable, writable, not executable, filled with zeros. What was
-    /// there before is gone. Returns whether it did; it does nothing if the
-    /// range is not whole pages. The gate calls this only for ranges of the
-    /// region.
+    /// there before is gone. Returns whether it did. If it did not, there
+    /// is no memory at the range any more: every access there faults. The
+    /// gate calls this only for ranges of the region that are whole pages.
     fn map(&mut self, addr: u64, len: u64) -> bool;
     /// Take away the memory at the `len` bytes at host address `addr`, so
-    /// that every access there faults. Returns whether it did; it does
-    /// nothing if the range is not whole pages. The gate calls this only
-    /// for ranges of the region.
+    /// that every access there faults. Returns whether it did. Whatever it
+    /// returns, there is no memory at the range afterwards. The gate calls
+    /// this only for ranges of the region that are whole pages.
     fn unmap(&mut self, addr: u64, len: u64) -> bool;
     /// Make a memory object: memory without an address, filled with zeros.
     /// It gets addresses through `map_object`, and nothing else reaches
@@ -192,9 +206,10 @@ pub trait Host {
     /// host address `addr`: readable, writable if `writable` says so, not
     /// executable. What was there before is gone. The same bytes of the
     /// object can be at other addresses too; a store through one of them
-    /// shows at all. Returns whether it did; it does nothing if the range
-    /// or the offset is not whole pages, or there is no such object or it
-    /// is too small. The gate calls this only for ranges of the region.
+    /// shows at all. Returns whether it did: not if there is no such
+    /// object or it is too small. If it did not, there is no memory at the
+    /// range any more. The gate calls this only for ranges of the region
+    /// that are whole pages, and offsets that are.
     fn map_object(&mut self, addr: u64, len: u64, object: u64, offset: u64, writable: bool)
     -> bool;
     /// The size of the container's image in bytes: one file that the host
@@ -256,6 +271,15 @@ pub trait Host {
     /// not negative, or an error. Nothing but those bytes is written. The
     /// gate calls this only for ranges of the region.
     fn net(&mut self, op: u32, handle: u64, addr: u64, len: u64, arg: u64) -> u64;
+    /// The tenant's account of memory: one for all sandboxes of the
+    /// tenant, and the same one at every call. The host layer keeps it,
+    /// and changes nothing in it but what it holds for the tenant itself
+    /// ([`Account::set_rest`]). Changes no memory.
+    fn account(&mut self) -> &mut Account;
+    /// The gate did not give memory that was asked for, because the
+    /// tenant would have more than it may. The host layer may end the
+    /// tenant here. Changes no memory.
+    fn over(&mut self);
 }
 
 /// `wait`: come back when standard input has something to read.
@@ -263,10 +287,44 @@ pub const WAIT_INPUT: u32 = 1;
 /// `wait`: come back when a socket is as the tenant asked to wait for.
 pub const WAIT_NETWORK: u32 = 2;
 
-/// The layout and the host layer, behind the gate's methods.
+/// The layout and the host layer, behind the gate's methods, and what the
+/// gate has counted of this sandbox.
 pub struct Gate<H: Host> {
     layout: Layout,
     host: H,
+    /// Which pages of the region are memory of the tenant's own: a byte
+    /// for each page, 1 if it is and 0 if not. A page of a memory object
+    /// is not: the account counts it with its object.
+    own: Vec<u8>,
+    /// How many pages of code memory are counted: the nucleus's page, and
+    /// the pages of the code cache up to the last that was written.
+    code: u64,
+}
+
+/// Is `x` whole pages of the host?
+fn whole(x: u64) -> bool {
+    x % PAGE_SIZE == 0
+}
+
+/// How many of the pages `i..to` of a region are the tenant's own.
+fn held(own: &Vec<u8>, mut i: usize, to: usize) -> u64 {
+    let mut n = 0;
+    while i < to {
+        if own[i] != 0 {
+            n += 1;
+        }
+        i += 1;
+    }
+    n
+}
+
+/// Note of the pages `i..to` of a region that they are the tenant's own
+/// (`is` 1), or are not (`is` 0).
+fn note(own: &mut Vec<u8>, mut i: usize, to: usize, is: u8) {
+    while i < to {
+        own[i] = is;
+        i += 1;
+    }
 }
 
 /// The registers the sandbox relies on, for its first entry.
@@ -355,10 +413,21 @@ impl<H: Host> Gate<H> {
         let Some(l) = placed(base, page) else {
             return None;
         };
+        // The nucleus's page and the first page of the code cache are
+        // written now: memory the tenant has.
+        if !host.account().take(2) {
+            host.over();
+            return None;
+        }
         host.write_page(page, &PAGE);
         host.write_addr(page + HANDLER_OFFSET, handler);
         host.write_code(l.code_base, SLOT);
-        Some(Gate { layout: l, host })
+        Some(Gate {
+            layout: l,
+            host,
+            own: vec![0; PAGES],
+            code: 2,
+        })
     }
 
     /// Where the region and the code cache lie.
@@ -369,8 +438,21 @@ impl<H: Host> Gate<H> {
     /// Write the instruction word `word` at address `addr` of the code
     /// cache, if the checker accepts it there. Returns whether it did. The
     /// entry slot, the first word of the code cache, is not to be written.
+    /// A page of the code cache that is written for the first time is
+    /// more memory for the tenant, and so is every page before it: if the
+    /// tenant may not have that much, nothing is written.
     pub fn install(&mut self, addr: u64, word: u32) -> bool {
         if addr != self.layout.code_base && may_install(&self.layout, addr, word) {
+            // How many pages of code memory there are up to this word's:
+            // the nucleus's page, and those of the code cache.
+            let pages = (addr - self.layout.code_base) / PAGE_SIZE + 2;
+            if pages > self.code {
+                if !self.host.account().take(pages - self.code) {
+                    self.host.over();
+                    return false;
+                }
+                self.code = pages;
+            }
             self.host.write_code(addr, word);
             true
         } else {
@@ -411,10 +493,31 @@ impl<H: Host> Gate<H> {
     /// Give the tenant fresh memory at guest addresses `g..g + len`:
     /// readable, writable, filled with zeros. What was there before is
     /// gone. Returns whether it did: not if the range is not the tenant's,
-    /// or not whole pages of the host.
+    /// or not whole pages of the host, or the tenant would have more
+    /// memory than it may. The pages of the range that were not the
+    /// tenant's own before are taken from its account.
     pub fn map(&mut self, g: u64, len: u64) -> bool {
-        if g <= DATA_SIZE && len <= DATA_SIZE - g {
-            self.host.map(self.layout.base + g, len)
+        if g <= DATA_SIZE && len <= DATA_SIZE - g && whole(g) && whole(len) {
+            let lo = (g / PAGE_SIZE) as usize;
+            let hi = ((g + len) / PAGE_SIZE) as usize;
+            if hi > self.own.len() {
+                return false;
+            }
+            let pages = len / PAGE_SIZE;
+            let had = held(&self.own, lo, hi);
+            if !self.host.account().take(pages - had) {
+                self.host.over();
+                return false;
+            }
+            if self.host.map(self.layout.base + g, len) {
+                note(&mut self.own, lo, hi, 1);
+                true
+            } else {
+                // There is no memory at the range now.
+                self.host.account().give(pages);
+                note(&mut self.own, lo, hi, 0);
+                false
+            }
         } else {
             false
         }
@@ -422,10 +525,21 @@ impl<H: Host> Gate<H> {
 
     /// Take the memory at guest addresses `g..g + len` away from the
     /// tenant. Returns whether it did: not if the range is not the
-    /// tenant's, or not whole pages of the host.
+    /// tenant's, or not whole pages of the host. The pages of the range
+    /// that were the tenant's own are given back to its account.
     pub fn unmap(&mut self, g: u64, len: u64) -> bool {
-        if g <= DATA_SIZE && len <= DATA_SIZE - g {
-            self.host.unmap(self.layout.base + g, len)
+        if g <= DATA_SIZE && len <= DATA_SIZE - g && whole(g) && whole(len) {
+            let lo = (g / PAGE_SIZE) as usize;
+            let hi = ((g + len) / PAGE_SIZE) as usize;
+            if hi > self.own.len() {
+                return false;
+            }
+            let had = held(&self.own, lo, hi);
+            let did = self.host.unmap(self.layout.base + g, len);
+            // Whatever the host says, there is no memory there now.
+            self.host.account().give(had);
+            note(&mut self.own, lo, hi, 0);
+            did
         } else {
             false
         }
@@ -440,7 +554,12 @@ impl<H: Host> Gate<H> {
     /// Put the `len` bytes at `offset` of the memory object `object` at
     /// guest addresses `g..g + len`, readable, and writable if `writable`
     /// says so. What was there before is gone. Returns whether it did: not
-    /// if the range is not the tenant's, or the host refused.
+    /// if the range is not the tenant's, the range or the offset is not
+    /// whole pages of the host, the object's number is not one the account
+    /// counts, the tenant would have more memory than it may, or the host
+    /// refused. The object is counted up to the last page that is asked
+    /// for here, and the pages of the range that were the tenant's own
+    /// are given back to its account.
     pub fn map_object(
         &mut self,
         g: u64,
@@ -449,9 +568,35 @@ impl<H: Host> Gate<H> {
         offset: u64,
         writable: bool,
     ) -> bool {
-        if g <= DATA_SIZE && len <= DATA_SIZE - g {
-            self.host
-                .map_object(self.layout.base + g, len, object, offset, writable)
+        if g <= DATA_SIZE
+            && len <= DATA_SIZE - g
+            && whole(g)
+            && whole(len)
+            && whole(offset)
+            && object < OBJECTS
+            && len <= u64::MAX - offset
+        {
+            let lo = (g / PAGE_SIZE) as usize;
+            let hi = ((g + len) / PAGE_SIZE) as usize;
+            if hi > self.own.len() {
+                return false;
+            }
+            if !self
+                .host
+                .account()
+                .reach(object, (offset + len) / PAGE_SIZE)
+            {
+                self.host.over();
+                return false;
+            }
+            let had = held(&self.own, lo, hi);
+            let did = self
+                .host
+                .map_object(self.layout.base + g, len, object, offset, writable);
+            // Mapped or not, what was the tenant's own there is gone.
+            self.host.account().give(had);
+            note(&mut self.own, lo, hi, 0);
+            did
         } else {
             false
         }

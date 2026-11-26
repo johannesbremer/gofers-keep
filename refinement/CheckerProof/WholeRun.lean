@@ -992,7 +992,7 @@ theorem keep_run {H : Type} {inst : Host H} {mem : H → Memory} (hs : SetupOk i
   have hspec := setup_spec hs h0 handler
   rw [hsetup] at hspec
   simp only [WP.spec_ok] at hspec
-  obtain ⟨L, hl, hp, hready, -⟩ := hspec g0 rfl
+  obtain ⟨L, hl, hp, hready, -⟩ := (hspec g0 rfl).1
   refine ⟨L, hl, hp, ?_⟩
   intro hok prog hn g hcalls sp target r hstart s0 F hmem hrun hpc hsp hstack houtF h0' h1 h2 h3
     h4 hH1 hH2 hR1 hR2 hR3
@@ -1135,7 +1135,7 @@ theorem grow {H : Type} {inst : Host H} {mem : H → Memory} (hs : SetupOk inst 
   have hspec := setup_spec hs h0 handler
   rw [hsetup] at hspec
   simp only [WP.spec_ok] at hspec
-  obtain ⟨L, hl, hp, hready, hframe⟩ := hspec g rfl
+  obtain ⟨L, hl, hp, hready, hframe⟩ := (hspec g rfl).1
   refine ⟨L, hl, hp, hready.below, hready.outside, fun prog hn => ?_,
     fun prog L0 Hd0 hf hb hap h => h.congr hf fun a ha => hframe a (hap _ (ha.foot hf hb))⟩
   refine ⟨hready.mem, hready.codeOk fun a ha hc => ?_, hready.page.page hn, hready.slotAt hn⟩

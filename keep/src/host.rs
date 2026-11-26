@@ -6,18 +6,21 @@
 //! and has checked the addresses.
 
 use checker::DATA_SIZE;
+use checker::account::Account;
 use checker::gate::Host;
+use std::cell::UnsafeCell;
 use std::ffi::CString;
 use std::io;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A memory object: memory without an address, as POSIX shared memory that
-/// has no name any more, and which of its pages were ever mapped, a bit
-/// for each.
+/// has no name any more. `high` is how many of its pages lie below the
+/// highest that was ever mapped, for whoever wants to know where the
+/// memory went; no decision looks there.
 struct Object {
     fd: i32,
-    seen: Vec<u64>,
+    high: u64,
 }
 
 /// The memory objects of this process. An object's number is its place
@@ -37,78 +40,77 @@ pub fn set_image(file: std::fs::File) {
     }
 }
 
-/// How much memory the tenant has, in pages of the host, counted as what it
-/// can touch:
+/// The tenant's account of memory. The counting is the gate's, in the
+/// proven crate (`checker/src/account.rs`, `checker/src/gate.rs`): which
+/// pages of a region are the tenant's own, how far each memory object is
+/// counted, how many pages of code memory were written, and that the sum
+/// stays within the limit. What is left here is to keep the one account
+/// of this process, to hand it to the gate when it asks, and to say how
+/// much `keep` holds for the tenant itself.
 ///
-/// * pages of its own memory that are mapped in a region now;
-/// * pages of memory objects that were ever mapped anywhere. A page of an
-///   object is counted once, however often it is mapped, and stays
-///   counted: macOS does not take such a page back;
-/// * pages of the code caches that were ever written.
-///
-/// To these comes what `keep` has from the system's allocator for itself
-/// (`heap.rs`): the supervisor keeps what it knows of the tenant there,
-/// and the tenant decides how much that is. The sum is never less than
-/// what the tenant makes `keep` use of the memory a program can count. It
-/// can be more: a page that is mapped and was never touched costs the
-/// host nothing yet. Not in it is what macOS keeps for the process
-/// itself: its tables for the mappings, and what sockets hold.
-static USED: AtomicU64 = AtomicU64::new(0);
-/// How many of them are pages of memory objects, and of code caches. For
+/// To what the gates count comes what `keep` has from the system's
+/// allocator for itself (`heap.rs`): the supervisor keeps what it knows of
+/// the tenant there, and the tenant decides how much that is. The sum is
+/// never less than what the tenant makes `keep` use of the memory a
+/// program can count. It can be more: a page that is mapped and was never
+/// touched costs the host nothing yet. Not in it is what macOS keeps for
+/// the process itself: its tables for the mappings, and what sockets
+/// hold.
+struct Kept(UnsafeCell<Account>);
+
+// `keep` runs its tenant, the supervisor and the gates on one thread, and
+// a reference to the account lives only while one method of the account
+// runs, none of which calls back into `keep`.
+unsafe impl Sync for Kept {}
+
+static ACCOUNT: Kept = Kept(UnsafeCell::new(Account::new(u64::MAX)));
+/// How many bytes the tenant may have. The account has the same limit in
+/// pages; this one is for what `keep` takes for itself, and for what is
+/// said when the limit is passed.
+static LIMIT: AtomicU64 = AtomicU64::new(u64::MAX);
+/// How many pages are pages of memory objects, and of code caches. For
 /// whoever wants to know where the memory went; no decision looks here.
 static OF_OBJECTS: AtomicU64 = AtomicU64::new(0);
 static OF_CODE: AtomicU64 = AtomicU64::new(0);
-/// How many bytes the tenant may have.
-static LIMIT: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// From now on the tenant has at most `bytes` bytes of memory, all of its
-/// sandboxes and what `keep` keeps for it together.
+/// sandboxes and what `keep` keeps for it together. To be called before
+/// the tenant has a sandbox: the account starts anew.
 pub fn set_memory_limit(bytes: u64) {
     LIMIT.store(bytes, Ordering::SeqCst);
+    unsafe { *ACCOUNT.0.get() = Account::new(bytes / PAGE) };
 }
 
-/// How many bytes of memory the tenant has, counted as above.
+/// How many pages the gates have given the tenant.
+fn pages_used() -> u64 {
+    unsafe { (*ACCOUNT.0.get()).used() }
+}
+
+/// How many bytes of memory the tenant has: what the gates have given, and
+/// what `keep` has for itself.
 pub fn memory_used() -> u64 {
-    USED.load(Ordering::SeqCst) * PAGE + crate::heap::bytes()
+    pages_used() * PAGE + crate::heap::bytes()
 }
 
 /// The same, in four parts: memory of the tenant's own, pages of memory
 /// objects, pages of translated code, and what `keep` has for itself.
 pub fn memory_used_as() -> (u64, u64, u64, u64) {
     let (all, objects, code) = (
-        USED.load(Ordering::SeqCst),
+        pages_used(),
         OF_OBJECTS.load(Ordering::SeqCst),
         OF_CODE.load(Ordering::SeqCst),
     );
     (
-        (all - objects - code) * PAGE,
+        all.saturating_sub(objects + code) * PAGE,
         objects * PAGE,
         code * PAGE,
         crate::heap::bytes(),
     )
 }
 
-/// The tenant is to get `pages` more pages. If that is more than it may
-/// have, the tenant ends here, as a process does that Linux ends for the
-/// memory it wants: nothing is given beyond the limit, and nothing that
-/// runs in the sandboxes or for them is asked to see to it.
-fn take(pages: u64) {
-    if pages == 0 {
-        return;
-    }
-    let used = USED.fetch_add(pages, Ordering::SeqCst) + pages;
-    let limit = LIMIT.load(Ordering::SeqCst);
-    if used
-        .checked_mul(PAGE)
-        .and_then(|bytes| bytes.checked_add(crate::heap::bytes()))
-        .is_none_or(|bytes| bytes > limit)
-    {
-        USED.fetch_sub(pages, Ordering::SeqCst);
-        over();
-    }
-}
-
-/// `keep` has taken more memory for itself. The same limit holds.
+/// `keep` has taken more memory for itself. The same limit holds: beyond
+/// it the tenant ends here, as a process does that Linux ends for the
+/// memory it wants.
 pub(crate) fn heap_grew() {
     let limit = LIMIT.load(Ordering::Relaxed);
     if limit != u64::MAX && memory_used() > limit {
@@ -140,18 +142,6 @@ fn over() -> ! {
     crate::outside::end(137, &text[..len])
 }
 
-/// The tenant has `pages` pages fewer.
-fn give(pages: u64) {
-    USED.fetch_sub(pages, Ordering::SeqCst);
-}
-
-/// How many of the pages `lo..hi` have their bit in `bits`.
-fn count(bits: &[u64], lo: u64, hi: u64) -> u64 {
-    (lo..hi)
-        .filter(|page| bits[(page / 64) as usize] & (1 << (page % 64)) != 0)
-        .count() as u64
-}
-
 /// Give the pages `lo..hi` their bit in `bits`, or take it away.
 fn set(bits: &mut [u64], lo: u64, hi: u64, to: bool) {
     for page in lo..hi {
@@ -167,8 +157,8 @@ fn set(bits: &mut [u64], lo: u64, hi: u64, to: bool) {
 /// The size of a memory object. macOS sets the size of shared memory once.
 const OBJECT_SIZE: u64 = DATA_SIZE;
 
-/// How many memory objects there can be.
-const MAX_OBJECTS: usize = 256;
+/// How many memory objects there can be: as many as the account counts.
+const MAX_OBJECTS: usize = checker::account::OBJECTS as usize;
 
 /// The host's page size.
 pub const PAGE: u64 = 16384;
@@ -208,12 +198,11 @@ pub struct HostLayer {
     mapped: Vec<u64>,
     /// Which of them it can write.
     writable: Vec<u64>,
-    /// Which of them are memory of its own, and not of a memory object.
-    own: Vec<u64>,
-    /// Where the code cache is, once it is reserved, and which of its
-    /// pages were written.
+    /// Where the code memory is, once it is reserved, and how many of its
+    /// pages lie below the highest that was written: for whoever wants to
+    /// know where the memory went.
     code_base: Option<u64>,
-    code_pages: Vec<u64>,
+    code_pages: u64,
 }
 
 impl HostLayer {
@@ -225,9 +214,8 @@ impl HostLayer {
             region: None,
             mapped: Vec::new(),
             writable: Vec::new(),
-            own: Vec::new(),
             code_base: None,
-            code_pages: Vec::new(),
+            code_pages: 0,
         }
     }
 
@@ -256,7 +244,8 @@ impl HostLayer {
 
     /// Map fresh memory with protection `prot` over the `len` bytes at host
     /// address `addr`, which the caller knows to lie in the region. Only
-    /// whole pages, and never executable.
+    /// whole pages, and never executable. If it does not come about, there
+    /// is no memory at the range afterwards: the gate counts on that.
     fn remap(&mut self, addr: u64, len: u64, prot: i32) -> bool {
         let Some(base) = self.region else {
             return false;
@@ -266,21 +255,10 @@ impl HostLayer {
         }
         let g = addr - base;
         let has = prot != libc::PROT_NONE;
-        // The pages that are the guest's own already stay counted. For
-        // the others it has to have room.
-        let (lo, hi) = (g / PAGE, (g + len) / PAGE);
-        let had = count(&self.own, lo, hi);
-        let more = if has { hi - lo - had } else { 0 };
-        take(more);
         if mmap(addr, len, prot, libc::MAP_FIXED).is_none() {
-            give(more);
             self.nothing(addr, len);
             return false;
         }
-        if !has {
-            give(had);
-        }
-        set(&mut self.own, lo, hi, has);
         self.mark(g, g + len, has, has);
         true
     }
@@ -297,26 +275,19 @@ impl HostLayer {
             crate::outside::end(70, b"keep: the host lost memory of a sandbox; ended\n");
         }
         let g = addr - base;
-        give(count(&self.own, g / PAGE, (g + len) / PAGE));
-        set(&mut self.own, g / PAGE, (g + len) / PAGE, false);
         self.mark(g, g + len, false, false);
     }
-}
 
-impl HostLayer {
-    /// Count the page of the code cache at `addr`, if it is written for
-    /// the first time.
+    /// Note that the page of code memory at `addr` was written, for
+    /// whoever wants to know where the memory went.
     fn code_page(&mut self, addr: u64) {
         let Some(base) = self.code_base else {
             return;
         };
-        let page = addr.wrapping_sub(base) / PAGE;
-        if let Some(word) = self.code_pages.get_mut((page / 64) as usize)
-            && *word & (1 << (page % 64)) == 0
-        {
-            take(1);
-            OF_CODE.fetch_add(1, Ordering::SeqCst);
-            *word |= 1 << (page % 64);
+        let pages = addr.wrapping_sub(base) / PAGE + 1;
+        if pages > self.code_pages {
+            OF_CODE.fetch_add(pages - self.code_pages, Ordering::SeqCst);
+            self.code_pages = pages;
         }
     }
 }
@@ -331,7 +302,6 @@ impl Host for HostLayer {
         self.region = Some(base);
         self.mapped = vec![0; (DATA_SIZE / PAGE / 64) as usize];
         self.writable = self.mapped.clone();
-        self.own = self.mapped.clone();
         Some(base)
     }
 
@@ -346,7 +316,6 @@ impl Host for HostLayer {
             libc::MAP_JIT,
         )?;
         self.code_base = Some(addr);
-        self.code_pages = vec![0; (len / PAGE).div_ceil(64) as usize];
         Some(addr)
     }
 
@@ -446,10 +415,7 @@ impl Host for HostLayer {
             unsafe { libc::close(fd) };
             return None;
         }
-        objects.push(Object {
-            fd,
-            seen: vec![0; (OBJECT_SIZE / PAGE / 64) as usize],
-        });
+        objects.push(Object { fd, high: 0 });
         Some(objects.len() as u64 - 1)
     }
 
@@ -486,11 +452,6 @@ impl Host for HostLayer {
         } else {
             libc::PROT_READ
         };
-        // The pages of the object that were never mapped before are more
-        // memory for the guest: it has to have room for them.
-        let (lo, hi) = (offset / PAGE, (offset + len) / PAGE);
-        let more = hi - lo - count(&object.seen, lo, hi);
-        take(more);
         let p = unsafe {
             libc::mmap(
                 addr as *mut libc::c_void,
@@ -502,16 +463,16 @@ impl Host for HostLayer {
             )
         };
         if p == libc::MAP_FAILED {
-            give(more);
+            drop(objects);
             self.nothing(addr, len);
             return false;
         }
-        set(&mut object.seen, lo, hi, true);
-        OF_OBJECTS.fetch_add(more, Ordering::SeqCst);
-        // What was memory of the guest's own there is gone.
+        let high = (offset + len) / PAGE;
+        if high > object.high {
+            OF_OBJECTS.fetch_add(high - object.high, Ordering::SeqCst);
+            object.high = high;
+        }
         let g = addr - base;
-        give(count(&self.own, g / PAGE, (g + len) / PAGE));
-        set(&mut self.own, g / PAGE, (g + len) / PAGE, false);
         self.mark(g, g + len, true, writable);
         true
     }
@@ -650,6 +611,18 @@ impl Host for HostLayer {
             unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len as usize) }
         };
         crate::net::call(op, handle, memory, arg)
+    }
+
+    fn account(&mut self) -> &mut Account {
+        // The one account of this process, with what `keep` holds for the
+        // tenant itself as it is now. See `Kept`.
+        let account = unsafe { &mut *ACCOUNT.0.get() };
+        account.set_rest(crate::heap::bytes().div_ceil(PAGE));
+        account
+    }
+
+    fn over(&mut self) {
+        over()
     }
 }
 

@@ -49,7 +49,9 @@ says which memory a state of the host layer stands for.
 * `reserve_code` gives memory that is zero, can be executed and cannot be
   written, and changes no other memory.
 * `write_page`, `write_addr` and `write_code` write what they are given
-  into memory that can be executed, and nothing else. -/
+  into memory that can be executed, and nothing else.
+* `account` hands out the tenant's account of memory and changes no
+  memory, whatever account it gets back; `over` does not fail. -/
 structure SetupOk {H : Type} (inst : Host H) (mem : H → Memory) : Prop where
   reserve_region : ∀ h (n : U64), ∃ o h', inst.reserve_region h n = ok (o, h') ∧
     ∀ a : U64, o = some a →
@@ -74,6 +76,8 @@ structure SetupOk {H : Type} (inst : Host H) (mem : H → Memory) : Prop where
   write_code : ∀ h (a : U64) (w : U32),
     (∀ i, i < 4 → (mem h).perm (a.bv + BitVec.ofNat 64 i) = some Perm.rx) →
     ∃ h', inst.write_code h a w = ok h' ∧ mem h' = (mem h).write32 a.bv w.bv
+  account : ∀ h, ∃ a back, inst.account h = ok (a, back) ∧ ∀ a', mem (back a') = mem h
+  over : ∀ h, ∃ h', inst.over h = ok h'
 
 /-! ## Where the host put the memory -/
 
@@ -120,7 +124,7 @@ theorem placed_spec (base page : U64) :
 
 theorem SetupOk.region_spec {H : Type} {inst : Host H} {mem : H → Memory}
     (hs : SetupOk inst mem) (h : H) (n : U64) :
-    inst.reserve_region h n ⦃ o h' => ∀ a : U64, o = some a →
+    inst.reserve_region h n ⦃ o h' => inst.reserve_region h n = ok (o, h') ∧ ∀ a : U64, o = some a →
       (∀ x : BitVec 64, a.val ≤ x.toNat → x.toNat < a.val + n.val →
         ((mem h').perm x).r = false ∧ ((mem h').perm x).w = false ∧
           ((mem h').perm x).x = false) ∧
@@ -129,11 +133,11 @@ theorem SetupOk.region_spec {H : Type} {inst : Host H} {mem : H → Memory}
   obtain ⟨o, h', e, p⟩ := hs.reserve_region h n
   rw [e]
   simp only [WP.spec_ok, WP.uncurry'_pair]
-  exact p
+  exact ⟨trivial, p⟩
 
 theorem SetupOk.code_spec {H : Type} {inst : Host H} {mem : H → Memory}
     (hs : SetupOk inst mem) (h : H) (n : U64) :
-    inst.reserve_code h n ⦃ o h' => ∀ a : U64, o = some a →
+    inst.reserve_code h n ⦃ o h' => inst.reserve_code h n = ok (o, h') ∧ ∀ a : U64, o = some a →
       (∀ x : BitVec 64, a.val ≤ x.toNat → x.toNat < a.val + n.val →
         (mem h').perm x = some Perm.rx ∧ (mem h').isLazyFree x = false ∧
           (mem h').read8 x = 0#8) ∧
@@ -142,34 +146,52 @@ theorem SetupOk.code_spec {H : Type} {inst : Host H} {mem : H → Memory}
   obtain ⟨o, h', e, p⟩ := hs.reserve_code h n
   rw [e]
   simp only [WP.spec_ok, WP.uncurry'_pair]
-  exact p
+  exact ⟨trivial, p⟩
 
 theorem SetupOk.page_spec {H : Type} {inst : Host H} {mem : H → Memory}
     (hs : SetupOk inst mem) (h : H) (a : U64) (ws : Array U32 45#usize)
     (hx : ∀ i, i < 180 → (mem h).perm (a.bv + BitVec.ofNat 64 i) = some Perm.rx) :
-    inst.write_page h a ws ⦃ h' => mem h' = writeWords (mem h) a.bv (ws.val.map (·.bv)) ⦄ := by
+    inst.write_page h a ws ⦃ h' => inst.write_page h a ws = ok h' ∧
+      mem h' = writeWords (mem h) a.bv (ws.val.map (·.bv)) ⦄ := by
   obtain ⟨h', e, p⟩ := hs.write_page h a ws hx
   rw [e]
   simp only [WP.spec_ok]
-  exact p
+  exact ⟨trivial, p⟩
 
 theorem SetupOk.addr_spec {H : Type} {inst : Host H} {mem : H → Memory}
     (hs : SetupOk inst mem) (h : H) (a v : U64)
     (hx : ∀ i, i < 8 → (mem h).perm (a.bv + BitVec.ofNat 64 i) = some Perm.rx) :
-    inst.write_addr h a v ⦃ h' => mem h' = (mem h).write64 a.bv v.bv ⦄ := by
+    inst.write_addr h a v ⦃ h' => inst.write_addr h a v = ok h' ∧
+      mem h' = (mem h).write64 a.bv v.bv ⦄ := by
   obtain ⟨h', e, p⟩ := hs.write_addr h a v hx
   rw [e]
   simp only [WP.spec_ok]
-  exact p
+  exact ⟨trivial, p⟩
 
 theorem SetupOk.word_spec {H : Type} {inst : Host H} {mem : H → Memory}
     (hs : SetupOk inst mem) (h : H) (a : U64) (w : U32)
     (hx : ∀ i, i < 4 → (mem h).perm (a.bv + BitVec.ofNat 64 i) = some Perm.rx) :
-    inst.write_code h a w ⦃ h' => mem h' = (mem h).write32 a.bv w.bv ⦄ := by
+    inst.write_code h a w ⦃ h' => inst.write_code h a w = ok h' ∧
+      mem h' = (mem h).write32 a.bv w.bv ⦄ := by
   obtain ⟨h', e, p⟩ := hs.write_code h a w hx
   rw [e]
   simp only [WP.spec_ok]
-  exact p
+  exact ⟨trivial, p⟩
+
+theorem SetupOk.account_spec {H : Type} {inst : Host H} {mem : H → Memory}
+    (hs : SetupOk inst mem) (h : H) :
+    inst.account h ⦃ a back => inst.account h = ok (a, back) ∧ ∀ a', mem (back a') = mem h ⦄ := by
+  obtain ⟨a, back, e, p⟩ := hs.account h
+  rw [e]
+  simp only [WP.spec_ok, WP.uncurry'_pair]
+  exact ⟨trivial, p⟩
+
+theorem SetupOk.over_spec {H : Type} {inst : Host H} {mem : H → Memory}
+    (hs : SetupOk inst mem) (h : H) :
+    inst.over h ⦃ _ => True ⦄ := by
+  obtain ⟨h', e⟩ := hs.over h
+  rw [e]
+  simp only [WP.spec_ok]
 
 theorem u64_bv (x : U64) : x.bv = BitVec.ofNat 64 x.val := by
   apply BitVec.eq_of_toNat_eq
@@ -180,12 +202,22 @@ placed as the proofs assume, and memory is as `Ready` says: the layout's
 permissions, an empty code cache with the entry slot at its start, and the
 nucleus's page of machine code with the handler's address. And no byte
 has changed that is not one of the new sandbox (`Foot`): setting up a
-sandbox leaves the memory of every other sandbox as it was. -/
+sandbox leaves the memory of every other sandbox as it was.
+
+Of the count of memory: the gate has counted two pages of code memory, the
+nucleus's page and the first page of the code cache, and none of the
+region's pages is the tenant's own. On the account the limit and the
+marks are as they were, the limit is not passed, and exactly those two
+pages were taken. -/
 theorem setup_spec {H : Type} {inst : Host H} {mem : H → Memory} (hs : SetupOk inst mem)
     (h0 : H) (handler : U64) :
     Gate.setup inst h0 handler ⦃ o => ∀ g, o = some g →
-      ∃ L, LayoutRel g.layout L ∧ Placed L ∧ Ready L handler.bv (mem g.host) ∧
-        ∀ x : BitVec 64, ¬ Foot L x.toNat → (mem g.host).cells x = (mem h0).cells x ⦄ := by
+      (∃ L, LayoutRel g.layout L ∧ Placed L ∧ Ready L handler.bv (mem g.host) ∧
+        ∀ x : BitVec 64, ¬ Foot L x.toNat → (mem g.host).cells x = (mem h0).cells x) ∧
+      g.code.val = 2 ∧ g.own.val = List.replicate checker.gate.PAGES.val 0#u8 ∧
+      ∀ acct, AccountKept inst acct →
+        (acct g.host).limit = (acct h0).limit ∧ (acct g.host).marks = (acct h0).marks ∧
+        InLimit (acct g.host) ∧ (acct g.host).used.val = (acct h0).used.val + 2 ⦄ := by
   unfold Gate.setup
   have hds : checker.DATA_SIZE.val = 4294967296 := by simp [checker.DATA_SIZE]
   have hcs : checker.CODE_SIZE.val = 17179869184 := by simp [checker.CODE_SIZE]
@@ -193,20 +225,20 @@ theorem setup_spec {H : Type} {inst : Host H} {mem : H → Memory} (hs : SetupOk
   have hgd : checker.gate.GUARD.val = 65536 := by simp [checker.gate.GUARD]
   have hho : checker.gate.HANDLER_OFFSET.val = 96 := by simp [checker.gate.HANDLER_OFFSET]
   step as ⟨i, hi⟩
-  step with hs.region_spec h0 i as ⟨o, h1, p1⟩
+  step with hs.region_spec h0 i as ⟨o, h1, q1, p1⟩
   cases o with
-  | none => simp
+  | none => (simp only [WP.spec_ok]; intro g hg; cases hg)
   | some base =>
     simp only []
     step as ⟨i1, hi1⟩
-    step with hs.code_spec h1 i1 as ⟨o1, h2, p2⟩
+    step with hs.code_spec h1 i1 as ⟨o1, h2, q2, p2⟩
     cases o1 with
-    | none => simp
+    | none => (simp only [WP.spec_ok]; intro g hg; cases hg)
     | some page =>
       simp only []
       step with placed_spec base page as ⟨o2, ho2⟩
       cases o2 with
-      | none => simp
+      | none => (simp only [WP.spec_ok]; intro g hg; cases hg)
       | some l =>
         simp only []
         obtain ⟨L, hl, hp, hLb, hLg, hLc, hap⟩ := ho2 l rfl
@@ -219,10 +251,19 @@ theorem setup_spec {H : Type} {inst : Host H} {mem : H → Memory} (hs : SetupOk
           intro k hk
           rw [SfiArm64.toNat_add_ofNat _ _ (by simp; omega)]
           simp
+        step with hs.account_spec h2 as ⟨ac, back, eacc, hmb⟩
+        step as ⟨tk, a1, t1, t2, t3, t4, t5, t6⟩
+        split
+        swap
+        · step with hs.over_spec (back a1) as ⟨h3⟩
+          intro g hg
+          cases hg
+        rename_i htk
         have hx3 : ∀ k, k < 180 →
-            (mem h2).perm (page.bv + BitVec.ofNat 64 k) = some Perm.rx := fun k hk =>
-          (pc _ (by rw [hpg k (by omega)]; omega) (by rw [hpg k (by omega)]; omega)).1
-        step with hs.page_spec h2 page checker.gate.PAGE hx3 as ⟨h3, m3⟩
+            (mem (back a1)).perm (page.bv + BitVec.ofNat 64 k) = some Perm.rx := fun k hk => by
+          rw [hmb a1]
+          exact (pc _ (by rw [hpg k (by omega)]; omega) (by rw [hpg k (by omega)]; omega)).1
+        step with hs.page_spec (back a1) page checker.gate.PAGE hx3 as ⟨h3, q3, m3⟩
         step as ⟨i2, hi2⟩
         have hx4 : ∀ k, k < 8 →
             (mem h3).perm (i2.bv + BitVec.ofNat 64 k) = some Perm.rx := by
@@ -230,27 +271,42 @@ theorem setup_spec {H : Type} {inst : Host H} {mem : H → Memory} (hs : SetupOk
           have e : (i2.bv + BitVec.ofNat 64 k).toNat = page.val + 96 + k := by
             rw [SfiArm64.toNat_add_ofNat _ _ (by simp; omega)]
             simp; omega
-          rw [m3, SfiArm64.perm_writeWords]
+          rw [m3, SfiArm64.perm_writeWords, hmb a1]
           exact (pc _ (by rw [e]; omega) (by rw [e]; omega)).1
-        step with hs.addr_spec h3 i2 handler hx4 as ⟨h4, m4⟩
+        step with hs.addr_spec h3 i2 handler hx4 as ⟨h4, q4, m4⟩
         have hx5 : ∀ k, k < 4 →
             (mem h4).perm (l.code_base.bv + BitVec.ofNat 64 k) = some Perm.rx := by
           intro k hk
           have e : (l.code_base.bv + BitVec.ofNat 64 k).toNat = page.val + 16384 + k := by
             rw [SfiArm64.toNat_add_ofNat _ _ (by simp; omega)]
             simp; omega
-          rw [m4, SfiArm64.perm_write64, m3, SfiArm64.perm_writeWords]
+          rw [m4, SfiArm64.perm_write64, m3, SfiArm64.perm_writeWords, hmb a1]
           exact (pc _ (by rw [e]; omega) (by rw [e]; omega)).1
-        step with hs.word_spec h4 l.code_base checker.gate.SLOT hx5 as ⟨h5, m5⟩
+        step with hs.word_spec h4 l.code_base checker.gate.SLOT hx5 as ⟨h5, q5, m5⟩
+        step as ⟨v, hv, hvl⟩
         intro g hg
         cases hg
         obtain ⟨p1a, p1r⟩ := p1 base rfl
-        refine ⟨L, hl, hp, ?_, ?_⟩
+        refine ⟨⟨L, hl, hp, ?_, ?_⟩, rfl, hv, fun acct hk => ?_⟩
+        rotate_left 2
+        · obtain ⟨s1, s2⟩ := hk.account h2 ac back eacc
+          have s0 := s1.trans ((hk.reserve_code h1 i1 _ h2 q2).trans
+            (hk.reserve_region h0 i _ h1 q1))
+          have s3 := (hk.write_code h4 l.code_base checker.gate.SLOT h5 q5).trans
+            ((hk.write_addr h3 i2 handler h4 q4).trans
+              ((hk.write_page (back a1) page checker.gate.PAGE h3 q3).trans (s2 a1)))
+          have hu := t5 htk
+          have hc := t4.mp htk
+          refine ⟨by rw [s3.1, t1, s0.1], by rw [s3.2.2, t3, s0.2.2], ?_, ?_⟩
+          · unfold InLimit
+            rw [s3.used_val, s3.limit_val, hu, t1]
+            scalar_tac
+          · rw [s3.used_val, hu, s0.used_val]
         · show Ready L handler.bv (mem h5)
           have e2 : i2.bv = BitVec.ofNat 64 page.val + 96#64 := by
             rw [u64_bv, hi2, hho, BitVec.ofNat_add]
           have e3 : l.code_base.bv = BitVec.ofNat 64 L.codeBase := by rw [u64_bv, hlc]
-          rw [m5, m4, m3, page_words, slot_word, e2, e3, u64_bv page]
+          rw [m5, m4, m3, hmb a1, page_words, slot_word, e2, e3, u64_bv page]
           exact SfiArm64.ready_of_setup hp.fits hLc hap handler.bv
             (fun x a b => p1a x (by omega) (by omega))
             (fun x a b => pc x a (by omega))
@@ -261,7 +317,7 @@ theorem setup_spec {H : Type} {inst : Host H} {mem : H → Memory} (hs : SetupOk
           simp only [Foot, hds', hcs', hLb, hLg, ← hLc] at hx
           have hcb : l.code_base.val = page.val + 16384 := by omega
           rw [m5, SfiArm64.cells_write32, m4, SfiArm64.cells_write64, m3,
-            SfiArm64.cells_writeWords, pr x (by omega), p1r x (by omega)]
+            SfiArm64.cells_writeWords, hmb a1, pr x (by omega), p1r x (by omega)]
           · intro k hk heq
             have hk' : k < 180 := by simpa using hk
             have e := congrArg BitVec.toNat heq

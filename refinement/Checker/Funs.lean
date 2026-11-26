@@ -21,38 +21,127 @@ set_option maxRecDepth 2048
 
 namespace checker
 
+/-- [checker::account::OBJECTS]
+    Source: 'src/account.rs', lines 28:0-28:29
+    Visibility: public -/
+@[global_simps, irreducible] def account.OBJECTS : Std.U64 := 256#u64
+
+/-- [checker::account::{checker::account::Account}::new]:
+    Source: 'src/account.rs', lines 47:4-54:5
+    Visibility: public -/
+def account.Account.new (limit : Std.U64) : Result account.Account := do
+  let a := Array.repeat 256#usize 0#u64
+  ok { limit, rest := 0#u64, used := 0#u64, marks := a }
+
+/-- [checker::account::{checker::account::Account}::limit]:
+    Source: 'src/account.rs', lines 57:4-59:5
+    Visibility: public -/
+def account.Account.impl.limit (self : account.Account) : Result Std.U64 := do
+  ok self.limit
+
+/-- [checker::account::{checker::account::Account}::used]:
+    Source: 'src/account.rs', lines 62:4-64:5
+    Visibility: public -/
+def account.Account.impl.used (self : account.Account) : Result Std.U64 := do
+  ok self.used
+
+/-- [checker::account::{checker::account::Account}::rest]:
+    Source: 'src/account.rs', lines 68:4-70:5
+    Visibility: public -/
+def account.Account.impl.rest (self : account.Account) : Result Std.U64 := do
+  ok self.rest
+
+/-- [checker::account::{checker::account::Account}::set_rest]:
+    Source: 'src/account.rs', lines 74:4-76:5
+    Visibility: public -/
+def account.Account.set_rest
+  (self : account.Account) (pages : Std.U64) : Result account.Account := do
+  ok { self with rest := pages }
+
+/-- [checker::account::{checker::account::Account}::take]:
+    Source: 'src/account.rs', lines 80:4-90:5 -/
+def account.Account.take
+  (self : account.Account) (pages : Std.U64) :
+  Result (Bool × account.Account)
+  := do
+  if self.rest <= self.limit
+  then
+    let i ← self.limit - self.rest
+    if self.used <= i
+    then
+      let i1 ← i - self.used
+      if pages <= i1
+      then let i2 ← self.used + pages
+           ok (true, { self with used := i2 })
+      else ok (false, self)
+    else ok (false, self)
+  else ok (false, self)
+
+/-- [checker::account::{checker::account::Account}::give]:
+    Source: 'src/account.rs', lines 93:4-99:5 -/
+def account.Account.give
+  (self : account.Account) (pages : Std.U64) : Result account.Account := do
+  if pages <= self.used
+  then let i ← self.used - pages
+       ok { self with used := i }
+  else ok { self with used := 0#u64 }
+
+/-- [checker::account::{checker::account::Account}::reach]:
+    Source: 'src/account.rs', lines 106:4-117:5 -/
+def account.Account.reach
+  (self : account.Account) (object : Std.U64) («end» : Std.U64) :
+  Result (Bool × account.Account)
+  := do
+  let i ← lift (UScalar.cast .Usize object)
+  let mark ← Array.index_usize self.marks i
+  if «end» <= mark
+  then ok (true, self)
+  else
+    let i1 ← «end» - mark
+    let (b, self1) ← account.Account.take self i1
+    if b
+    then
+      let a ← Array.update self1.marks i «end»
+      ok (true, { self1 with marks := a })
+    else ok (false, self1)
+
 /-- [checker::gate::GUARD]
-    Source: 'src/gate.rs', lines 57:0-57:29
+    Source: 'src/gate.rs', lines 68:0-68:29
     Visibility: public -/
 @[global_simps, irreducible] def gate.GUARD : Std.U64 := 65536#u64
 
 /-- [checker::gate::PAGE_SIZE]
-    Source: 'src/gate.rs', lines 61:0-61:33
+    Source: 'src/gate.rs', lines 72:0-72:33
     Visibility: public -/
 @[global_simps, irreducible] def gate.PAGE_SIZE : Std.U64 := 16384#u64
 
+/-- [checker::gate::PAGES]
+    Source: 'src/gate.rs', lines 75:0-75:32
+    Visibility: public -/
+@[global_simps, irreducible] def gate.PAGES : Std.Usize := 262144#usize
+
 /-- [checker::gate::SLOT]
-    Source: 'src/gate.rs', lines 65:0-65:34
+    Source: 'src/gate.rs', lines 79:0-79:34
     Visibility: public -/
 @[global_simps, irreducible] def gate.SLOT : Std.U32 := 402649088#u32
 
 /-- [checker::gate::EXIT_OFFSET]
-    Source: 'src/gate.rs', lines 69:0-69:32
+    Source: 'src/gate.rs', lines 83:0-83:32
     Visibility: public -/
 @[global_simps, irreducible] def gate.EXIT_OFFSET : Std.U64 := 40#u64
 
 /-- [checker::gate::HANDLER_OFFSET]
-    Source: 'src/gate.rs', lines 72:0-72:35
+    Source: 'src/gate.rs', lines 86:0-86:35
     Visibility: public -/
 @[global_simps, irreducible] def gate.HANDLER_OFFSET : Std.U64 := 96#u64
 
 /-- [checker::gate::ENTER_OFFSET]
-    Source: 'src/gate.rs', lines 76:0-76:34
+    Source: 'src/gate.rs', lines 90:0-90:34
     Visibility: public -/
 @[global_simps, irreducible] def gate.ENTER_OFFSET : Std.U64 := 104#u64
 
 /-- [checker::gate::PAGE]
-    Source: 'src/gate.rs', lines 86:0-142:2
+    Source: 'src/gate.rs', lines 100:0-156:2
     Visibility: public -/
 @[global_simps, irreducible]
 def gate.PAGE : Array Std.U32 45#usize :=
@@ -71,53 +160,140 @@ def gate.PAGE : Array Std.U32 45#usize :=
     ]
 
 /-- [checker::gate::WAIT_INPUT]
-    Source: 'src/gate.rs', lines 262:0-262:30
+    Source: 'src/gate.rs', lines 286:0-286:30
     Visibility: public -/
 @[global_simps, irreducible] def gate.WAIT_INPUT : Std.U32 := 1#u32
 
 /-- [checker::gate::WAIT_NETWORK]
-    Source: 'src/gate.rs', lines 264:0-264:32
+    Source: 'src/gate.rs', lines 288:0-288:32
     Visibility: public -/
 @[global_simps, irreducible] def gate.WAIT_NETWORK : Std.U32 := 2#u32
 
+/-- [checker::gate::whole]:
+    Source: 'src/gate.rs', lines 305:0-307:1 -/
+def gate.whole (x : Std.U64) : Result Bool := do
+  let i ← x % gate.PAGE_SIZE
+  ok (i = 0#u64)
+
+/-- [checker::gate::held]: loop body 0:
+    Source: 'src/gate.rs', lines 312:4-317:5 -/
+@[rust_loop_body]
+def gate.held_loop.body
+  (own : alloc.vec.Vec Std.U8) («to» : Std.Usize) (i : Std.Usize)
+  (n : Std.U64) :
+  Result (ControlFlow (Std.Usize × Std.U64) Std.U64)
+  := do
+  if i < «to»
+  then
+    let i1 ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U8) own i
+    let n1 ← if i1 != 0#u8
+               then n + 1#u64
+               else ok n
+    let i2 ← i + 1#usize
+    ok (cont (i2, n1))
+  else ok (done n)
+
+/-- [checker::gate::held]: loop 0:
+    Source: 'src/gate.rs', lines 312:4-317:5 -/
+@[rust_loop]
+def gate.held_loop
+  (own : alloc.vec.Vec Std.U8) (i : Std.Usize) («to» : Std.Usize)
+  (n : Std.U64) :
+  Result Std.U64
+  := do
+  loop
+    (fun (i1, n1) => gate.held_loop.body own «to» i1 n1)
+    (i, n)
+
+/-- [checker::gate::held]:
+    Source: 'src/gate.rs', lines 310:0-319:1 -/
+@[reducible]
+def gate.held
+  (own : alloc.vec.Vec Std.U8) (i : Std.Usize) («to» : Std.Usize) :
+  Result Std.U64
+  := do
+  gate.held_loop own i «to» 0#u64
+
+/-- [checker::gate::note]: loop body 0:
+    Source: 'src/gate.rs', lines 324:4-327:5 -/
+@[rust_loop_body]
+def gate.note_loop.body
+  («to» : Std.Usize) (is : Std.U8) (own : alloc.vec.Vec Std.U8)
+  (i : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec Std.U8) × Std.Usize) (alloc.vec.Vec
+    Std.U8))
+  := do
+  if i < «to»
+  then
+    let (_, index_mut_back) ←
+      alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice Std.U8)
+        own i
+    let i1 ← i + 1#usize
+    let own1 := index_mut_back is
+    ok (cont (own1, i1))
+  else ok (done own)
+
+/-- [checker::gate::note]: loop 0:
+    Source: 'src/gate.rs', lines 324:4-327:5 -/
+@[rust_loop]
+def gate.note_loop
+  (own : alloc.vec.Vec Std.U8) (i : Std.Usize) («to» : Std.Usize)
+  (is : Std.U8) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  loop
+    (fun (own1, i1) => gate.note_loop.body «to» is own1 i1)
+    (own, i)
+
+/-- [checker::gate::note]:
+    Source: 'src/gate.rs', lines 323:0-328:1 -/
+@[reducible]
+def gate.note
+  (own : alloc.vec.Vec Std.U8) (i : Std.Usize) («to» : Std.Usize)
+  (is : Std.U8) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  gate.note_loop own i «to» is
+
 /-- [checker::gate::{impl core::clone::Clone for checker::gate::Start}::clone]:
-    Source: 'src/gate.rs', lines 273:9-273:14
+    Source: 'src/gate.rs', lines 331:9-331:14
     Visibility: public -/
 def gate.Start.Insts.CoreCloneClone.clone
   (self : gate.Start) : Result gate.Start := do
   ok self
 
 /-- Trait implementation: [checker::gate::{impl core::clone::Clone for checker::gate::Start}]
-    Source: 'src/gate.rs', lines 273:9-273:14 -/
+    Source: 'src/gate.rs', lines 331:9-331:14 -/
 @[reducible]
 def gate.Start.Insts.CoreCloneClone : core.clone.Clone gate.Start := {
   clone := gate.Start.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [checker::gate::{impl core::marker::Copy for checker::gate::Start}]
-    Source: 'src/gate.rs', lines 273:16-273:20 -/
+    Source: 'src/gate.rs', lines 331:16-331:20 -/
 @[reducible]
 def gate.Start.Insts.CoreMarkerCopy : core.marker.Copy gate.Start := {
   cloneInst := gate.Start.Insts.CoreCloneClone
 }
 
 /-- [checker::ADDR_LIMIT]
-    Source: 'src/lib.rs', lines 64:0-64:44
+    Source: 'src/lib.rs', lines 67:0-67:44
     Visibility: public -/
 @[global_simps, irreducible] def ADDR_LIMIT : Std.U64 := 140737488355328#u64
 
 /-- [checker::CODE_SIZE]
-    Source: 'src/lib.rs', lines 29:0-29:39
+    Source: 'src/lib.rs', lines 32:0-32:39
     Visibility: public -/
 @[global_simps, irreducible] def CODE_SIZE : Std.U64 := 17179869184#u64
 
 /-- [checker::DATA_SIZE]
-    Source: 'src/lib.rs', lines 27:0-27:38
+    Source: 'src/lib.rs', lines 30:0-30:38
     Visibility: public -/
 @[global_simps, irreducible] def DATA_SIZE : Std.U64 := 4294967296#u64
 
 /-- [checker::layout]:
-    Source: 'src/lib.rs', lines 76:0-92:1
+    Source: 'src/lib.rs', lines 79:0-95:1
     Visibility: public -/
 def layout
   (base : Std.U64) (guard : Std.U64) (code_base : Std.U64) :
@@ -156,7 +332,7 @@ def layout
               else ok (some { base, guard, code_base })
 
 /-- [checker::gate::placed]:
-    Source: 'src/gate.rs', lines 290:0-305:1 -/
+    Source: 'src/gate.rs', lines 348:0-363:1 -/
 def gate.placed
   (base : Std.U64) (page : Std.U64) : Result (Option Layout) := do
   let i ← core.num.U64.MAX - gate.PAGE_SIZE
@@ -178,7 +354,7 @@ def gate.placed
       else ok o
 
 /-- [checker::gate::bounded]:
-    Source: 'src/gate.rs', lines 310:0-315:1 -/
+    Source: 'src/gate.rs', lines 368:0-373:1 -/
 def gate.bounded (l : Layout) : Result Bool := do
   let i ← ADDR_LIMIT - DATA_SIZE
   if l.guard <= i
@@ -194,7 +370,7 @@ def gate.bounded (l : Layout) : Result Bool := do
   else ok false
 
 /-- [checker::gate::disjoint]:
-    Source: 'src/gate.rs', lines 319:0-321:1 -/
+    Source: 'src/gate.rs', lines 377:0-379:1 -/
 def gate.disjoint
   (x : Std.U64) (n : Std.U64) (y : Std.U64) (m : Std.U64) : Result Bool := do
   let i ← x + n
@@ -204,7 +380,7 @@ def gate.disjoint
        ok (i1 <= x)
 
 /-- [checker::gate::apart]:
-    Source: 'src/gate.rs', lines 327:0-340:1
+    Source: 'src/gate.rs', lines 385:0-398:1
     Visibility: public -/
 def gate.apart (a : Layout) (b : Layout) : Result Bool := do
   let b1 ← gate.bounded a
@@ -234,7 +410,7 @@ def gate.apart (a : Layout) (b : Layout) : Result Bool := do
   else ok false
 
 /-- [checker::gate::{checker::gate::Gate<H>}::setup]:
-    Source: 'src/gate.rs', lines 348:4-362:5
+    Source: 'src/gate.rs', lines 406:4-431:5
     Visibility: public -/
 def gate.Gate.setup
   {H : Type _} (HostInst : gate.Host H) (host : H) (handler : Std.U64) :
@@ -254,14 +430,23 @@ def gate.Gate.setup
       match o2 with
       | none => ok none
       | some l =>
-        let host3 ← HostInst.write_page host2 page gate.PAGE
-        let i2 ← page + gate.HANDLER_OFFSET
-        let host4 ← HostInst.write_addr host3 i2 handler
-        let host5 ← HostInst.write_code host4 l.code_base gate.SLOT
-        ok (some { layout := l, host := host5 })
+        let (a, account_back) ← HostInst.account host2
+        let (b, a1) ← account.Account.take a 2#u64
+        if b
+        then
+          let host3 := account_back a1
+          let host4 ← HostInst.write_page host3 page gate.PAGE
+          let i2 ← page + gate.HANDLER_OFFSET
+          let host5 ← HostInst.write_addr host4 i2 handler
+          let host6 ← HostInst.write_code host5 l.code_base gate.SLOT
+          let v ← alloc.vec.from_elem core.clone.CloneU8 0#u8 gate.PAGES
+          ok (some { layout := l, host := host6, own := v, code := 2#u64 })
+        else let host3 := account_back a1
+             let _ ← HostInst.over host3
+             ok none
 
 /-- [checker::gate::{checker::gate::Gate<H>}::layout]:
-    Source: 'src/gate.rs', lines 365:4-367:5
+    Source: 'src/gate.rs', lines 434:4-436:5
     Visibility: public -/
 def gate.Gate.impl.layout
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) :
@@ -270,22 +455,22 @@ def gate.Gate.impl.layout
   ok self.layout
 
 /-- [checker::RB]
-    Source: 'src/lib.rs', lines 40:0-40:23
+    Source: 'src/lib.rs', lines 43:0-43:23
     Visibility: public -/
 @[global_simps, irreducible] def RB : Std.U32 := 28#u32
 
 /-- [checker::RA]
-    Source: 'src/lib.rs', lines 36:0-36:23
+    Source: 'src/lib.rs', lines 39:0-39:23
     Visibility: public -/
 @[global_simps, irreducible] def RA : Std.U32 := 26#u32
 
 /-- [checker::RS]
-    Source: 'src/lib.rs', lines 34:0-34:23
+    Source: 'src/lib.rs', lines 37:0-37:23
     Visibility: public -/
 @[global_simps, irreducible] def RS : Std.U32 := 25#u32
 
 /-- [checker::mode_ok]:
-    Source: 'src/lib.rs', lines 660:0-668:1 -/
+    Source: 'src/lib.rs', lines 663:0-671:1 -/
 def mode_ok (l : Layout) (m : Mode) : Result Bool := do
   match m with
   | Mode.Imm b off =>
@@ -332,7 +517,7 @@ def mode_ok (l : Layout) (m : Mode) : Result Bool := do
   | Mode.Uxtw b _ => ok (b = RB)
 
 /-- [checker::valid_pc]:
-    Source: 'src/lib.rs', lines 617:0-619:1
+    Source: 'src/lib.rs', lines 620:0-622:1
     Visibility: public -/
 def valid_pc (l : Layout) (a : Std.U64) : Result Bool := do
   if a >= l.code_base
@@ -345,7 +530,7 @@ def valid_pc (l : Layout) (a : Std.U64) : Result Bool := do
   else ok false
 
 /-- [checker::target_ok]:
-    Source: 'src/lib.rs', lines 638:0-655:1 -/
+    Source: 'src/lib.rs', lines 641:0-658:1 -/
 def target_ok (l : Layout) (a : Std.U64) (off : Std.I64) : Result Bool := do
   if off >= 0#i64
   then
@@ -366,7 +551,7 @@ def target_ok (l : Layout) (a : Std.U64) (off : Std.I64) : Result Bool := do
     else valid_pc l 0#u64
 
 /-- [checker::fall]:
-    Source: 'src/lib.rs', lines 629:0-635:1 -/
+    Source: 'src/lib.rs', lines 632:0-638:1 -/
 def fall (l : Layout) (a : Std.U64) : Result Bool := do
   if a > 18446744073709551611#u64
   then ok false
@@ -374,32 +559,32 @@ def fall (l : Layout) (a : Std.U64) : Result Bool := do
        valid_pc l i
 
 /-- [checker::SP]
-    Source: 'src/lib.rs', lines 46:0-46:23
+    Source: 'src/lib.rs', lines 49:0-49:23
     Visibility: public -/
 @[global_simps, irreducible] def SP : Std.U32 := 31#u32
 
 /-- [checker::X18]
-    Source: 'src/lib.rs', lines 44:0-44:24
+    Source: 'src/lib.rs', lines 47:0-47:24
     Visibility: public -/
 @[global_simps, irreducible] def X18 : Std.U32 := 18#u32
 
 /-- [checker::LR]
-    Source: 'src/lib.rs', lines 42:0-42:23
+    Source: 'src/lib.rs', lines 45:0-45:23
     Visibility: public -/
 @[global_simps, irreducible] def LR : Std.U32 := 30#u32
 
 /-- [checker::RC]
-    Source: 'src/lib.rs', lines 38:0-38:23
+    Source: 'src/lib.rs', lines 41:0-41:23
     Visibility: public -/
 @[global_simps, irreducible] def RC : Std.U32 := 27#u32
 
 /-- [checker::RT]
-    Source: 'src/lib.rs', lines 32:0-32:23
+    Source: 'src/lib.rs', lines 35:0-35:23
     Visibility: public -/
 @[global_simps, irreducible] def RT : Std.U32 := 24#u32
 
 /-- [checker::reserved]:
-    Source: 'src/lib.rs', lines 612:0-614:1 -/
+    Source: 'src/lib.rs', lines 615:0-617:1 -/
 def reserved (r : Std.U32) : Result Bool := do
   if r = RT
   then ok true
@@ -423,7 +608,7 @@ def reserved (r : Std.U32) : Result Bool := do
                  else ok (r = SP)
 
 /-- [checker::accepts]:
-    Source: 'src/lib.rs', lines 671:0-708:1
+    Source: 'src/lib.rs', lines 674:0-711:1
     Visibility: public -/
 def accepts (l : Layout) (a : Std.U64) (i : Instr) : Result Bool := do
   match i with
@@ -518,7 +703,7 @@ def accepts (l : Layout) (a : Std.U64) (i : Instr) : Result Bool := do
   | Instr.Ret => ok true
 
 /-- [checker::fld]:
-    Source: 'src/lib.rs', lines 153:0-155:1 -/
+    Source: 'src/lib.rs', lines 156:0-158:1 -/
 def fld (w : Std.U32) (lo : Std.U32) (len : Std.U32) : Result Std.U32 := do
   let i ← w >>> lo
   let i1 ← 1#u32 <<< len
@@ -526,7 +711,7 @@ def fld (w : Std.U32) (lo : Std.U32) (len : Std.U32) : Result Std.U32 := do
   ok (i &&& i2)
 
 /-- [checker::br_off]:
-    Source: 'src/lib.rs', lines 171:0-180:1 -/
+    Source: 'src/lib.rs', lines 174:0-183:1 -/
 def br_off (w : Std.U32) (lo : Std.U32) (len : Std.U32) : Result Std.I64 := do
   let x ← fld w lo len
   let i ← len - 1#u32
@@ -542,12 +727,12 @@ def br_off (w : Std.U32) (lo : Std.U32) (len : Std.U32) : Result Std.I64 := do
        i1 * 4#i64
 
 /-- [checker::XZR]
-    Source: 'src/lib.rs', lines 48:0-48:24
+    Source: 'src/lib.rs', lines 51:0-51:24
     Visibility: public -/
 @[global_simps, irreducible] def XZR : Std.U32 := 32#u32
 
 /-- [checker::reg_zr]:
-    Source: 'src/lib.rs', lines 164:0-167:1 -/
+    Source: 'src/lib.rs', lines 167:0-170:1 -/
 def reg_zr (w : Std.U32) (lo : Std.U32) : Result Std.U32 := do
   let r ← fld w lo 5#u32
   if r = 31#u32
@@ -555,7 +740,7 @@ def reg_zr (w : Std.U32) (lo : Std.U32) : Result Std.U32 := do
   else ok r
 
 /-- [checker::reg_sp]:
-    Source: 'src/lib.rs', lines 158:0-161:1 -/
+    Source: 'src/lib.rs', lines 161:0-164:1 -/
 def reg_sp (w : Std.U32) (lo : Std.U32) : Result (Option Std.U32) := do
   let r ← fld w lo 5#u32
   if r = 31#u32
@@ -563,7 +748,7 @@ def reg_sp (w : Std.U32) (lo : Std.U32) : Result (Option Std.U32) := do
   else ok (some r)
 
 /-- [checker::decode_rest]:
-    Source: 'src/lib.rs', lines 495:0-609:1 -/
+    Source: 'src/lib.rs', lines 498:0-612:1 -/
 def decode_rest (w : Std.U32) : Result (Option Instr) := do
   let i ← lift (w &&& 2113929216#u32)
   if i = 905969664#u32
@@ -724,7 +909,7 @@ def decode_rest (w : Std.U32) : Result (Option Instr) := do
                   else ok none
 
 /-- [checker::decode_more]:
-    Source: 'src/lib.rs', lines 346:0-492:1 -/
+    Source: 'src/lib.rs', lines 349:0-495:1 -/
 def decode_more (w : Std.U32) : Result (Option Instr) := do
   let i ← lift (w &&& 2667577344#u32)
   if i = 167772160#u32
@@ -927,7 +1112,7 @@ def decode_more (w : Std.U32) : Result (Option Instr) := do
                   else decode_rest w
 
 /-- [checker::load_store]:
-    Source: 'src/lib.rs', lines 190:0-200:1 -/
+    Source: 'src/lib.rs', lines 193:0-203:1 -/
 def load_store (w : Std.U32) (m : Mode) : Result (Option Instr) := do
   let opc ← fld w 22#u32 2#u32
   let t ← reg_zr w 0#u32
@@ -938,14 +1123,14 @@ def load_store (w : Std.U32) (m : Mode) : Result (Option Instr) := do
        else ok none
 
 /-- [checker::scaled]:
-    Source: 'src/lib.rs', lines 184:0-186:1 -/
+    Source: 'src/lib.rs', lines 187:0-189:1 -/
 def scaled (x : Std.U32) (size : Std.U32) : Result Std.U64 := do
   let i ← lift (UScalar.cast .U64 x)
   let i1 ← 1#u64 <<< size
   i * i1
 
 /-- [checker::decode]:
-    Source: 'src/lib.rs', lines 205:0-343:1
+    Source: 'src/lib.rs', lines 208:0-346:1
     Visibility: public -/
 def decode (w : Std.U32) : Result (Option Instr) := do
   let i ← lift (w &&& 4292927488#u32)
@@ -1080,7 +1265,7 @@ def decode (w : Std.U32) : Result (Option Instr) := do
                               else decode_more w
 
 /-- [checker::accepts_word]:
-    Source: 'src/lib.rs', lines 713:0-718:1
+    Source: 'src/lib.rs', lines 716:0-721:1
     Visibility: public -/
 def accepts_word (l : Layout) (a : Std.U64) (w : Std.U32) : Result Bool := do
   let o ← decode w
@@ -1089,7 +1274,7 @@ def accepts_word (l : Layout) (a : Std.U64) (w : Std.U32) : Result Bool := do
   | some i => accepts l a i
 
 /-- [checker::may_install]:
-    Source: 'src/lib.rs', lines 722:0-724:1
+    Source: 'src/lib.rs', lines 725:0-727:1
     Visibility: public -/
 def may_install (l : Layout) (a : Std.U64) (w : Std.U32) : Result Bool := do
   let b ← valid_pc l a
@@ -1098,7 +1283,7 @@ def may_install (l : Layout) (a : Std.U64) (w : Std.U32) : Result Bool := do
   else ok false
 
 /-- [checker::gate::{checker::gate::Gate<H>}::install]:
-    Source: 'src/gate.rs', lines 372:4-379:5
+    Source: 'src/gate.rs', lines 444:4-461:5
     Visibility: public -/
 def gate.Gate.install
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (addr : Std.U64)
@@ -1110,13 +1295,31 @@ def gate.Gate.install
     let b ← may_install self.layout addr word
     if b
     then
-      let t ← HostInst.write_code self.host addr word
-      ok (true, { self with host := t })
+      let i ← addr - self.layout.code_base
+      let i1 ← i / gate.PAGE_SIZE
+      let pages ← i1 + 2#u64
+      if pages > self.code
+      then
+        let (a, account_back) ← HostInst.account self.host
+        let i2 ← pages - self.code
+        let (b1, a1) ← account.Account.take a i2
+        if b1
+        then
+          let t := account_back a1
+          let t1 ← HostInst.write_code t addr word
+          ok (true, { self with host := t1, code := pages })
+        else
+          let t := account_back a1
+          let t1 ← HostInst.over t
+          ok (false, { self with host := t1 })
+      else
+        let t ← HostInst.write_code self.host addr word
+        ok (true, { self with host := t })
     else ok (false, self)
   else ok (false, self)
 
 /-- [checker::gate::{checker::gate::Gate<H>}::read]:
-    Source: 'src/gate.rs', lines 382:4-388:5
+    Source: 'src/gate.rs', lines 464:4-470:5
     Visibility: public -/
 def gate.Gate.read
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (g : Std.U64) :
@@ -1129,7 +1332,7 @@ def gate.Gate.read
   else ok none
 
 /-- [checker::gate::{checker::gate::Gate<H>}::write]:
-    Source: 'src/gate.rs', lines 392:4-398:5
+    Source: 'src/gate.rs', lines 474:4-480:5
     Visibility: public -/
 def gate.Gate.write
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (g : Std.U64)
@@ -1145,7 +1348,7 @@ def gate.Gate.write
   else ok (false, self)
 
 /-- [checker::gate::{checker::gate::Gate<H>}::output]:
-    Source: 'src/gate.rs', lines 403:4-409:5
+    Source: 'src/gate.rs', lines 485:4-491:5
     Visibility: public -/
 def gate.Gate.output
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (fd : Std.U32)
@@ -1180,7 +1383,7 @@ def gate.Gate.output
     else ok (none, self)
 
 /-- [checker::gate::{checker::gate::Gate<H>}::map]:
-    Source: 'src/gate.rs', lines 415:4-421:5
+    Source: 'src/gate.rs', lines 499:4-524:5
     Visibility: public -/
 def gate.Gate.map
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (g : Std.U64)
@@ -1192,14 +1395,52 @@ def gate.Gate.map
     let i ← DATA_SIZE - g
     if len <= i
     then
-      let i1 ← self.layout.base + g
-      let (b, t) ← HostInst.map self.host i1 len
-      ok (b, { self with host := t })
+      let b ← gate.whole g
+      if b
+      then
+        let b1 ← gate.whole len
+        if b1
+        then
+          let i1 ← g / gate.PAGE_SIZE
+          let lo ← lift (UScalar.cast .Usize i1)
+          let i2 ← g + len
+          let i3 ← i2 / gate.PAGE_SIZE
+          let hi ← lift (UScalar.cast .Usize i3)
+          let i4 := alloc.vec.Vec.len self.own
+          if hi > i4
+          then ok (false, self)
+          else
+            let pages ← len / gate.PAGE_SIZE
+            let had ← gate.held self.own lo hi
+            let (a, account_back) ← HostInst.account self.host
+            let i5 ← pages - had
+            let (b2, a1) ← account.Account.take a i5
+            if b2
+            then
+              let t := account_back a1
+              let i6 ← self.layout.base + g
+              let (b3, t1) ← HostInst.map t i6 len
+              if b3
+              then
+                let v ← gate.note self.own lo hi 1#u8
+                ok (true, { self with host := t1, own := v })
+              else
+                let (a2, account_back1) ← HostInst.account t1
+                let a3 ← account.Account.give a2 pages
+                let v ← gate.note self.own lo hi 0#u8
+                let t2 := account_back1 a3
+                ok (false, { self with host := t2, own := v })
+            else
+              let t := account_back a1
+              let t1 ← HostInst.over t
+              ok (false, { self with host := t1 })
+        else ok (false, self)
+      else ok (false, self)
     else ok (false, self)
   else ok (false, self)
 
 /-- [checker::gate::{checker::gate::Gate<H>}::unmap]:
-    Source: 'src/gate.rs', lines 426:4-432:5
+    Source: 'src/gate.rs', lines 530:4-546:5
     Visibility: public -/
 def gate.Gate.unmap
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (g : Std.U64)
@@ -1211,14 +1452,36 @@ def gate.Gate.unmap
     let i ← DATA_SIZE - g
     if len <= i
     then
-      let i1 ← self.layout.base + g
-      let (b, t) ← HostInst.unmap self.host i1 len
-      ok (b, { self with host := t })
+      let b ← gate.whole g
+      if b
+      then
+        let b1 ← gate.whole len
+        if b1
+        then
+          let i1 ← g / gate.PAGE_SIZE
+          let lo ← lift (UScalar.cast .Usize i1)
+          let i2 ← g + len
+          let i3 ← i2 / gate.PAGE_SIZE
+          let hi ← lift (UScalar.cast .Usize i3)
+          let i4 := alloc.vec.Vec.len self.own
+          if hi > i4
+          then ok (false, self)
+          else
+            let had ← gate.held self.own lo hi
+            let i5 ← self.layout.base + g
+            let (did, t) ← HostInst.unmap self.host i5 len
+            let (a, account_back) ← HostInst.account t
+            let a1 ← account.Account.give a had
+            let v ← gate.note self.own lo hi 0#u8
+            let t1 := account_back a1
+            ok (did, { self with host := t1, own := v })
+        else ok (false, self)
+      else ok (false, self)
     else ok (false, self)
   else ok (false, self)
 
 /-- [checker::gate::{checker::gate::Gate<H>}::new_object]:
-    Source: 'src/gate.rs', lines 436:4-438:5
+    Source: 'src/gate.rs', lines 550:4-552:5
     Visibility: public -/
 def gate.Gate.new_object
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) :
@@ -1228,7 +1491,7 @@ def gate.Gate.new_object
   ok (o, { self with host := t })
 
 /-- [checker::gate::{checker::gate::Gate<H>}::map_object]:
-    Source: 'src/gate.rs', lines 444:4-458:5
+    Source: 'src/gate.rs', lines 563:4-603:5
     Visibility: public -/
 def gate.Gate.map_object
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (g : Std.U64)
@@ -1240,15 +1503,59 @@ def gate.Gate.map_object
     let i ← DATA_SIZE - g
     if len <= i
     then
-      let i1 ← self.layout.base + g
-      let (b, t) ←
-        HostInst.map_object self.host i1 len object offset writable
-      ok (b, { self with host := t })
+      let b ← gate.whole g
+      if b
+      then
+        let b1 ← gate.whole len
+        if b1
+        then
+          let b2 ← gate.whole offset
+          if b2
+          then
+            if object < account.OBJECTS
+            then
+              let i1 ← core.num.U64.MAX - offset
+              if len <= i1
+              then
+                let i2 ← g / gate.PAGE_SIZE
+                let lo ← lift (UScalar.cast .Usize i2)
+                let i3 ← g + len
+                let i4 ← i3 / gate.PAGE_SIZE
+                let hi ← lift (UScalar.cast .Usize i4)
+                let i5 := alloc.vec.Vec.len self.own
+                if hi > i5
+                then ok (false, self)
+                else
+                  let (a, account_back) ← HostInst.account self.host
+                  let i6 ← offset + len
+                  let i7 ← i6 / gate.PAGE_SIZE
+                  let (b3, a1) ← account.Account.reach a object i7
+                  if b3
+                  then
+                    let had ← gate.held self.own lo hi
+                    let t := account_back a1
+                    let i8 ← self.layout.base + g
+                    let (did, t1) ←
+                      HostInst.map_object t i8 len object offset writable
+                    let (a2, account_back1) ← HostInst.account t1
+                    let a3 ← account.Account.give a2 had
+                    let v ← gate.note self.own lo hi 0#u8
+                    let t2 := account_back1 a3
+                    ok (did, { self with host := t2, own := v })
+                  else
+                    let t := account_back a1
+                    let t1 ← HostInst.over t
+                    ok (false, { self with host := t1 })
+              else ok (false, self)
+            else ok (false, self)
+          else ok (false, self)
+        else ok (false, self)
+      else ok (false, self)
     else ok (false, self)
   else ok (false, self)
 
 /-- [checker::gate::{checker::gate::Gate<H>}::image_size]:
-    Source: 'src/gate.rs', lines 461:4-463:5
+    Source: 'src/gate.rs', lines 606:4-608:5
     Visibility: public -/
 def gate.Gate.image_size
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) :
@@ -1257,7 +1564,7 @@ def gate.Gate.image_size
   HostInst.image_size self.host
 
 /-- [checker::gate::{checker::gate::Gate<H>}::read_image]:
-    Source: 'src/gate.rs', lines 468:4-474:5
+    Source: 'src/gate.rs', lines 613:4-619:5
     Visibility: public -/
 def gate.Gate.read_image
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (g : Std.U64)
@@ -1276,7 +1583,7 @@ def gate.Gate.read_image
   else ok (none, self)
 
 /-- [checker::gate::{checker::gate::Gate<H>}::clock]:
-    Source: 'src/gate.rs', lines 478:4-480:5
+    Source: 'src/gate.rs', lines 623:4-625:5
     Visibility: public -/
 def gate.Gate.clock
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (which : Std.U32)
@@ -1286,7 +1593,7 @@ def gate.Gate.clock
   HostInst.clock self.host which
 
 /-- [checker::gate::{checker::gate::Gate<H>}::input]:
-    Source: 'src/gate.rs', lines 485:4-491:5
+    Source: 'src/gate.rs', lines 630:4-636:5
     Visibility: public -/
 def gate.Gate.input
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (g : Std.U64)
@@ -1305,7 +1612,7 @@ def gate.Gate.input
   else ok (none, self)
 
 /-- [checker::gate::{checker::gate::Gate<H>}::random]:
-    Source: 'src/gate.rs', lines 496:4-502:5
+    Source: 'src/gate.rs', lines 641:4-647:5
     Visibility: public -/
 def gate.Gate.random
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (g : Std.U64)
@@ -1324,7 +1631,7 @@ def gate.Gate.random
   else ok (false, self)
 
 /-- [checker::gate::{checker::gate::Gate<H>}::file]:
-    Source: 'src/gate.rs', lines 508:4-514:5
+    Source: 'src/gate.rs', lines 653:4-659:5
     Visibility: public -/
 def gate.Gate.file
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (op : Std.U32)
@@ -1343,7 +1650,7 @@ def gate.Gate.file
   else ok (none, self)
 
 /-- [checker::gate::{checker::gate::Gate<H>}::net]:
-    Source: 'src/gate.rs', lines 519:4-525:5
+    Source: 'src/gate.rs', lines 664:4-670:5
     Visibility: public -/
 def gate.Gate.net
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (op : Std.U32)
@@ -1362,7 +1669,7 @@ def gate.Gate.net
   else ok (none, self)
 
 /-- [checker::gate::{checker::gate::Gate<H>}::wait]:
-    Source: 'src/gate.rs', lines 530:4-532:5
+    Source: 'src/gate.rs', lines 675:4-677:5
     Visibility: public -/
 def gate.Gate.wait
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (ns : Std.U64)
@@ -1373,7 +1680,7 @@ def gate.Gate.wait
   ok { self with host := t }
 
 /-- [checker::gate::{checker::gate::Gate<H>}::terminal]:
-    Source: 'src/gate.rs', lines 536:4-538:5
+    Source: 'src/gate.rs', lines 681:4-683:5
     Visibility: public -/
 def gate.Gate.terminal
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) :
@@ -1382,7 +1689,7 @@ def gate.Gate.terminal
   HostInst.terminal self.host
 
 /-- [checker::gate::{checker::gate::Gate<H>}::signals]:
-    Source: 'src/gate.rs', lines 542:4-544:5
+    Source: 'src/gate.rs', lines 687:4-689:5
     Visibility: public -/
 def gate.Gate.signals
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) :
@@ -1392,7 +1699,7 @@ def gate.Gate.signals
   ok (i, { self with host := t })
 
 /-- [checker::gate::{checker::gate::Gate<H>}::start]:
-    Source: 'src/gate.rs', lines 549:4-561:5
+    Source: 'src/gate.rs', lines 694:4-706:5
     Visibility: public -/
 def gate.Gate.start
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (sp : Std.U64)
@@ -1417,7 +1724,7 @@ def gate.Gate.start
   else ok none
 
 /-- [checker::gate::{checker::gate::Gate<H>}::resume]:
-    Source: 'src/gate.rs', lines 566:4-572:5
+    Source: 'src/gate.rs', lines 711:4-717:5
     Visibility: public -/
 def gate.Gate.resume
   {H : Type _} (HostInst : gate.Host H) (self : gate.Gate H) (target : Std.U64)
@@ -1430,67 +1737,67 @@ def gate.Gate.resume
   else ok none
 
 /-- [checker::{impl core::clone::Clone for checker::Layout}::clone]:
-    Source: 'src/lib.rs', lines 51:9-51:14
+    Source: 'src/lib.rs', lines 54:9-54:14
     Visibility: public -/
 def Layout.Insts.CoreCloneClone.clone (self : Layout) : Result Layout := do
   ok self
 
 /-- Trait implementation: [checker::{impl core::clone::Clone for checker::Layout}]
-    Source: 'src/lib.rs', lines 51:9-51:14 -/
+    Source: 'src/lib.rs', lines 54:9-54:14 -/
 @[reducible]
 def Layout.Insts.CoreCloneClone : core.clone.Clone Layout := {
   clone := Layout.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [checker::{impl core::marker::Copy for checker::Layout}]
-    Source: 'src/lib.rs', lines 51:16-51:20 -/
+    Source: 'src/lib.rs', lines 54:16-54:20 -/
 @[reducible]
 def Layout.Insts.CoreMarkerCopy : core.marker.Copy Layout := {
   cloneInst := Layout.Insts.CoreCloneClone
 }
 
 /-- [checker::{impl core::clone::Clone for checker::Mode}::clone]:
-    Source: 'src/lib.rs', lines 95:9-95:14
+    Source: 'src/lib.rs', lines 98:9-98:14
     Visibility: public -/
 def Mode.Insts.CoreCloneClone.clone (self : Mode) : Result Mode := do
   ok self
 
 /-- Trait implementation: [checker::{impl core::clone::Clone for checker::Mode}]
-    Source: 'src/lib.rs', lines 95:9-95:14 -/
+    Source: 'src/lib.rs', lines 98:9-98:14 -/
 @[reducible]
 def Mode.Insts.CoreCloneClone : core.clone.Clone Mode := {
   clone := Mode.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [checker::{impl core::marker::Copy for checker::Mode}]
-    Source: 'src/lib.rs', lines 95:16-95:20 -/
+    Source: 'src/lib.rs', lines 98:16-98:20 -/
 @[reducible]
 def Mode.Insts.CoreMarkerCopy : core.marker.Copy Mode := {
   cloneInst := Mode.Insts.CoreCloneClone
 }
 
 /-- [checker::{impl core::clone::Clone for checker::Instr}::clone]:
-    Source: 'src/lib.rs', lines 104:9-104:14
+    Source: 'src/lib.rs', lines 107:9-107:14
     Visibility: public -/
 def Instr.Insts.CoreCloneClone.clone (self : Instr) : Result Instr := do
   ok self
 
 /-- Trait implementation: [checker::{impl core::clone::Clone for checker::Instr}]
-    Source: 'src/lib.rs', lines 104:9-104:14 -/
+    Source: 'src/lib.rs', lines 107:9-107:14 -/
 @[reducible]
 def Instr.Insts.CoreCloneClone : core.clone.Clone Instr := {
   clone := Instr.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [checker::{impl core::marker::Copy for checker::Instr}]
-    Source: 'src/lib.rs', lines 104:16-104:20 -/
+    Source: 'src/lib.rs', lines 107:16-107:20 -/
 @[reducible]
 def Instr.Insts.CoreMarkerCopy : core.marker.Copy Instr := {
   cloneInst := Instr.Insts.CoreCloneClone
 }
 
 /-- [checker::in_code]:
-    Source: 'src/lib.rs', lines 624:0-626:1
+    Source: 'src/lib.rs', lines 627:0-629:1
     Visibility: public -/
 def in_code (l : Layout) (a : Std.U64) : Result Bool := do
   if a >= l.code_base

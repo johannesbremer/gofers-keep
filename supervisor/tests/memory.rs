@@ -1,6 +1,7 @@
 //! The guest's address space, over a host layer that only notes which pages
 //! are mapped.
 
+use checker::account::Account;
 use checker::gate::{Gate, Host, PAGE_SIZE};
 use std::collections::{HashMap, HashSet};
 use supervisor::Memory;
@@ -34,7 +35,17 @@ fn fresh() -> u64 {
 /// object's number, the page of the object, and whether it is writable, as
 /// `object << 32 | page << 1 | writable`.
 #[derive(Default)]
-struct Pages(HashSet<u64>, HashMap<u64, u64>, u64);
+struct Pages(HashSet<u64>, HashMap<u64, u64>, u64, Free);
+
+/// An account without a limit: these tests are not about the count of
+/// memory.
+struct Free(Account);
+
+impl Default for Free {
+    fn default() -> Free {
+        Free(Account::new(u64::MAX))
+    }
+}
 
 impl Host for Pages {
     fn reserve_region(&mut self, _len: u64) -> Option<u64> {
@@ -132,6 +143,10 @@ impl Host for Pages {
     fn net(&mut self, _op: u32, _handle: u64, _addr: u64, _len: u64, _arg: u64) -> u64 {
         0
     }
+    fn account(&mut self) -> &mut Account {
+        &mut self.3.0
+    }
+    fn over(&mut self) {}
 }
 
 fn setup() -> (Gate<Pages>, Memory) {

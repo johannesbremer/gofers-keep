@@ -20,8 +20,17 @@ set_option maxRecDepth 2048
 
 namespace checker
 
+/-- [checker::account::Account]
+    Source: 'src/account.rs', lines 31:0-42:1
+    Visibility: public -/
+structure account.Account where
+  limit : Std.U64
+  rest : Std.U64
+  used : Std.U64
+  marks : Array Std.U64 256#usize
+
 /-- Trait declaration: [checker::gate::Host]
-    Source: 'src/gate.rs', lines 146:0-259:1
+    Source: 'src/gate.rs', lines 160:0-283:1
     Visibility: public -/
 structure gate.Host (Self : Type _) where
   reserve_region : Self → Std.U64 → Result ((Option Std.U64) × Self)
@@ -51,9 +60,11 @@ structure gate.Host (Self : Type _) where
     Result (Std.U64 × Self)
   net : Self → Std.U32 → Std.U64 → Std.U64 → Std.U64 → Std.U64 →
     Result (Std.U64 × Self)
+  account : Self → Result (account.Account × (account.Account → Self))
+  over : Self → Result Self
 
 /-- [checker::Layout]
-    Source: 'src/lib.rs', lines 52:0-59:1
+    Source: 'src/lib.rs', lines 55:0-62:1
     Visibility: public -/
 structure Layout where
   base : Std.U64
@@ -61,14 +72,16 @@ structure Layout where
   code_base : Std.U64
 
 /-- [checker::gate::Gate]
-    Source: 'src/gate.rs', lines 267:0-270:1
+    Source: 'src/gate.rs', lines 292:0-302:1
     Visibility: public -/
 structure gate.Gate (H : Type _) where
   layout : Layout
   host : H
+  own : alloc.vec.Vec Std.U8
+  code : Std.U64
 
 /-- [checker::gate::Start]
-    Source: 'src/gate.rs', lines 274:0-285:1
+    Source: 'src/gate.rs', lines 332:0-343:1
     Visibility: public -/
 structure gate.Start where
   rt : Std.U64
@@ -78,7 +91,7 @@ structure gate.Start where
   rb : Std.U64
 
 /-- [checker::Mode]
-    Source: 'src/lib.rs', lines 96:0-101:1
+    Source: 'src/lib.rs', lines 99:0-104:1
     Visibility: public -/
 @[discriminant isize]
 inductive Mode where
@@ -86,7 +99,7 @@ inductive Mode where
 | Uxtw : Std.U32 → Std.U32 → Mode
 
 /-- [checker::Instr]
-    Source: 'src/lib.rs', lines 105:0-150:1
+    Source: 'src/lib.rs', lines 108:0-153:1
     Visibility: public -/
 @[discriminant isize]
 inductive Instr where
