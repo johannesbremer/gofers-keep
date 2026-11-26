@@ -529,6 +529,13 @@ Each step ends with a test in the repository, and none needs the next.
      numbers, a second way of asking whether a socket is ready, the
      branch of the signal handler that reported a hung container's
      threads, and a socket option that was there for speed.
+     The two decisions of the host layer went into the proven crate
+     (`checker/src/policy.rs`): what one name of a file is, and where a
+     tenant may connect. Each is proven to say yes for exactly what the
+     README says (`refinement/CheckerProof/Policy.lean`, `one_name_spec`
+     and `may_connect_spec`), tested at its edges on the compiled code,
+     and 20 mutants of them fail both. That the host layer asks before
+     it acts is still the host layer's.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor

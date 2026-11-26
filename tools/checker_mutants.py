@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Mutation tests for the Rust checker and the gate (checker/src/).
+"""Mutation tests for the Rust checker, the gate and the two decisions of
+the host layer (checker/src/).
 
-Each mutant puts one bug into the checker, the layout constructor or the
-gate. Two things must then fail:
+Each mutant puts one bug into the checker, the layout constructor, the
+gate or one of the two decisions. Two things must then fail:
   * the tests: the differential test against the Lean rules
-    (checker/tests/model.rs) and the tests of the layout constructor;
+    (checker/tests/model.rs) and the tests of the layout constructor, of
+    the gate and of the decisions;
   * the proof that the checker decides as the Lean rules
     (refinement/CheckerProof), after translating the checker again.
 A mutant that survives either is a bug that link would not notice.
@@ -23,6 +25,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LIB = ROOT / "checker" / "src" / "lib.rs"
 GATE = ROOT / "checker" / "src" / "gate.rs"
+POLICY = ROOT / "checker" / "src" / "policy.rs"
 GENERATED = [ROOT / "refinement" / "Checker" / f for f in ("Funs.lean", "Types.lean")]
 
 # (name, text to replace, replacement). Each text must occur exactly once.
@@ -278,6 +281,46 @@ MUTANTS = [
     ("gate write: any guest address",
      "        if g <= DATA_SIZE - 8 {\n            self.host.write(",
      "        if g <= DATA_SIZE {\n            self.host.write("),
+    ("policy name: the empty name is one",
+     "    n != 0 && n <= 255 && plain(name, 0)", "    n <= 255 && plain(name, 0)"),
+    ("policy name: a name of 256 bytes is one",
+     "n != 0 && n <= 255 &&", "n != 0 && n <= 256 &&"),
+    ("policy name: a `/` in a name",
+     "if name[i] == b'/' || name[i] == 0 {", "if name[i] == 0 {"),
+    ("policy name: a zero byte in a name",
+     "if name[i] == b'/' || name[i] == 0 {", "if name[i] == b'/' {"),
+    ("policy name: the first byte not looked at",
+     "&& plain(name, 0)", "&& plain(name, 1)"),
+    ("policy name: `.` is a name",
+     " && !is_dot(name)", ""),
+    ("policy name: `..` is a name",
+     " && !is_dots(name)", ""),
+    ("policy name: `..` with any second byte is no name",
+     "name.len() == 2 && name[0] == b'.' && name[1] == b'.'", "name.len() == 2 && name[0] == b'.'"),
+    ("policy name: `..namedfork` is a name",
+     " && !is_fork(name)", ""),
+    ("policy name: `..NAMEDFORK` is a name",
+     "if small(name[i]) != FORK[i] {", "if name[i] != FORK[i] {"),
+    ("policy name: `..Namedfork` is a name",
+     "if b >= b'A' && b <= b'Z' { b + 32 } else { b }", "if b > b'N' && b <= b'Z' { b + 32 } else { b }"),
+    ("policy name: `..namedfoRk` is a name",
+     "if b >= b'A' && b <= b'Z' { b + 32 } else { b }", "if b >= b'A' && b < b'R' { b + 32 } else { b }"),
+    ("policy name: `..namedfork` compared from its third byte",
+     "fork_from(name, 0)", "fork_from(name, 2)"),
+    ("policy name: `..namedfork` without its last byte compared",
+     "    while i < 11 {\n        if small(", "    while i < 10 {\n        if small("),
+    ("policy connect: without a network",
+     "    network && first != 0 && first < 224", "    first != 0 && first < 224"),
+    ("policy connect: to addresses that begin with 0",
+     "network && first != 0 && first < 224", "network && first < 224"),
+    ("policy connect: to addresses that begin with 224",
+     "first != 0 && first < 224 &&", "first != 0 && first <= 224 &&"),
+    ("policy connect: to the loopback, allowed or not",
+     " && (first != 127 || loopback)", ""),
+    ("policy connect: never to the loopback",
+     "(first != 127 || loopback)", "first != 127"),
+    ("policy connect: the second byte decides",
+     "let first = address[0];", "let first = address[1];"),
 ]
 
 
@@ -309,7 +352,7 @@ def proof() -> tuple[bool, str]:
 
 
 def main() -> int:
-    saved = {p: p.read_text() for p in [LIB, GATE, *GENERATED]}
+    saved = {p: p.read_text() for p in [LIB, GATE, POLICY, *GENERATED]}
     bad = 0
     only: list[str] = []
     try:
@@ -321,7 +364,8 @@ def main() -> int:
         for name, old, new in MUTANTS:
             if only and not any(o in name for o in only):
                 continue
-            file = GATE if name.startswith("gate ") else LIB
+            file = (GATE if name.startswith("gate ")
+                    else POLICY if name.startswith("policy ") else LIB)
             src = saved[file]
             if src.count(old) != 1:
                 print(f"STALE     {name}: text occurs {src.count(old)} times")

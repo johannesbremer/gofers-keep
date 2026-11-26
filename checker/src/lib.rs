@@ -21,6 +21,7 @@
 #![forbid(unsafe_code)]
 
 pub mod gate;
+pub mod policy;
 
 /// Size of a tenant region: what a 32-bit offset can reach.
 pub const DATA_SIZE: u64 = 4294967296;

@@ -53,7 +53,7 @@ structure gate.Host (Self : Type _) where
     Result (Std.U64 × Self)
 
 /-- [checker::Layout]
-    Source: 'src/lib.rs', lines 51:0-58:1
+    Source: 'src/lib.rs', lines 52:0-59:1
     Visibility: public -/
 structure Layout where
   base : Std.U64
@@ -78,7 +78,7 @@ structure gate.Start where
   rb : Std.U64
 
 /-- [checker::Mode]
-    Source: 'src/lib.rs', lines 95:0-100:1
+    Source: 'src/lib.rs', lines 96:0-101:1
     Visibility: public -/
 @[discriminant isize]
 inductive Mode where
@@ -86,7 +86,7 @@ inductive Mode where
 | Uxtw : Std.U32 → Std.U32 → Mode
 
 /-- [checker::Instr]
-    Source: 'src/lib.rs', lines 104:0-149:1
+    Source: 'src/lib.rs', lines 105:0-150:1
     Visibility: public -/
 @[discriminant isize]
 inductive Instr where

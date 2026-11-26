@@ -159,19 +159,14 @@ pub fn set_directory(directory: std::fs::File) {
 
 /// The one name in `memory`, if it is one: not empty, not too long, without
 /// `/` and without a zero byte, and none of `.`, `..` and `..namedfork`.
+/// macOS reads a path that ends in `..namedfork/rsrc` as another part of
+/// the file before it. No call here takes a path, so that reading is
+/// never asked for; but a directory of this name would hold files that no
+/// program of the host reaches by their paths, not even to remove them.
 fn name(memory: &[u8]) -> Option<CString> {
-    if memory.is_empty() || memory.len() > 255 || memory == b"." || memory == b".." {
-        return None;
-    }
-    if memory.contains(&b'/') {
-        return None;
-    }
-    // macOS reads a path that ends in `..namedfork/rsrc` as another part
-    // of the file before it. No call here takes a path, so that reading
-    // is never asked for; but a directory of this name would hold files
-    // that no program of the host reaches by their paths, not even to
-    // remove them.
-    if memory.eq_ignore_ascii_case(b"..namedfork") {
+    // What one name is, is decided in the proven crate, and proven there
+    // to be this (`refinement/CheckerProof/Policy.lean`).
+    if !checker::policy::one_name(memory) {
         return None;
     }
     CString::new(memory).ok()

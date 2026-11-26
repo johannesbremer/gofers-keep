@@ -151,19 +151,6 @@ pub fn waited_for() -> Vec<libc::pollfd> {
     WAITED_FOR.lock().map(|w| w.clone()).unwrap_or_default()
 }
 
-/// May the tenant connect to `address`?
-fn reachable(address: [u8; 4]) -> bool {
-    match address[0] {
-        // "This network", and addresses for many machines at once.
-        0 | 224..=255 => false,
-        127 => LOOPBACK.load(Ordering::SeqCst),
-        _ => true,
-    }
-}
-
-/// A new socket of this process for the tenant: it never waits, it is not
-/// passed on to another program, and a write to a connection that is over
-/// is an error and not a signal for `keep`.
 fn socket(kind: libc::c_int) -> Option<OwnedFd> {
     let fd = unsafe { libc::socket(libc::AF_INET, kind, 0) };
     if fd < 0 {
@@ -264,7 +251,11 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
                 return err(EINVAL);
             };
             let address = [to[0], to[1], to[2], to[3]];
-            if !network || !reachable(address) {
+            // Where a tenant may connect is decided in the proven crate,
+            // and proven there to be what it says
+            // (`refinement/CheckerProof/Policy.lean`).
+            let loopback = LOOPBACK.load(Ordering::SeqCst);
+            if !checker::policy::may_connect(address, network, loopback) {
                 return err(ENETUNREACH);
             }
             let (kind, of) = match arg {
