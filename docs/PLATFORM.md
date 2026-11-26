@@ -412,8 +412,15 @@ Each step ends with a test in the repository, and none needs the next.
      that asks `keep` to end ends it at once. Two more methods of the
      gate, each proven to touch no memory: `terminal`, `signals`. Tests:
      `keep/tests/terminal.rs`.
-   - Not done: a network, users other than root, files of the host as
-     they are, and the rest of a container's description.
+   - Done: a container is what its description says, and the image says
+     what the description leaves open, put together as Docker does it:
+     the entry point and the command, the environment, the directory the
+     command starts in, the container's name, and the user, with the
+     groups the image lists the user in. All of it in the start-up
+     program, inside the sandbox; nothing in the gate or the host layer
+     changed for it.
+   - Not done: a network, files of the host as they are, limits, and a
+     second command in a running container.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor

@@ -27,6 +27,7 @@ import (
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/devpts"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
+	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 	"gvisor.dev/gvisor/pkg/waiter"
@@ -67,8 +68,10 @@ func hostTerminal() (rows, cols uint16, ok bool) {
 func newTerminal(fs *files, tg *kernel.ThreadGroup, fdTable *kernel.FDTable, rows, cols uint16) (*terminal, error) {
 	// As the process would open them itself: a replica end becomes the
 	// controlling terminal of the session leader that opens it.
+	// The terminal is then the process's user's.
 	ctx := tg.Leader().AsyncContext()
-	master, err := fs.vfs.OpenAt(ctx, fs.creds, fs.at("/dev/pts/ptmx"), &vfs.OpenOptions{
+	creds := auth.CredentialsFromContext(ctx)
+	master, err := fs.vfs.OpenAt(ctx, creds, fs.at("/dev/pts/ptmx"), &vfs.OpenOptions{
 		Flags: linux.O_RDWR | linux.O_NONBLOCK,
 	})
 	if err != nil {
@@ -79,7 +82,7 @@ func newTerminal(fs *files, tg *kernel.ThreadGroup, fdTable *kernel.FDTable, row
 		return nil, fmt.Errorf("/dev/pts/ptmx is not a pseudo-terminal")
 	}
 	devpts.SetWindowSize(master, rows, cols)
-	replica, err := fs.vfs.OpenAt(ctx, fs.creds, fs.at(fmt.Sprintf("/dev/pts/%d", n)), &vfs.OpenOptions{
+	replica, err := fs.vfs.OpenAt(ctx, creds, fs.at(fmt.Sprintf("/dev/pts/%d", n)), &vfs.OpenOptions{
 		Flags: linux.O_RDWR,
 	})
 	if err != nil {

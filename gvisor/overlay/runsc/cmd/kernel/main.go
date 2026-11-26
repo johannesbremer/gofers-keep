@@ -25,12 +25,21 @@
 // the container's first process is the command the image names, or the
 // command given here:
 //
-//	kernel [COMMAND [ARGUMENT]...]
+//	kernel [OPTION]... [--] [COMMAND [ARGUMENT]...]
 //
-// If the environment variable KERNEL_VOLUME names a directory of the
-// container, the one directory of the host that the nucleus lets this
-// program reach is copied there, and written back when the container's
-// first process is over.
+// The options say what the container is to be beyond its image:
+//
+//	--env NAME=VALUE     a variable of the environment, over the image's
+//	--workdir DIRECTORY  where the command starts, in place of the image's
+//	--user USER[:GROUP]  who the command runs as: names of the image's
+//	                     /etc/passwd and /etc/group, or numbers
+//	--hostname NAME      the container's name for itself
+//	--entrypoint PROGRAM the program that gets COMMAND as its arguments, in
+//	                     place of the image's; none if PROGRAM is empty
+//	--volume PLACE       the one directory of the host that the nucleus
+//	                     lets this program reach is copied to PLACE, and
+//	                     written back when the container's first process
+//	                     is over
 //
 // The container's standard input, output and error are this program's own,
 // and this program leaves with the exit status of the container's first
@@ -45,12 +54,11 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"os"
 	"path"
-	"slices"
-	"strings"
 
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/cpuid"
@@ -105,6 +113,9 @@ func step(what string) {
 }
 
 func main() {
+	desc, err := describe(os.Args[1:])
+	check("the description", err)
+
 	// gVisor's own log is for whoever asks for it.
 	if os.Getenv("KERNEL_LOG") == "" {
 		log.SetTarget(log.GoogleEmitter{Writer: &log.Writer{Next: io.Discard}})
@@ -145,7 +156,7 @@ func main() {
 		ApplicationCores:     1,
 		Vdso:                 vdso,
 		VdsoParams:           params,
-		RootUTSNamespace:     kernel.NewUTSNamespace("container", "", userns),
+		RootUTSNamespace:     kernel.NewUTSNamespace(desc.hostname, "", userns),
 		RootIPCNamespace:     kernel.NewIPCNamespace(userns),
 		RootPIDNamespace:     kernel.NewRootPIDNamespace(userns),
 		MaxFDLimit:           kernel.MaxFdLimit,
@@ -204,7 +215,7 @@ func main() {
 	// The container's directory of the host, if it was given one: its
 	// files are copied in now, and written back at the end.
 	var shared *volume
-	if at := os.Getenv("KERNEL_VOLUME"); at != "" {
+	if at := desc.volume; at != "" {
 		shared = &volume{fs: fs, at: path.Clean("/" + at), loaded: map[string]bool{}}
 		check(shared.at, fs.mkdirAll(shared.at))
 		check(shared.at, shared.load(0, shared.at))
@@ -212,31 +223,30 @@ func main() {
 		step("directory")
 	}
 
-	// The container's first process: the command given here, or the one
-	// the image names, with the image's environment and directory.
-	argv := os.Args[1:]
-	if len(argv) == 0 {
-		argv = append(append(argv, config.Entrypoint...), config.Cmd...)
-	}
+	// The container's first process: its command, its user, its
+	// environment and its directory, as the description says, or else
+	// the image.
+	argv := desc.argv(config)
 	if len(argv) == 0 {
 		check("the command", fmt.Errorf("the image names none, and none was given"))
 	}
-	if config.User != "" && config.User != "0" && config.User != "root" && config.User != "0:0" {
-		check("the user", fmt.Errorf("%q: only root so far", config.User))
+	// Root, if nobody says otherwise. Anyone but root has none of root's
+	// powers.
+	uid, gid, more, err := fs.who(cmp.Or(desc.user, config.User, "0"))
+	check("the user", err)
+	groups := make([]auth.KGID, len(more))
+	for i, g := range more {
+		groups[i] = auth.KGID(g)
 	}
-	wd := config.WorkingDir
-	if wd == "" {
-		wd = "/"
-	}
+	procCreds := auth.NewUserCredentials(auth.KUID(uid), auth.KGID(gid), groups, nil, userns)
+	// The directory is made if it is not there, as Docker does.
+	wd := path.Clean("/" + cmp.Or(desc.workdir, config.WorkingDir))
+	check(wd, fs.mkdirAll(wd))
 	// Its standard streams: a terminal of its own if the kernel's are a
 	// terminal, and the kernel's streams otherwise.
 	rows, cols, atTerminal := hostTerminal()
-	envv := config.Env
-	if atTerminal && !slices.ContainsFunc(envv, func(e string) bool { return strings.HasPrefix(e, "TERM=") }) {
-		// What kind of terminal it is, for programs that draw on it: the
-		// kind nearly every terminal understands.
-		envv = append(slices.Clone(envv), "TERM=xterm")
-	}
+	envv, err := fsuser.MaybeAddExecUserHome(ctx, mntns, procCreds.RealKUID, desc.environment(config, atTerminal))
+	check("the user's directory", err)
 	fdTable := k.NewFDTable()
 	if !atTerminal {
 		for fd, flags := range []uint32{linux.O_RDONLY, linux.O_WRONLY, linux.O_WRONLY} {
@@ -250,7 +260,7 @@ func main() {
 		Argv:                 argv,
 		Envv:                 envv,
 		WorkingDirectory:     wd,
-		Credentials:          creds,
+		Credentials:          procCreds,
 		FDTable:              fdTable,
 		Umask:                0022,
 		Limits:               limits.NewLimitSet(),

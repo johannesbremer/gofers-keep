@@ -25,23 +25,32 @@ fn main() {
         }
         exit(0);
     }
-    const USAGE: &str = "usage: keep run [--kernel KERNEL] [--repeatable] [--volume DIRECTORY:PLACE]\n                \
-        IMAGE [COMMAND [ARGUMENT]...]\n       \
+    const USAGE: &str = "usage: keep run [OPTION]... IMAGE [COMMAND [ARGUMENT]...]\n       \
         keep [--env NAME=VALUE]... PROGRAM [ARGUMENT]...\n       \
         keep --scan PROGRAM\n\n\
         `keep run` starts a container from IMAGE, a Docker image as `docker save` writes it,\n\
-        and runs COMMAND in it, or the command the image names. KERNEL is the container's\n\
-        kernel (gvisor/build.sh builds it); without --kernel it is $KEEP_KERNEL.\n\
-        With --volume the container gets DIRECTORY of this machine at PLACE: its files\n\
-        are copied in when the container starts, and what the container made of them is\n\
-        written back when its command is over. Symbolic links are left alone.\n\
+        and runs COMMAND in it, or the command the image names. Its options:\n\n  \
+        --kernel KERNEL       the container's kernel (gvisor/build.sh builds it);\n                        \
+        without it, $KEEP_KERNEL\n  \
+        --env NAME=VALUE      a variable of the environment, over the image's\n  \
+        --workdir DIRECTORY   where the command starts, in place of the image's\n  \
+        --user USER[:GROUP]   who the command runs as, in place of the image's user:\n                        \
+        names of the image's /etc/passwd and /etc/group, or numbers\n  \
+        --hostname NAME       the container's name for itself\n  \
+        --entrypoint PROGRAM  the program that gets COMMAND as its arguments, in place\n                        \
+        of the image's; none if PROGRAM is empty\n  \
+        --volume DIRECTORY:PLACE\n                        \
+        the container gets DIRECTORY of this machine at PLACE: its files are\n                        \
+        copied in when the container starts, and what the container made of\n                        \
+        them is written back when its command is over. Symbolic links are\n                        \
+        left alone\n  \
+        --repeatable          the container's clock and random numbers are its own: the\n                        \
+        clock starts at a fixed moment, a sleep takes no time, and the\n                        \
+        random bytes are always the same, so that every run is the same\n\n\
         If `keep run` is started at a terminal, the container has the terminal: its\n\
         command reads what is typed and can ask for the terminal's size.\n\
         An interrupt, or another signal that asks keep to end, is passed on to the\n\
         container's command the first time. The second one ends keep at once.\n\
-        With --repeatable the container's clock and random numbers are its own: the\n\
-        clock starts at a fixed moment, a sleep takes no time, and the random bytes\n\
-        are always the same, so that every run is the same.\n\
         The second form runs a static arm64 Linux program in the sandbox by itself.";
     let usage = || -> ! {
         eprintln!("{USAGE}");
@@ -53,38 +62,51 @@ fn main() {
     let mut real_time = false;
     let container = args.len() > 1 && args[1] == "run";
     let args = if container {
-        // keep run [--kernel KERNEL] IMAGE [COMMAND [ARGUMENT]...]
+        // keep run [OPTION]... IMAGE [COMMAND [ARGUMENT]...]
         let mut at = 2;
         let mut kernel = std::env::var("KEEP_KERNEL").ok();
+        // What the container's kernel is told of the container.
+        let mut description: Vec<String> = Vec::new();
         real_time = true;
         loop {
-            if at + 1 < args.len() && args[at] == "--kernel" {
-                kernel = Some(args[at + 1].clone());
-                at += 2;
-            } else if at < args.len() && args[at] == "--repeatable" {
-                real_time = false;
-                at += 1;
-            } else if at + 1 < args.len() && args[at] == "--volume" {
-                let Some((directory, place)) = args[at + 1].split_once(':') else {
-                    usage();
-                };
-                // The directory is opened here, once. The container
-                // reaches what is in it by calls that take a handle and
-                // one name, never a path.
-                let opened = std::fs::File::open(directory).unwrap_or_else(|e| {
-                    eprintln!("keep: {directory}: {e}");
-                    exit(2);
-                });
-                if !opened.metadata().is_ok_and(|m| m.is_dir()) {
-                    eprintln!("keep: {directory}: not a directory");
-                    exit(2);
+            let option = args.get(at).map(String::as_str);
+            let value = args.get(at + 1);
+            match (option, value) {
+                (Some("--repeatable"), _) => {
+                    real_time = false;
+                    at += 1;
+                    continue;
                 }
-                keep::files::set_directory(opened);
-                env.push(format!("KERNEL_VOLUME={place}"));
-                at += 2;
-            } else {
-                break;
+                (Some("--kernel"), Some(value)) => kernel = Some(value.clone()),
+                (Some("--volume"), Some(value)) => {
+                    let Some((directory, place)) = value.split_once(':') else {
+                        usage();
+                    };
+                    // The directory is opened here, once. The container
+                    // reaches what is in it by calls that take a handle and
+                    // one name, never a path.
+                    let opened = std::fs::File::open(directory).unwrap_or_else(|e| {
+                        eprintln!("keep: {directory}: {e}");
+                        exit(2);
+                    });
+                    if !opened.metadata().is_ok_and(|m| m.is_dir()) {
+                        eprintln!("keep: {directory}: not a directory");
+                        exit(2);
+                    }
+                    keep::files::set_directory(opened);
+                    description.extend(["--volume".into(), place.into()]);
+                }
+                // What the container is to be beyond its image: the
+                // container's kernel reads these, and knows the image.
+                (
+                    Some(
+                        option @ ("--env" | "--workdir" | "--user" | "--hostname" | "--entrypoint"),
+                    ),
+                    Some(value),
+                ) => description.extend([option.to_string(), value.clone()]),
+                _ => break,
             }
+            at += 2;
         }
         if at >= args.len() || args[at].starts_with("--") {
             usage();
@@ -101,6 +123,8 @@ fn main() {
         });
         keep::host::set_image(image);
         let mut all = vec![kernel];
+        all.extend(description);
+        all.push("--".into());
         all.extend(args.split_off(at + 1));
         all
     } else {

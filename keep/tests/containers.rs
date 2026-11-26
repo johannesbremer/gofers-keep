@@ -105,8 +105,8 @@ fn dockers_hello_world() {
 fn an_alpine_container() {
     let alpine = pinned("IMAGE_ALPINE");
     assert_eq!(
-        shell(&alpine, "head -2 /etc/os-release; echo $((6 * 7)); id"),
-        "NAME=\"Alpine Linux\"\nID=alpine\n42\nuid=0(root) gid=0(root)\n"
+        shell(&alpine, "head -2 /etc/os-release; echo $((6 * 7)); id -u"),
+        "NAME=\"Alpine Linux\"\nID=alpine\n42\n0\n"
     );
     assert_eq!(
         shell(
@@ -183,6 +183,146 @@ fn an_image_names_its_command() {
     assert_eq!(
         container(image, &["hello"]),
         (Some(0), "Hello, world!\n".into(), String::new())
+    );
+}
+
+/// A container is what its description says, and what the description
+/// leaves open the image says: the environment, the directory the command
+/// starts in, the container's name, and the user, who is one of the image
+/// by name or anyone by number.
+#[test]
+fn a_container_is_what_its_description_says() {
+    let kernel = gvisor().join("kernel");
+    let kernel = kernel.to_str().unwrap();
+    let alpine = pinned("IMAGE_ALPINE");
+    let run = |options: &[&str], script: &str| {
+        let mut args = vec!["run", "--kernel", kernel, "--repeatable"];
+        args.extend(options);
+        args.extend([alpine.as_str(), "sh", "-c", script]);
+        keep(&args)
+    };
+    let says = |options: &[&str], script: &str| {
+        let (code, out, err) = run(options, script);
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{script}: {out}");
+        out
+    };
+    // What every container has, if nobody says otherwise.
+    assert_eq!(
+        says(
+            &[],
+            "echo $PATH; echo $HOSTNAME; hostname; echo $HOME; pwd; id"
+        ),
+        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\ncontainer\ncontainer\n\
+         /root\n/\nuid=0(root) gid=0(root) groups=0(root),1(bin),2(daemon),3(sys),4(adm),\
+         6(disk),10(wheel),11(floppy),20(dialout),26(tape),27(video)\n"
+    );
+    // The environment, over the image's and over what every container has.
+    assert_eq!(
+        says(
+            &[
+                "--env",
+                "GREETING=hello there",
+                "--env",
+                "PATH=/bin:/usr/bin"
+            ],
+            "echo $GREETING; echo $PATH"
+        ),
+        "hello there\n/bin:/usr/bin\n"
+    );
+    // A directory that the image does not have is made.
+    assert_eq!(
+        says(
+            &["--workdir", "/srv/new/place", "--hostname", "box"],
+            "pwd; hostname; echo $HOSTNAME"
+        ),
+        "/srv/new/place\nbox\nbox\n"
+    );
+    // A user of the image, by name: with its own group and directory, and
+    // without root's powers.
+    assert_eq!(
+        says(
+            &["--user", "nobody"],
+            "id; echo $HOME; touch /etc/mine 2>/dev/null || echo not allowed; \
+             touch /tmp/mine && echo allowed"
+        ),
+        "uid=65534(nobody) gid=65534(nobody) groups=65534(nobody)\n/\nnot allowed\nallowed\n"
+    );
+    // One that the image lists in more groups than its own.
+    assert_eq!(
+        says(&["--user", "daemon"], "id"),
+        "uid=2(daemon) gid=2(daemon) groups=1(bin),2(daemon),4(adm)\n"
+    );
+    // With a group that was asked for, that one alone.
+    assert_eq!(
+        says(&["--user", "daemon:adm"], "id"),
+        "uid=2(daemon) gid=4(adm) groups=4(adm)\n"
+    );
+    // By number, anyone.
+    assert_eq!(
+        says(&["--user", "1234:5678"], "id -u; id -g; id -G"),
+        "1234\n5678\n5678\n"
+    );
+    let (code, out, err) = run(&["--user", "nosuch"], "id");
+    assert_eq!((code, out.as_str()), (Some(125), ""), "{err}");
+    assert!(err.contains("the image has no such user"), "{err}");
+}
+
+/// The command of a container is put together as Docker does it: the
+/// entry point, then the command. Each is the image's unless one was
+/// given, and an entry point that was given leaves nothing of the image's
+/// command. The image's own user is the command's.
+#[test]
+fn a_container_has_an_entry_point() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("entry");
+    let bin = dir.join("root/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for name in ["goargs", "mhello"] {
+        std::fs::copy(guests().join("pages64").join(name), bin.join(name)).unwrap();
+    }
+    let image = dir.join("entry.tar");
+    let status = Command::new(root().join("tools/make_image.py"))
+        .arg(&image)
+        .arg(dir.join("root"))
+        .args(["--entrypoint", "/bin/goargs", "first"])
+        .args(["--cmd", "second", "third"])
+        .args(["--env", "GREETING=from the image", "--user", "77:88"])
+        .status()
+        .unwrap();
+    assert!(status.success(), "tools/make_image.py failed");
+    let image = image.to_str().unwrap();
+    let kernel = gvisor().join("kernel");
+    let kernel = kernel.to_str().unwrap();
+    let run = |options: &[&str], command: &[&str]| {
+        let mut args = vec!["run", "--kernel", kernel, "--repeatable"];
+        args.extend(options);
+        args.push(image);
+        args.extend(command);
+        let (code, out, err) = keep(&args);
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+        out
+    };
+    assert_eq!(
+        run(&[], &[]),
+        "3 arguments: [first second third]\nGREETING is from the image\n"
+    );
+    // A command takes the place of the image's command only.
+    assert_eq!(
+        run(&["--env", "GREETING=from outside"], &["--other", "one"]),
+        "3 arguments: [first --other one]\nGREETING is from outside\n"
+    );
+    // An entry point takes the place of both.
+    assert_eq!(
+        run(&["--entrypoint", "/bin/mhello"], &[]),
+        "Hello from musl! 1 argument(s), the first is \"/bin/mhello\".\n"
+    );
+    assert_eq!(
+        run(&["--entrypoint", "/bin/goargs"], &["only"]),
+        "1 arguments: [only]\nGREETING is from the image\n"
+    );
+    // No entry point at all: the command is the program.
+    assert_eq!(
+        run(&["--entrypoint", ""], &["/bin/mhello", "x"]),
+        "Hello from musl! 2 argument(s), the first is \"/bin/mhello\".\n"
     );
 }
 

@@ -1,0 +1,232 @@
+// Copyright 2026 The gofers-keep authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build linux && arm64
+
+package main
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/sentry/vfs"
+	"gvisor.dev/gvisor/pkg/usermem"
+)
+
+// description is what a container is to be beyond its image, as whoever
+// starts it says. What it leaves open, the image says.
+type description struct {
+	// env is the environment, NAME=VALUE each, over the image's.
+	env []string
+	// workdir is the directory the command starts in.
+	workdir string
+	// user is who the command runs as: USER or USER:GROUP, names of the
+	// image or numbers.
+	user string
+	// hostname is the container's name for itself.
+	hostname string
+	// entrypoint is the program that gets the command as its arguments,
+	// in place of the image's. Empty for none at all.
+	entrypoint *string
+	// volume is where the directory of the host is in the container.
+	volume string
+	// command is the command, or the arguments of the entry point.
+	command []string
+}
+
+// describe reads a description from the arguments of this program.
+func describe(args []string) (*description, error) {
+	d := &description{hostname: "container"}
+	for len(args) > 0 {
+		option := args[0]
+		if option == "--" {
+			args = args[1:]
+			break
+		}
+		if !strings.HasPrefix(option, "--") {
+			break
+		}
+		if len(args) < 2 {
+			return nil, fmt.Errorf("%s: nothing follows", option)
+		}
+		value := args[1]
+		args = args[2:]
+		switch option {
+		case "--env":
+			if name, _, ok := strings.Cut(value, "="); !ok || name == "" {
+				return nil, fmt.Errorf("--env %s: not NAME=VALUE", value)
+			}
+			d.env = append(d.env, value)
+		case "--workdir":
+			d.workdir = value
+		case "--user":
+			d.user = value
+		case "--hostname":
+			d.hostname = value
+		case "--entrypoint":
+			d.entrypoint = &value
+		case "--volume":
+			d.volume = value
+		default:
+			return nil, fmt.Errorf("%s: no such option", option)
+		}
+	}
+	d.command = args
+	return d, nil
+}
+
+// argv is the command of the container's first process, as Docker puts it
+// together: the entry point, then the command. Each is the image's unless
+// one was given, and an entry point that was given leaves nothing of the
+// image's command.
+func (d *description) argv(image *config) []string {
+	entry, command := image.Entrypoint, image.Cmd
+	if d.entrypoint != nil {
+		entry, command = nil, nil
+		if *d.entrypoint != "" {
+			entry = []string{*d.entrypoint}
+		}
+	}
+	if len(d.command) > 0 {
+		command = d.command
+	}
+	return append(slices.Clone(entry), command...)
+}
+
+// environment is the image's environment with what was given over it, and
+// with what every container has if neither says otherwise: where programs
+// are looked for, the container's name, and at a terminal its kind.
+func (d *description) environment(image *config, atTerminal bool) []string {
+	defaults := []string{
+		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"HOSTNAME=" + d.hostname,
+	}
+	if atTerminal {
+		// The kind nearly every terminal understands.
+		defaults = append(defaults, "TERM=xterm")
+	}
+	var env []string
+	for _, e := range slices.Concat(defaults, image.Env, d.env) {
+		name, _, _ := strings.Cut(e, "=")
+		same := func(other string) bool { return strings.HasPrefix(other, name+"=") }
+		if i := slices.IndexFunc(env, same); i >= 0 {
+			env[i] = e
+		} else {
+			env = append(env, e)
+		}
+	}
+	return env
+}
+
+// read gives what is in the file name of the container, or nothing if
+// there is no such file.
+func (f *files) read(name string) []byte {
+	fd, err := f.vfs.OpenAt(f.ctx, f.creds, f.at(name), &vfs.OpenOptions{Flags: linux.O_RDONLY})
+	if err != nil {
+		return nil
+	}
+	defer fd.DecRef(f.ctx)
+	var all []byte
+	buf := make([]byte, 1<<16)
+	for len(all) < 1<<24 {
+		n, err := fd.Read(f.ctx, usermem.BytesIOSequence(buf), vfs.ReadOptions{})
+		all = append(all, buf[:n]...)
+		if n == 0 || err != nil {
+			break
+		}
+	}
+	return all
+}
+
+// table gives the lines of the file name of the container, each as its
+// fields between colons: the form of /etc/passwd and /etc/group.
+func (f *files) table(name string) [][]string {
+	var rows [][]string
+	for _, line := range strings.Split(string(f.read(name)), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			rows = append(rows, strings.Split(line, ":"))
+		}
+	}
+	return rows
+}
+
+func number(text string) (uint32, bool) {
+	n, err := strconv.ParseUint(text, 10, 32)
+	return uint32(n), err == nil
+}
+
+// who says who "USER" or "USER:GROUP" is in the container, as Docker
+// reads it: USER is a name of the container's /etc/passwd, or a number;
+// GROUP is a name of its /etc/group, or a number. Without GROUP, the group
+// is the user's own, and the user is also in the groups that /etc/group
+// lists it in. The groups the user is in are given in order, the user's
+// group among them.
+func (f *files) who(spec string) (uid, gid uint32, more []uint32, err error) {
+	user, group, hasGroup := strings.Cut(spec, ":")
+	passwd, groups := f.table("/etc/passwd"), f.table("/etc/group")
+	name, known := "", false
+	for _, row := range passwd {
+		if len(row) >= 4 && row[0] == user {
+			u, ok1 := number(row[2])
+			g, ok2 := number(row[3])
+			if ok1 && ok2 {
+				uid, gid, name, known = u, g, row[0], true
+				break
+			}
+		}
+	}
+	if !known {
+		n, ok := number(user)
+		if !ok {
+			return 0, 0, nil, fmt.Errorf("%q: the image has no such user", user)
+		}
+		uid = n
+		// A number that the image knows has that user's name and group.
+		for _, row := range passwd {
+			if len(row) >= 4 && row[2] == user {
+				if g, ok := number(row[3]); ok {
+					gid, name = g, row[0]
+					break
+				}
+			}
+		}
+	}
+	if hasGroup {
+		for _, row := range groups {
+			if len(row) >= 3 && row[0] == group {
+				if g, ok := number(row[2]); ok {
+					return uid, g, []uint32{g}, nil
+				}
+			}
+		}
+		g, ok := number(group)
+		if !ok {
+			return 0, 0, nil, fmt.Errorf("%q: the image has no such group", group)
+		}
+		return uid, g, []uint32{g}, nil
+	}
+	more = []uint32{gid}
+	for _, row := range groups {
+		if len(row) >= 4 && name != "" && slices.Contains(strings.Split(row[3], ","), name) {
+			if g, ok := number(row[2]); ok {
+				more = append(more, g)
+			}
+		}
+	}
+	slices.Sort(more)
+	return uid, gid, slices.Compact(more), nil
+}

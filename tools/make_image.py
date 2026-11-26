@@ -3,7 +3,7 @@
 writes it, with one layer that holds the directory's files.
 
     tools/make_image.py OUT.tar DIRECTORY [--cmd ARG ...] [--env NAME=VALUE ...]
-                        [--workdir DIR]
+                        [--entrypoint ARG ...] [--workdir DIR] [--user USER]
 
 For the tests: an image with the guest programs in it. It is the format
 of images from a registry, so what reads this reads those. The result
@@ -54,7 +54,9 @@ def main() -> None:
     parser.add_argument("directory", type=pathlib.Path)
     parser.add_argument("--cmd", nargs="*", default=[])
     parser.add_argument("--env", nargs="*", default=[])
+    parser.add_argument("--entrypoint", nargs="*", default=[])
     parser.add_argument("--workdir", default="")
+    parser.add_argument("--user", default="")
     args = parser.parse_args()
 
     layer = layer_of(args.directory)
@@ -62,7 +64,13 @@ def main() -> None:
     config = json.dumps({
         "architecture": "arm64",
         "os": "linux",
-        "config": {"Env": args.env, "Cmd": args.cmd, "WorkingDir": args.workdir},
+        "config": {
+            "Env": args.env,
+            "Cmd": args.cmd,
+            "Entrypoint": args.entrypoint,
+            "WorkingDir": args.workdir,
+            "User": args.user,
+        },
         "rootfs": {"type": "layers", "diff_ids": ["sha256:" + digest]},
     }, sort_keys=True).encode()
     config_name = hashlib.sha256(config).hexdigest() + ".json"
