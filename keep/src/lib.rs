@@ -37,6 +37,7 @@ compile_error!("keep runs on macOS on Apple Silicon only, so far");
 
 pub mod files;
 pub mod host;
+pub mod outside;
 
 use checker::DATA_SIZE;
 use checker::gate::{ENTER_OFFSET, EXIT_OFFSET, GUARD, Gate, PAGE_SIZE, Start, apart};
@@ -126,9 +127,11 @@ pub struct Keep {
 // tenant per process.
 static RUNNING: AtomicPtr<Keep> = AtomicPtr::new(core::ptr::null_mut());
 
-// Someone asked the process to stop (an interrupt from the keyboard, a
-// timer that ran out). The handler sees it at the next entry.
-static ASKED_TO_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// Someone asked the process to stop: a timer ran out, or, while the
+// tenant's system calls are noted, a second signal asked `keep` to end
+// (see `outside`). The handler sees it at the next entry.
+pub(crate) static ASKED_TO_STOP: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 extern "C" fn on_stop(_signal: i32) {
     ASKED_TO_STOP.store(true, Ordering::SeqCst);
@@ -226,6 +229,8 @@ impl Keep {
         };
         let mut go = Go { sandbox: 0, target };
         install_fault_handler();
+        // Signals for `keep` are the tenant's to act on, from here on.
+        outside::note_signals(self.supervisor.trace.is_some());
         self.stop = None;
         RUNNING.store(self, Ordering::SeqCst);
         // Sandboxed code runs in one sandbox at a time. When the
@@ -401,8 +406,6 @@ fn install_fault_handler() {
         for signal in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL] {
             libc::sigaction(signal, &sa, core::ptr::null_mut());
         }
-        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGALRM] {
-            libc::signal(signal, on_stop as extern "C" fn(i32) as usize);
-        }
+        libc::signal(libc::SIGALRM, on_stop as extern "C" fn(i32) as usize);
     }
 }

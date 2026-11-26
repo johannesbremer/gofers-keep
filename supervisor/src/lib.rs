@@ -453,6 +453,7 @@ impl Supervisor {
         const EFAULT: u64 = 14;
         const EINVAL: u64 = 22;
         const ENOTTY: u64 = 25;
+        const TIOCGWINSZ: u64 = 0x5413;
         const ENOSYS: u64 = 38;
         const ENOMEM: u64 = 12;
         const EOPNOTSUPP: u64 = 95;
@@ -519,8 +520,23 @@ impl Supervisor {
                 (0..=2, _) => err(EINVAL),
                 _ => err(EBADF),
             },
-            // ioctl: standard output is not a terminal, as far as the
-            // guest can tell.
+            // ioctl(fd, TIOCGWINSZ, size): the size of the terminal, if the
+            // standard streams are one: rows and columns, two bytes each,
+            // and four bytes more that say nothing here. Any other
+            // question about a terminal has no answer: what a terminal
+            // does with lines and keys is not done out here.
+            29 if a0 <= 2 && a1 == TIOCGWINSZ => match gate.terminal() {
+                0 => err(ENOTTY),
+                size => {
+                    let mut b = [0u8; 8];
+                    b[0..2].copy_from_slice(&((size >> 16) as u16).to_le_bytes());
+                    b[2..4].copy_from_slice(&(size as u16).to_le_bytes());
+                    match loader::put(gate, a2, &b) {
+                        Some(()) => Outcome::Value(0),
+                        None => err(EFAULT),
+                    }
+                }
+            },
             29 => err(ENOTTY),
             // eventfd2(initial, flags): a counter
             19 => Outcome::Value(self.open(File::Counter(a0))),
@@ -1182,6 +1198,10 @@ impl Supervisor {
     /// Sandboxed code has entered the nucleus. Propose where it goes on:
     /// in which sandbox, and at which address of its code cache.
     pub fn entered<H: Host, S: Sandboxes<H>>(&mut self, boxes: &mut S) -> Result<Go, Stop> {
+        // Signals from outside are the program's, as if a process had sent
+        // them to it.
+        let came = boxes.gate(0).ok_or(Stop::Denied)?.signals();
+        self.threads.signals_from_outside(came);
         let k = self.threads.current().space;
         let gate = boxes.gate(k).ok_or(Stop::Denied)?;
         // Why it entered and where it wants to continue. The sandbox wrote

@@ -34,7 +34,10 @@
 //
 // The container's standard input, output and error are this program's own,
 // and this program leaves with the exit status of the container's first
-// process.
+// process. If this program's standard streams are a terminal, the container
+// has a terminal of its own, a pseudo-terminal of its kernel, and this
+// program carries the bytes between the two. A signal for this program is
+// passed on to the container's first process.
 //
 // This is not gVisor's own way to start a container (runsc), which starts
 // several processes of the host and passes them descriptors. There is no
@@ -46,6 +49,8 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
+	"strings"
 
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/cpuid"
@@ -76,16 +81,26 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
+// lineEnd is what ends a line that this program writes itself. At a
+// terminal that is the container's, nothing turns a line feed into the two
+// characters a terminal wants, so both are written.
+func lineEnd() string {
+	if _, _, ok := hostTerminal(); ok {
+		return "\r\n"
+	}
+	return "\n"
+}
+
 func check(what string, err error) {
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "kernel: %s: %v\n", what, err)
+		fmt.Fprintf(os.Stderr, "kernel: %s: %v%s", what, err, lineEnd())
 		os.Exit(125)
 	}
 }
 
 func step(what string) {
 	if os.Getenv("KERNEL_TRACE") != "" {
-		fmt.Fprintf(os.Stderr, "kernel: %s\n", what)
+		fmt.Fprintf(os.Stderr, "kernel: %s%s", what, lineEnd())
 	}
 }
 
@@ -213,16 +228,27 @@ func main() {
 	if wd == "" {
 		wd = "/"
 	}
+	// Its standard streams: a terminal of its own if the kernel's are a
+	// terminal, and the kernel's streams otherwise.
+	rows, cols, atTerminal := hostTerminal()
+	envv := config.Env
+	if atTerminal && !slices.ContainsFunc(envv, func(e string) bool { return strings.HasPrefix(e, "TERM=") }) {
+		// What kind of terminal it is, for programs that draw on it: the
+		// kind nearly every terminal understands.
+		envv = append(slices.Clone(envv), "TERM=xterm")
+	}
 	fdTable := k.NewFDTable()
-	for fd, flags := range []uint32{linux.O_RDONLY, linux.O_WRONLY, linux.O_WRONLY} {
-		file, err := newStream(ctx, vfsObj, fd, flags)
-		check("the descriptors", err)
-		_, err = fdTable.NewFDAt(ctx, int32(fd), file, kernel.FDFlags{})
-		check("the descriptors", err)
+	if !atTerminal {
+		for fd, flags := range []uint32{linux.O_RDONLY, linux.O_WRONLY, linux.O_WRONLY} {
+			file, err := newStream(ctx, vfsObj, fd, flags)
+			check("the descriptors", err)
+			_, err = fdTable.NewFDAt(ctx, int32(fd), file, kernel.FDFlags{})
+			check("the descriptors", err)
+		}
 	}
 	args := kernel.CreateProcessArgs{
 		Argv:                 argv,
-		Envv:                 config.Env,
+		Envv:                 envv,
 		WorkingDirectory:     wd,
 		Credentials:          creds,
 		FDTable:              fdTable,
@@ -240,9 +266,20 @@ func main() {
 	tg, _, err := k.CreateProcess(args)
 	check(argv[0], err)
 	step("process")
+	var term *terminal
+	if atTerminal {
+		term, err = newTerminal(fs, tg, fdTable, rows, cols)
+		check("the terminal", err)
+		term.carry()
+		step("terminal")
+	}
+	passOn(tg, term)
 	// Starting the kernel starts the processes it has.
 	check("the kernel's start", k.Start())
 	tg.WaitExited()
+	if term != nil {
+		term.finish()
+	}
 	step("over")
 
 	if shared != nil {

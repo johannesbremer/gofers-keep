@@ -548,6 +548,20 @@ machine at hand.
      For now the directory is copied in at the start and written back at
      the end.
 
+   - **A container has a terminal, and signals reach it.** The terminal
+     is a pseudo-terminal of gVisor's kernel, not the host's: what a
+     terminal does with lines and keys is a lot of code, and this way it
+     is the container's own, inside the sandbox. The host only stops its
+     own handling of the terminal while the container runs, passes bytes
+     on, and tells the terminal's size. A signal for `keep` becomes a
+     signal for the program in the sandbox. The container's kernel, which
+     is that program, passes it on to the container's first process. So
+     that a container that does not answer can still be ended, the second
+     such signal ends `keep` in the signal handler itself. The other way,
+     which gVisor's own `runsc` goes, is to give the container the
+     host's terminal and to translate every question about it; that
+     would put the host's terminal code in reach of the container.
+
    - **A container has streams, time and random numbers.** Its standard
      input, output and error are those of `keep`, as it reads and writes.
      Its clock is the host's, and when every thread waits the host waits

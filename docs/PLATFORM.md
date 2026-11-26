@@ -399,8 +399,21 @@ Each step ends with a test in the repository, and none needs the next.
      first stage the directory is copied into the container at its start
      and written back at its end. A file system in gVisor that works on
      the host's files as they are can use the same calls later.
-   - Not done: a network, a terminal, users other than root, files of the
-     host as they are, and the rest of a container's description.
+   - Done: a container that is started at a terminal has a terminal. It
+     is a pseudo-terminal of gVisor's kernel, so lines, echo, the
+     interrupt key and the foreground are handled inside the sandbox;
+     the host passes on bytes, as they are typed and written, and takes
+     its own handling of the terminal away for that time
+     (`keep/src/outside.rs`, trusted). Signals for `keep` (hang-up,
+     interrupt, quit, terminate, a change of the window's size) are
+     signals for the program in the sandbox, as if a process had sent
+     them; the container's kernel passes them on to the container's
+     first process, or sets the terminal's new size. The second signal
+     that asks `keep` to end ends it at once. Two more methods of the
+     gate, each proven to touch no memory: `terminal`, `signals`. Tests:
+     `keep/tests/terminal.rs`.
+   - Not done: a network, users other than root, files of the host as
+     they are, and the rest of a container's description.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor

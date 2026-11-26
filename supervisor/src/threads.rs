@@ -198,31 +198,50 @@ impl Threads {
         tid
     }
 
-    /// Send `signal` to the thread `tid`, or to the first thread if `tid`
-    /// is `None`. It is delivered when the thread next has its turn; a
-    /// thread that waits, and does not block the signal, stops waiting, and
-    /// its system call says that it was interrupted. Returns whether there
-    /// is such a thread.
+    /// Send `signal` to the thread `tid`, or to the program if `tid` is
+    /// `None`: then to the first thread that does not block it, or to the
+    /// first thread if all do. It is delivered when the thread next has
+    /// its turn; a thread that waits, and does not block the signal, stops
+    /// waiting, and its system call says that it was interrupted, or, if
+    /// it waits to make its call again, it makes it again after the
+    /// signal. Returns whether there is such a thread.
     pub fn signal(&mut self, tid: Option<u64>, signal: u64) -> bool {
-        let Some(t) = self
+        let valid = (1..=64).contains(&signal);
+        let bit = if valid { 1 << (signal - 1) } else { 0 };
+        let mine = |t: &Thread| !t.dead && tid.is_none_or(|id| t.tid == id);
+        let open = self
             .threads
-            .iter_mut()
-            .find(|t| !t.dead && tid.is_none_or(|id| t.tid == id))
-        else {
+            .iter()
+            .position(|t| mine(t) && t.sigmask & bit == 0);
+        let Some(i) = open.or_else(|| self.threads.iter().position(mine)) else {
             return false;
         };
-        if signal == 0 || signal > 64 {
+        if !valid {
             return signal == 0;
         }
-        let bit = 1 << (signal - 1);
+        let t = &mut self.threads[i];
         t.pending |= bit;
-        if t.wait.is_some() && t.sigmask & bit == 0 {
+        if let Some(wait) = t.wait
+            && t.sigmask & bit == 0
+        {
             t.wait = None;
-            if let Some(r) = &mut t.saved {
+            if wait != Wait::Input
+                && let Some(r) = &mut t.saved
+            {
                 r[0] = EINTR.wrapping_neg();
             }
         }
         true
+    }
+
+    /// Signals that came for the program from outside: bit `n - 1` for
+    /// signal `n`.
+    pub fn signals_from_outside(&mut self, mut came: u64) {
+        while came != 0 {
+            let signal = came.trailing_zeros() as u64 + 1;
+            came &= came - 1;
+            self.signal(None, signal);
+        }
     }
 
     /// A signal that was sent to the current thread and that it does not
@@ -436,7 +455,12 @@ impl Threads {
                 (None, Some(t)) => self.clock = self.clock.max(t),
                 _ => {
                     let ns = due.map_or(u64::MAX, |t| t.saturating_sub(self.clock));
-                    boxes.gate(0).ok_or(Stop::Denied)?.wait(ns, input);
+                    let gate = boxes.gate(0).ok_or(Stop::Denied)?;
+                    gate.wait(ns, input);
+                    // A signal from outside ends the wait, and the wait of
+                    // the thread that gets it.
+                    let came = gate.signals();
+                    self.signals_from_outside(came);
                     self.tick(boxes, 0);
                 }
             }

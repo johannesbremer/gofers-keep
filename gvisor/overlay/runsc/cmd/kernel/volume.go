@@ -317,7 +317,7 @@ func (v *volume) store(handle uintptr, dir string) error {
 // note says on standard error how many files were left alone.
 func (v *volume) note(what string) {
 	if v.left > 0 {
-		fmt.Fprintf(os.Stderr, "kernel: %s: %d %s\n", v.at, v.left, what)
+		fmt.Fprintf(os.Stderr, "kernel: %s: %d %s%s", v.at, v.left, what, lineEnd())
 		v.left = 0
 	}
 }

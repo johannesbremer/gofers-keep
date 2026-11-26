@@ -223,6 +223,14 @@ pub trait Host {
     /// earlier when standard input has something to read or is at its
     /// end. Changes no memory.
     fn wait(&mut self, ns: u64, input: bool);
+    /// The size of the terminal that the tenant's standard streams are:
+    /// its rows times 65536 plus its columns. 0 if they are no terminal
+    /// for the tenant.
+    fn terminal(&self) -> u64;
+    /// The signals that came for the tenant from outside since this was
+    /// last asked, as a set: bit `n - 1` for Linux's signal `n`. Each is
+    /// told once. Changes no memory.
+    fn signals(&mut self) -> u64;
     /// Fill the `len` bytes at host address `addr` with random bytes of
     /// the host. Returns whether it did: not if the memory is not all
     /// mapped and writable. Nothing but those bytes is written. The gate
@@ -493,6 +501,18 @@ impl<H: Host> Gate<H> {
     /// standard input has something to read.
     pub fn wait(&mut self, ns: u64, input: bool) {
         self.host.wait(ns, input)
+    }
+
+    /// The size of the terminal that the tenant's standard streams are:
+    /// its rows times 65536 plus its columns, or 0 if they are none.
+    pub fn terminal(&self) -> u64 {
+        self.host.terminal()
+    }
+
+    /// The signals that came for the tenant from outside since this was
+    /// last asked: bit `n - 1` for Linux's signal `n`.
+    pub fn signals(&mut self) -> u64 {
+        self.host.signals()
     }
 
     /// The registers for the first entry into the sandbox: the guest's

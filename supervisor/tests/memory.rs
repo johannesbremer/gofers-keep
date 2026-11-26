@@ -107,6 +107,12 @@ impl Host for Pages {
         0
     }
     fn wait(&mut self, _ns: u64, _input: bool) {}
+    fn terminal(&self) -> u64 {
+        0
+    }
+    fn signals(&mut self) -> u64 {
+        0
+    }
     fn random(&mut self, _addr: u64, _len: u64) -> bool {
         false
     }

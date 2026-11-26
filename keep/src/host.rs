@@ -387,23 +387,15 @@ impl Host for HostLayer {
     }
 
     fn wait(&mut self, ns: u64, input: bool) {
-        if input {
-            // In milliseconds, rounded up; for ever if it is too long to
-            // say.
-            let ms = i32::try_from(ns.div_ceil(1_000_000)).unwrap_or(-1);
-            let mut fd = libc::pollfd {
-                fd: 0,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            unsafe { libc::poll(&mut fd, 1, ms) };
-        } else {
-            let t = libc::timespec {
-                tv_sec: (ns / 1_000_000_000).min(i64::MAX as u64) as libc::time_t,
-                tv_nsec: (ns % 1_000_000_000) as libc::c_long,
-            };
-            unsafe { libc::nanosleep(&t, core::ptr::null_mut()) };
-        }
+        crate::outside::wait(ns, input)
+    }
+
+    fn terminal(&self) -> u64 {
+        crate::outside::terminal()
+    }
+
+    fn signals(&mut self) -> u64 {
+        crate::outside::signals()
     }
 
     fn random(&mut self, addr: u64, len: u64) -> bool {

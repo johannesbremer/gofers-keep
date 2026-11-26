@@ -58,6 +58,12 @@ impl Host for Yes {
         len
     }
     fn wait(&mut self, _ns: u64, _input: bool) {}
+    fn terminal(&self) -> u64 {
+        24 << 16 | 80
+    }
+    fn signals(&mut self) -> u64 {
+        1 << 1
+    }
     fn random(&mut self, _addr: u64, _len: u64) -> bool {
         true
     }
@@ -121,6 +127,12 @@ impl Host for Only {
         (addr == BASE + 0x8000 && len == 0x4000) as u64
     }
     fn wait(&mut self, _ns: u64, _input: bool) {}
+    fn terminal(&self) -> u64 {
+        0
+    }
+    fn signals(&mut self) -> u64 {
+        0
+    }
     fn random(&mut self, addr: u64, len: u64) -> bool {
         addr == BASE + 0x8000 && len == 0x4000
     }
@@ -203,6 +215,12 @@ impl Host for Places {
         0
     }
     fn wait(&mut self, _ns: u64, _input: bool) {}
+    fn terminal(&self) -> u64 {
+        0
+    }
+    fn signals(&mut self) -> u64 {
+        0
+    }
     fn random(&mut self, _addr: u64, _len: u64) -> bool {
         false
     }
@@ -406,6 +424,7 @@ fn input_goes_into_the_region_only() {
     let mut g = gate();
     assert_eq!((g.clock(0), g.clock(1)), (1000, 1001));
     g.wait(5, true);
+    assert_eq!((g.terminal(), g.signals()), (24 << 16 | 80, 1 << 1));
     assert_eq!(g.input(0, 0x4000), Some(0x4000));
     assert_eq!(g.input(DATA_SIZE - 5, 5), Some(5));
     assert_eq!(g.input(DATA_SIZE, 0), Some(0));

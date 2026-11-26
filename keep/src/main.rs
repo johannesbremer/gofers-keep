@@ -35,6 +35,10 @@ fn main() {
         With --volume the container gets DIRECTORY of this machine at PLACE: its files\n\
         are copied in when the container starts, and what the container made of them is\n\
         written back when its command is over. Symbolic links are left alone.\n\
+        If `keep run` is started at a terminal, the container has the terminal: its\n\
+        command reads what is typed and can ask for the terminal's size.\n\
+        An interrupt, or another signal that asks keep to end, is passed on to the\n\
+        container's command the first time. The second one ends keep at once.\n\
         With --repeatable the container's clock and random numbers are its own: the\n\
         clock starts at a fixed moment, a sleep takes no time, and the random bytes\n\
         are always the same, so that every run is the same.\n\
@@ -47,7 +51,8 @@ fn main() {
     // A container has the host's time and random numbers, unless told
     // otherwise. A program by itself has its own.
     let mut real_time = false;
-    let args = if args.len() > 1 && args[1] == "run" {
+    let container = args.len() > 1 && args[1] == "run";
+    let args = if container {
         // keep run [--kernel KERNEL] IMAGE [COMMAND [ARGUMENT]...]
         let mut at = 2;
         let mut kernel = std::env::var("KEEP_KERNEL").ok();
@@ -131,7 +136,12 @@ fn main() {
     } else if trace {
         keep.trace();
     }
+    // A container that is started at a terminal has it for its own.
+    if container {
+        keep::outside::take_terminal();
+    }
     let stop = keep.run();
+    keep::outside::give_back_terminal();
     if trace {
         for (nr, a, result) in keep.traced() {
             eprintln!(

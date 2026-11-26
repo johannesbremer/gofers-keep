@@ -52,6 +52,8 @@ def toyHost : Host Memory where
   clock _ _ := ok 0#u64
   input h _ _ := ok (0#u64, h)
   wait h _ _ := ok h
+  terminal _ := ok 0#u64
+  signals h := ok (0#u64, h)
   random h _ _ := ok (false, h)
   file h _ _ _ _ _ := ok (0#u64, h)
 
@@ -79,6 +81,7 @@ theorem toy_hostOk (L : Sfi.Layout) : HostOk toyHost id L :=
     fun _ _ _ _ _ _ _ _ => ⟨_, _, rfl, fun _ _ => rfl⟩, fun _ => ⟨_, rfl⟩,
     fun _ _ _ _ _ _ => ⟨_, _, rfl, fun _ => rfl, fun _ _ => rfl⟩, fun _ _ => ⟨_, rfl⟩,
     fun _ _ _ _ _ => ⟨_, _, rfl, fun _ => rfl, fun _ _ => rfl⟩, fun _ _ _ => ⟨_, rfl, rfl⟩,
+    fun _ => ⟨_, rfl⟩, fun _ => ⟨_, _, rfl, rfl⟩,
     fun _ _ _ _ _ => ⟨_, _, rfl, fun _ => rfl, fun _ _ => rfl⟩,
     fun _ _ _ _ _ _ _ _ => ⟨_, _, rfl, fun _ => rfl, fun _ _ => rfl⟩⟩
 

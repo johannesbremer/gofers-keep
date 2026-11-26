@@ -46,7 +46,8 @@ that is mapped; making a memory object changes no memory that has an
 address; reading the container's image and standard input changes bytes
 of the region only, and so do filling memory with random bytes and a call
 on the files of the tenant's directory, whatever the call is; asking for
-the time and waiting change no memory; none of them fails.
+the time and waiting change no memory, and neither do asking for the
+terminal's size and for the signals from outside; none of them fails.
 
 That memory of an object is the same bytes at every place it is mapped is
 not said here: the engine's memory has no such thing. It is the move
@@ -90,6 +91,8 @@ structure HostOk {H : Type} (inst : Host H) (mem : H → Memory) (L : Sfi.Layout
       (∀ x, (mem h').perm x = (mem h).perm x) ∧
       (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)
   wait : ∀ h (ns : U64) (b : Bool), ∃ h', inst.wait h ns b = ok h' ∧ mem h' = mem h
+  terminal : ∀ h, ∃ r, inst.terminal h = ok r
+  signals : ∀ h, ∃ r h', inst.signals h = ok (r, h') ∧ mem h' = mem h
   random : ∀ h (a len : U64), L.base ≤ a.val → a.val + len.val ≤ L.base + Sfi.dataSize →
     ∃ b h', inst.random h a len = ok (b, h') ∧
       (∀ x, (mem h').perm x = (mem h).perm x) ∧
@@ -388,6 +391,22 @@ theorem wait_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layou
   obtain ⟨h', he, hm⟩ := hok.wait g.host ns b
   simp [he, hm]
 
+/-- `terminal` does not panic. It has no effect. -/
+theorem terminal_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) (g : Gate H) :
+    Gate.terminal inst g ⦃ _ => True ⦄ := by
+  unfold Gate.terminal
+  obtain ⟨r, hr⟩ := hok.terminal g.host
+  simp [hr]
+
+/-- `signals` does not panic and changes no memory. -/
+theorem signals_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) (g : Gate H) :
+    Gate.signals inst g ⦃ _ g' => g'.layout = g.layout ∧ mem g'.host = mem g.host ⦄ := by
+  unfold Gate.signals
+  obtain ⟨r, h', he, hm⟩ := hok.signals g.host
+  simp [he, hm]
+
 /-! ## Any use of the gate -/
 
 /-- Any number of calls of the gate's methods that can change it, with any
@@ -417,6 +436,8 @@ inductive Calls {H : Type} (inst : Host H) : Gate H → Gate H → Prop where
       (h : Gate.input inst g x len = ok (r, g')) (hr : Calls inst g' g'') : Calls inst g g''
   | wait {g g' g'' : Gate H} (ns : U64) (b : Bool)
       (h : Gate.wait inst g ns b = ok g') (hr : Calls inst g' g'') : Calls inst g g''
+  | signals {g g' g'' : Gate H} (r : U64)
+      (h : Gate.signals inst g = ok (r, g')) (hr : Calls inst g' g'') : Calls inst g g''
   | random {g g' g'' : Gate H} (x len : U64) (b : Bool)
       (h : Gate.random inst g x len = ok (b, g')) (hr : Calls inst g' g'') : Calls inst g g''
   | file {g g' g'' : Gate H} (op : U32) (hd x len arg : U64) (r : Option U64)
@@ -566,6 +587,14 @@ theorem calls_keep {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
     exact ⟨i1.trans hlay, i2, fun b hr => by rw [i3 b hr, hperm b],
       fun b hb hr => by rw [i4 b hb hr, hcells b hr],
       fun i hi => by rw [i5 i hi, hcells _ (hslot i hi)]⟩
+  | @signals g1 _ _ r h _ ih =>
+    have hs := signals_spec hok g1
+    rw [h] at hs
+    simp only [WP.spec_ok, WP.uncurry'_pair] at hs
+    obtain ⟨hlay, hm⟩ := hs
+    obtain ⟨i1, i2, i3, i4, i5⟩ := ih (hlay ▸ hl) (hm ▸ hc)
+    exact ⟨i1.trans hlay, i2, fun b hr => by rw [i3 b hr, hm],
+      fun b hb hr => by rw [i4 b hb hr, hm], fun i hi => by rw [i5 i hi, hm]⟩
   | @wait g1 _ _ ns b h _ ih =>
     have hs := wait_spec hok g1 ns b
     rw [h] at hs
