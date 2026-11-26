@@ -53,6 +53,7 @@ def toyHost : Host Memory where
   input h _ _ := ok (0#u64, h)
   wait h _ _ := ok h
   random h _ _ := ok (false, h)
+  file h _ _ _ _ _ := ok (0#u64, h)
 
 /-- The toy host does what the setup assumes. -/
 theorem toy_setupOk : SetupOk toyHost id := by
@@ -78,7 +79,8 @@ theorem toy_hostOk (L : Sfi.Layout) : HostOk toyHost id L :=
     fun _ _ _ _ _ _ _ _ => ⟨_, _, rfl, fun _ _ => rfl⟩, fun _ => ⟨_, rfl⟩,
     fun _ _ _ _ _ _ => ⟨_, _, rfl, fun _ => rfl, fun _ _ => rfl⟩, fun _ _ => ⟨_, rfl⟩,
     fun _ _ _ _ _ => ⟨_, _, rfl, fun _ => rfl, fun _ _ => rfl⟩, fun _ _ _ => ⟨_, rfl, rfl⟩,
-    fun _ _ _ _ _ => ⟨_, _, rfl, fun _ => rfl, fun _ _ => rfl⟩⟩
+    fun _ _ _ _ _ => ⟨_, _, rfl, fun _ => rfl, fun _ _ => rfl⟩,
+    fun _ _ _ _ _ _ _ _ => ⟨_, _, rfl, fun _ => rfl, fun _ _ => rfl⟩⟩
 
 /-- info: 'CheckerProof.toy_setupOk' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

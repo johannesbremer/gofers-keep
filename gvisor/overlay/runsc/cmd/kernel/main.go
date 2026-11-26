@@ -27,6 +27,11 @@
 //
 //	kernel [COMMAND [ARGUMENT]...]
 //
+// If the environment variable KERNEL_VOLUME names a directory of the
+// container, the one directory of the host that the nucleus lets this
+// program reach is copied there, and written back when the container's
+// first process is over.
+//
 // The container's standard input, output and error are this program's own,
 // and this program leaves with the exit status of the container's first
 // process.
@@ -40,6 +45,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/cpuid"
@@ -180,6 +186,17 @@ func main() {
 	}
 	step("mounts")
 
+	// The container's directory of the host, if it was given one: its
+	// files are copied in now, and written back at the end.
+	var shared *volume
+	if at := os.Getenv("KERNEL_VOLUME"); at != "" {
+		shared = &volume{fs: fs, at: path.Clean("/" + at), loaded: map[string]bool{}}
+		check(shared.at, fs.mkdirAll(shared.at))
+		check(shared.at, shared.load(0, shared.at))
+		shared.note("symbolic links or special files were not copied into the container")
+		step("directory")
+	}
+
 	// The container's first process: the command given here, or the one
 	// the image names, with the image's environment and directory.
 	argv := os.Args[1:]
@@ -227,6 +244,11 @@ func main() {
 	check("the kernel's start", k.Start())
 	tg.WaitExited()
 	step("over")
+
+	if shared != nil {
+		check(shared.at, shared.store(0, shared.at))
+		shared.note("files were not written back: symbolic links, special files, or files the host did not let be written")
+	}
 
 	// How its first process ended: as a shell says it, 128 and the
 	// signal's number for a signal.

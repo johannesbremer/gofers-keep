@@ -415,6 +415,23 @@ impl Host for HostLayer {
         unsafe { libc::arc4random_buf(addr as *mut libc::c_void, len as usize) };
         true
     }
+
+    fn file(&mut self, op: u32, handle: u64, addr: u64, len: u64, arg: u64) -> u64 {
+        const EFAULT: u64 = 14;
+        // The gate has checked that the range lies in the region. It has
+        // to be memory the guest has, and can write if the call writes it.
+        if !self.committed(addr, len, crate::files::writes_memory(op)) {
+            return EFAULT.wrapping_neg();
+        }
+        // No thread of the guest runs while this does: the memory is this
+        // call's alone.
+        let memory: &mut [u8] = if len == 0 {
+            &mut []
+        } else {
+            unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len as usize) }
+        };
+        crate::files::call(op, handle, memory, arg)
+    }
 }
 
 /// Is there something to read on the host's descriptor `fd`, or is it at

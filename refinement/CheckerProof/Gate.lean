@@ -44,8 +44,9 @@ output change no memory; mapping and unmapping change bytes and permissions
 of the region only (`cells` holds both), also when it is a memory object
 that is mapped; making a memory object changes no memory that has an
 address; reading the container's image and standard input changes bytes
-of the region only, and so does filling memory with random bytes; asking
-for the time and waiting change no memory; none of them fails.
+of the region only, and so do filling memory with random bytes and a call
+on the files of the tenant's directory, whatever the call is; asking for
+the time and waiting change no memory; none of them fails.
 
 That memory of an object is the same bytes at every place it is mapped is
 not said here: the engine's memory has no such thing. It is the move
@@ -91,6 +92,11 @@ structure HostOk {H : Type} (inst : Host H) (mem : H → Memory) (L : Sfi.Layout
   wait : ∀ h (ns : U64) (b : Bool), ∃ h', inst.wait h ns b = ok h' ∧ mem h' = mem h
   random : ∀ h (a len : U64), L.base ≤ a.val → a.val + len.val ≤ L.base + Sfi.dataSize →
     ∃ b h', inst.random h a len = ok (b, h') ∧
+      (∀ x, (mem h').perm x = (mem h).perm x) ∧
+      (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)
+  file : ∀ h (op : U32) (hd a len arg : U64), L.base ≤ a.val →
+    a.val + len.val ≤ L.base + Sfi.dataSize →
+    ∃ r h', inst.file h op hd a len arg = ok (r, h') ∧
       (∀ x, (mem h').perm x = (mem h).perm x) ∧
       (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)
 
@@ -354,6 +360,26 @@ theorem random_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Lay
   simp
   exact ⟨hperm, hcells⟩
 
+/-- `file` does not panic. Whatever the call on the tenant's files is, it
+changes no permission and no byte outside the tenant's region. -/
+theorem file_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) {g : Gate H} (hl : LayoutRel g.layout L) (hp : Placed L)
+    (op : U32) (hd x len arg : U64) :
+    Gate.file inst g op hd x len arg ⦃ _ g' => g'.layout = g.layout ∧
+      (∀ a, (mem g'.host).perm a = (mem g.host).perm a) ∧
+      (∀ a : BitVec 64, ¬ Sfi.validAddr L a.toNat →
+        (mem g'.host).cells a = (mem g.host).cells a) ⦄ := by
+  unfold Gate.file
+  have hds : checker.DATA_SIZE.val = 4294967296 := by simp [checker.DATA_SIZE]
+  have hlim := hp.dataLimit
+  simp only [Sfi.dataSize, hl.base, hl.guard] at hlim
+  step*
+  obtain ⟨r, h', he, hperm, hcells⟩ := hok.file g.host op hd i1 len arg
+    (by rw [hl.base]; scalar_tac) (by rw [hl.base]; simp only [Sfi.dataSize]; scalar_tac)
+  simp only [he]
+  simp
+  exact ⟨hperm, hcells⟩
+
 /-- `wait` does not panic and changes no memory. -/
 theorem wait_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
     (hok : HostOk inst mem L) (g : Gate H) (ns : U64) (b : Bool) :
@@ -393,6 +419,9 @@ inductive Calls {H : Type} (inst : Host H) : Gate H → Gate H → Prop where
       (h : Gate.wait inst g ns b = ok g') (hr : Calls inst g' g'') : Calls inst g g''
   | random {g g' g'' : Gate H} (x len : U64) (b : Bool)
       (h : Gate.random inst g x len = ok (b, g')) (hr : Calls inst g' g'') : Calls inst g g''
+  | file {g g' g'' : Gate H} (op : U32) (hd x len arg : U64) (r : Option U64)
+      (h : Gate.file inst g op hd x len arg = ok (r, g')) (hr : Calls inst g' g'') :
+      Calls inst g g''
 
 /-- Whatever is called on the gate: the layout stays, the code cache still
 holds only what may be there, no permission outside the tenant's region has
@@ -521,6 +550,15 @@ theorem calls_keep {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
       fun i hi => by rw [i5 i hi, hcells _ (hslot i hi)]⟩
   | random x len b h _ ih =>
     have hs := random_spec hok hl hp x len
+    rw [h] at hs
+    simp only [WP.spec_ok, WP.uncurry'_pair] at hs
+    obtain ⟨hlay, hperm, hcells⟩ := hs
+    obtain ⟨i1, i2, i3, i4, i5⟩ := ih (hlay ▸ hl) (hc.of_outside hp.fits hcells)
+    exact ⟨i1.trans hlay, i2, fun b hr => by rw [i3 b hr, hperm b],
+      fun b hb hr => by rw [i4 b hb hr, hcells b hr],
+      fun i hi => by rw [i5 i hi, hcells _ (hslot i hi)]⟩
+  | file op hd x len arg r h _ ih =>
+    have hs := file_spec hok hl hp op hd x len arg
     rw [h] at hs
     simp only [WP.spec_ok, WP.uncurry'_pair] at hs
     obtain ⟨hlay, hperm, hcells⟩ := hs

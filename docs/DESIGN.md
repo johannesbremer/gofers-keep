@@ -249,12 +249,15 @@ Mathlib. Only `aarch64-darwin` is set up so far.
 - **The host OS.** It separates processes, and its calls behave as the
   nucleus expects: memory mapping and protection, threads, fault delivery.
   In particular, sandboxed code cannot write the code cache.
-- **The host layer.** About 300 lines of Rust with `unsafe` in `keep/`
+- **The host layer.** About 770 lines of Rust with `unsafe` in `keep/`
+  (`host.rs`, and `files.rs` for the files of a tenant's directory)
   that turn the gate's requests into the host's system calls. The proofs
   assume what `SetupOk` and `HostOk` say of it: reserved region memory
   cannot be accessed; reserved code memory is zero, executable, and
   written only through the gate; mapping changes the region only, also
-  when it maps a memory object.
+  when it maps a memory object. Beyond what the proofs can say, it is
+  trusted to read no file but the tenant's image and to reach nothing
+  outside the tenant's directory.
 - **Memory at more than one place.** A memory object can be mapped at
   several places of a region, and a store shows at all of them. The
   engine's memory has no such thing. The run theorem allows for it with a
@@ -535,6 +538,15 @@ machine at hand.
      start-up program around gVisor's kernel, not gVisor's `runsc`: it
      unpacks the image into memory and starts its command. Unmodified
      images of Docker's registry run: `hello-world`, Alpine, busybox.
+
+   - **A container can have a directory of the host.** No path crosses
+     the gate: a file call takes a handle for an open directory and one
+     name in it, and the host layer opens nothing through a symbolic
+     link. So a tenant stays in the directory by how the calls are made,
+     not by a check of paths. That the memory of a call is in the
+     tenant's region is proven; the calls themselves are trusted code.
+     For now the directory is copied in at the start and written back at
+     the end.
 
    - **A container has streams, time and random numbers.** Its standard
      input, output and error are those of `keep`, as it reads and writes.

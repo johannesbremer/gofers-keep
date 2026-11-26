@@ -61,6 +61,9 @@ impl Host for Yes {
     fn random(&mut self, _addr: u64, _len: u64) -> bool {
         true
     }
+    fn file(&mut self, op: u32, handle: u64, _addr: u64, len: u64, arg: u64) -> u64 {
+        op as u64 + handle + len + arg
+    }
 }
 
 /// A host layer that says yes to one range of memory only: `0x4000` bytes
@@ -120,6 +123,9 @@ impl Host for Only {
     fn wait(&mut self, _ns: u64, _input: bool) {}
     fn random(&mut self, addr: u64, len: u64) -> bool {
         addr == BASE + 0x8000 && len == 0x4000
+    }
+    fn file(&mut self, op: u32, handle: u64, addr: u64, len: u64, arg: u64) -> u64 {
+        (op == 3 && handle == 5 && addr == BASE + 0x8000 && len == 0x4000 && arg == 77) as u64
     }
 }
 
@@ -199,6 +205,9 @@ impl Host for Places {
     fn wait(&mut self, _ns: u64, _input: bool) {}
     fn random(&mut self, _addr: u64, _len: u64) -> bool {
         false
+    }
+    fn file(&mut self, _op: u32, _handle: u64, _addr: u64, _len: u64, _arg: u64) -> u64 {
+        0
     }
 }
 
@@ -429,6 +438,31 @@ fn random_bytes_go_into_the_region_only() {
     assert!(g.random(0x8000, 0x4000));
     assert!(!g.random(0xC000, 0x4000));
     assert!(!g.random(0x8000, 0x8000));
+}
+
+#[test]
+fn a_file_call_has_its_memory_in_the_region_only() {
+    let mut g = gate();
+    assert_eq!(g.file(1, 2, 0, 0x4000, 3), Some(1 + 2 + 0x4000 + 3));
+    assert_eq!(g.file(1, 2, DATA_SIZE - 5, 5, 3), Some(11));
+    assert_eq!(g.file(0, 0, DATA_SIZE, 0, 0), Some(0));
+    // Into the guard zone, past it, and around the end of the address space.
+    assert_eq!(g.file(1, 2, DATA_SIZE - 5, 6, 3), None);
+    assert_eq!(g.file(1, 2, DATA_SIZE + 1, 0, 3), None);
+    assert_eq!(g.file(1, 2, 0, DATA_SIZE + 1, 3), None);
+    assert_eq!(g.file(1, 2, 0x4000, u64::MAX, 3), None);
+    assert_eq!(g.file(1, 2, u64::MAX, 0x4000, 3), None);
+    // To where the code cache lies, as a guest address.
+    assert_eq!(g.file(1, 2, CODE - BASE, 0x4000, 3), None);
+
+    // The host gets what was asked, with the address in the region.
+    let mut g = Gate::setup(Only, 0).unwrap();
+    assert_eq!(g.file(3, 5, 0x8000, 0x4000, 77), Some(1));
+    assert_eq!(g.file(4, 5, 0x8000, 0x4000, 77), Some(0));
+    assert_eq!(g.file(3, 6, 0x8000, 0x4000, 77), Some(0));
+    assert_eq!(g.file(3, 5, 0xC000, 0x4000, 77), Some(0));
+    assert_eq!(g.file(3, 5, 0x8000, 0x8000, 77), Some(0));
+    assert_eq!(g.file(3, 5, 0x8000, 0x4000, 78), Some(0));
 }
 
 #[test]

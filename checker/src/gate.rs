@@ -35,6 +35,10 @@
 //!   memory. [`Gate::random`] fills memory of the region with random
 //!   bytes of the host.
 //!
+//! * [`Gate::file`] is every call on the files of the one directory of the
+//!   host that a tenant may be given. What such a call reads or writes of
+//!   memory is in the tenant's region and nowhere else.
+//!
 //! A tenant can have several sandboxes, each with a gate of its own.
 //! [`apart`] says whether two of them share no memory; the host asks it
 //! before it lets a new sandbox be used.
@@ -224,6 +228,15 @@ pub trait Host {
     /// mapped and writable. Nothing but those bytes is written. The gate
     /// calls this only for ranges of the region.
     fn random(&mut self, addr: u64, len: u64) -> bool;
+    /// A call on a file or directory of the tenant's directory, which the
+    /// host opened before the tenant started. `handle` names a file or
+    /// directory that an earlier call opened, 0 the directory itself. What
+    /// `op` and `arg` mean is the host layer's to say. The memory the call
+    /// reads or writes is the `len` bytes at host address `addr`: a name,
+    /// or the bytes of a file. The result is what Linux would return: a
+    /// number that is not negative, or an error. Nothing but those bytes
+    /// is written. The gate calls this only for ranges of the region.
+    fn file(&mut self, op: u32, handle: u64, addr: u64, len: u64, arg: u64) -> u64;
 }
 
 /// The layout and the host layer, behind the gate's methods.
@@ -461,6 +474,18 @@ impl<H: Host> Gate<H> {
             self.host.random(self.layout.base + g, len)
         } else {
             false
+        }
+    }
+
+    /// A call on a file or directory of the tenant's directory of the
+    /// host, with the `len` bytes at guest address `g` as its memory. The
+    /// result is what Linux would return. `None` if the range is not the
+    /// tenant's.
+    pub fn file(&mut self, op: u32, handle: u64, g: u64, len: u64, arg: u64) -> Option<u64> {
+        if g <= DATA_SIZE && len <= DATA_SIZE - g {
+            Some(self.host.file(op, handle, self.layout.base + g, len, arg))
+        } else {
+            None
         }
     }
 

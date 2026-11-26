@@ -25,12 +25,16 @@ fn main() {
         }
         exit(0);
     }
-    const USAGE: &str = "usage: keep run [--kernel KERNEL] [--repeatable] IMAGE [COMMAND [ARGUMENT]...]\n       \
+    const USAGE: &str = "usage: keep run [--kernel KERNEL] [--repeatable] [--volume DIRECTORY:PLACE]\n                \
+        IMAGE [COMMAND [ARGUMENT]...]\n       \
         keep [--env NAME=VALUE]... PROGRAM [ARGUMENT]...\n       \
         keep --scan PROGRAM\n\n\
         `keep run` starts a container from IMAGE, a Docker image as `docker save` writes it,\n\
         and runs COMMAND in it, or the command the image names. KERNEL is the container's\n\
         kernel (gvisor/build.sh builds it); without --kernel it is $KEEP_KERNEL.\n\
+        With --volume the container gets DIRECTORY of this machine at PLACE: its files\n\
+        are copied in when the container starts, and what the container made of them is\n\
+        written back when its command is over. Symbolic links are left alone.\n\
         With --repeatable the container's clock and random numbers are its own: the\n\
         clock starts at a fixed moment, a sleep takes no time, and the random bytes\n\
         are always the same, so that every run is the same.\n\
@@ -55,6 +59,24 @@ fn main() {
             } else if at < args.len() && args[at] == "--repeatable" {
                 real_time = false;
                 at += 1;
+            } else if at + 1 < args.len() && args[at] == "--volume" {
+                let Some((directory, place)) = args[at + 1].split_once(':') else {
+                    usage();
+                };
+                // The directory is opened here, once. The container
+                // reaches what is in it by calls that take a handle and
+                // one name, never a path.
+                let opened = std::fs::File::open(directory).unwrap_or_else(|e| {
+                    eprintln!("keep: {directory}: {e}");
+                    exit(2);
+                });
+                if !opened.metadata().is_ok_and(|m| m.is_dir()) {
+                    eprintln!("keep: {directory}: not a directory");
+                    exit(2);
+                }
+                keep::files::set_directory(opened);
+                env.push(format!("KERNEL_VOLUME={place}"));
+                at += 2;
             } else {
                 break;
             }

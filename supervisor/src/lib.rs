@@ -169,6 +169,9 @@ enum File {
     Image(u64),
 }
 
+/// The number of the call on the files of the tenant's directory.
+const FILE_CALL: u64 = 0x4B10;
+
 /// The path at which the guest finds the container's image, if the tenant
 /// has one.
 const IMAGE: &[u8] = b"/image";
@@ -1014,6 +1017,14 @@ impl Supervisor {
             }
             // getrandom(buffer, length, flags). Not random yet: the same
             // bytes on every run.
+            // A call on the files of the tenant's directory of the host,
+            // if it has one: file(op, handle, addr, len, arg). The gate
+            // and the host layer say what it may do. Not one of Linux's
+            // calls: a kernel in the sandbox makes it for its container.
+            FILE_CALL => match gate.file(a0 as u32, a1, a2, a3, a4) {
+                Some(result) => Outcome::Value(result),
+                None => err(EFAULT),
+            },
             // getrandom(buf, len, flags). With the host's time the bytes
             // are the host's random bytes too. Without, they are the same
             // on every run.

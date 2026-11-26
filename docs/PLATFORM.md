@@ -391,8 +391,16 @@ Each step ends with a test in the repository, and none needs the next.
      the gate, each proven: `input`, `clock`, `wait`, `random`. With
      `--repeatable` the clock and the random bytes are the container's
      own, and every run is the same.
-   - Not done: a network, files of the host, a terminal, users other than
-     root, and the rest of a container's description.
+   - Done: a container can be given one directory of the host
+     (`--volume DIRECTORY:PLACE`). One more method of the gate, `file`,
+     proven to keep the memory of a call in the region. The calls
+     themselves are trusted code (`keep/src/files.rs`): a handle and one
+     name, never a path, and nothing through a symbolic link. In this
+     first stage the directory is copied into the container at its start
+     and written back at its end. A file system in gVisor that works on
+     the host's files as they are can use the same calls later.
+   - Not done: a network, a terminal, users other than root, files of the
+     host as they are, and the rest of a container's description.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor

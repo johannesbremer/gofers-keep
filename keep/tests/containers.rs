@@ -308,6 +308,76 @@ fn a_container_has_the_hosts_time() {
     assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
 }
 
+/// A container can be given a directory of the host. Its files are there
+/// when the container starts, and what the container made of them is on
+/// the host when its command is over: changed and new files, new
+/// directories, and removals. A symbolic link in the directory is neither
+/// followed nor touched.
+#[test]
+fn a_container_has_a_directory_of_the_host() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("volume-test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("shared/sub")).unwrap();
+    std::fs::write(dir.join("outside"), "not the container's\n").unwrap();
+    std::fs::write(dir.join("shared/a.txt"), "hello\n").unwrap();
+    std::fs::write(dir.join("shared/sub/b.txt"), "in sub\n").unwrap();
+    std::fs::write(dir.join("shared/same.txt"), "stays\n").unwrap();
+    std::os::unix::fs::symlink("../outside", dir.join("shared/link")).unwrap();
+    let before = std::fs::metadata(dir.join("shared/same.txt"))
+        .unwrap()
+        .modified()
+        .unwrap();
+
+    let kernel = gvisor().join("kernel");
+    let volume = format!("{}:/work", dir.join("shared").display());
+    let alpine = pinned("IMAGE_ALPINE");
+    let script = "cd /work; ls; cat a.txt sub/b.txt; echo more >> a.txt; echo new > new.txt; \
+        rm sub/b.txt; mkdir -p made/deeper; echo deep > made/deeper/d.txt; echo x > link 2>&1";
+    let args = [
+        "run",
+        "--kernel",
+        kernel.to_str().unwrap(),
+        "--repeatable",
+        "--volume",
+        &volume,
+        &alpine,
+        "sh",
+        "-c",
+        script,
+    ];
+    let (code, out, err) = keep(&args);
+    assert_eq!(
+        (code, out.as_str()),
+        (Some(0), "a.txt\nsame.txt\nsub\nhello\nin sub\n"),
+        "{err}"
+    );
+    // The link was not copied in, so the container made a file of that
+    // name. That one is not written back; everything else is.
+    assert!(err.contains("were not copied into the container"), "{err}");
+    assert!(err.contains("1 files were not written back"), "{err}");
+
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    assert_eq!(read("shared/a.txt"), "hello\nmore\n");
+    assert_eq!(read("shared/new.txt"), "new\n");
+    assert_eq!(read("shared/made/deeper/d.txt"), "deep\n");
+    assert!(!dir.join("shared/sub/b.txt").exists());
+    assert!(dir.join("shared/sub").is_dir());
+    // What is outside the directory is as it was, and so is the link.
+    assert_eq!(read("outside"), "not the container's\n");
+    assert!(
+        std::fs::symlink_metadata(dir.join("shared/link"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    // A file that did not change was not written.
+    let after = std::fs::metadata(dir.join("shared/same.txt"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(before, after);
+}
+
 /// gVisor's own program loads and gets through its start-up: the Go
 /// runtime and the initialisation of all its packages.
 #[test]

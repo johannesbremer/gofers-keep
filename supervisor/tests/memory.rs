@@ -110,6 +110,9 @@ impl Host for Pages {
     fn random(&mut self, _addr: u64, _len: u64) -> bool {
         false
     }
+    fn file(&mut self, _op: u32, _handle: u64, _addr: u64, _len: u64, _arg: u64) -> u64 {
+        0
+    }
 }
 
 fn setup() -> (Gate<Pages>, Memory) {
