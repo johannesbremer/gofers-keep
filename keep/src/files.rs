@@ -7,7 +7,8 @@
 //!
 //! * No call takes a path. A file is named by a handle for an open
 //!   directory and one name in it. A name is not empty, has no `/` in it,
-//!   and is neither `.` nor `..`.
+//!   and is none of `.`, `..` and `..namedfork`, which macOS reads in a
+//!   path as something else than a name.
 //! * Nothing is opened through a symbolic link, whoever made the link: every
 //!   open refuses one (`O_NOFOLLOW`). So every handle is for something
 //!   that was reached from the directory step by step, each step one name
@@ -81,10 +82,12 @@ pub const READ_LINK: u32 = 11;
 pub const MAKE_LINK: u32 = 12;
 /// Set the permission bits to `arg`: of the name in the call's memory, in
 /// the directory `handle`, or of `handle` itself if the memory is empty.
+/// Not of the tenant's directory itself: that is as it was given.
 pub const SET_MODE: u32 = 13;
 /// Set when it was last changed to `arg`, in nanoseconds since 1970: for
 /// the name in the call's memory, in the directory `handle`, or for
-/// `handle` itself if the memory is empty.
+/// `handle` itself if the memory is empty. Not for the tenant's directory
+/// itself.
 pub const SET_TIMES: u32 = 14;
 /// Have the host write the file `handle` to where it keeps files.
 pub const SYNC: u32 = 15;
@@ -112,19 +115,6 @@ static HANDLES: Mutex<Vec<Option<OwnedFd>>> = Mutex::new(Vec::new());
 
 /// Make `directory` the tenant's directory: handle 0.
 pub fn set_directory(directory: std::fs::File) {
-    // The tenant's open files are open files of `keep`, and macOS lets a
-    // program have few of them unless it asks: ask for what it gives.
-    unsafe {
-        let mut limit: libc::rlimit = core::mem::zeroed();
-        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
-            // More than this macOS gives no program (`OPEN_MAX`).
-            let most = limit.rlim_max.min(10240);
-            if limit.rlim_cur < most {
-                limit.rlim_cur = most;
-                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
-            }
-        }
-    }
     if let Ok(mut handles) = HANDLES.lock() {
         handles.clear();
         handles.push(Some(OwnedFd::from(directory)));
@@ -132,11 +122,13 @@ pub fn set_directory(directory: std::fs::File) {
 }
 
 // Linux's error numbers, which the guest knows.
+const EPERM: u64 = 1;
 const ENOENT: u64 = 2;
 const EIO: u64 = 5;
 const EBADF: u64 = 9;
 const EINVAL: u64 = 22;
 const EMFILE: u64 = 24;
+const ENAMETOOLONG: u64 = 36;
 
 fn err(errno: u64) -> u64 {
     errno.wrapping_neg()
@@ -161,12 +153,20 @@ fn last_error() -> u64 {
 }
 
 /// The one name in `memory`, if it is one: not empty, not too long, without
-/// `/` and without a zero byte, and neither `.` nor `..`.
+/// `/` and without a zero byte, and none of `.`, `..` and `..namedfork`.
 fn name(memory: &[u8]) -> Option<CString> {
     if memory.is_empty() || memory.len() > 255 || memory == b"." || memory == b".." {
         return None;
     }
     if memory.contains(&b'/') {
+        return None;
+    }
+    // macOS reads a path that ends in `..namedfork/rsrc` as another part
+    // of the file before it. No call here takes a path, so that reading
+    // is never asked for; but a directory of this name would hold files
+    // that no program of the host reaches by their paths, not even to
+    // remove them.
+    if memory.eq_ignore_ascii_case(b"..namedfork") {
         return None;
     }
     CString::new(memory).ok()
@@ -198,6 +198,21 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             let Some(name) = name(memory) else {
                 return err(EINVAL);
             };
+            // Room for a handle first: nothing is made that cannot be
+            // handed out.
+            if handles.len() >= MAX_HANDLES && handles.iter().all(|h| h.is_some()) {
+                return err(EMFILE);
+            }
+            // What is neither a file nor a directory is not opened, so
+            // that whoever is at the other end of a pipe of the host's
+            // notices nothing. (It is looked at again when it is open: it
+            // may have changed in between.)
+            let mut st: libc::stat = unsafe { core::mem::zeroed() };
+            let flags = libc::AT_SYMLINK_NOFOLLOW;
+            if unsafe { libc::fstatat(fd, name.as_ptr(), &mut st, flags) } == 0 && what(&st)[0] == 0
+            {
+                return err(EINVAL);
+            }
             let mode = ((arg >> 16) & 0o777) as libc::c_uint;
             let directory = arg & DIRECTORY != 0;
             if directory && arg & CREATE != 0 {
@@ -274,17 +289,23 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             let Some(name) = name(memory) else {
                 return err(EINVAL);
             };
-            // A file first; if it is a directory, that.
+            // A file first. macOS says of a directory that removing it
+            // so is not permitted: then as a directory.
             if unsafe { libc::unlinkat(fd, name.as_ptr(), 0) } == 0 {
                 return 0;
             }
-            let first = last_error();
+            let first = std::io::Error::last_os_error().raw_os_error();
+            if first != Some(libc::EPERM) {
+                return last_error();
+            }
             if unsafe { libc::unlinkat(fd, name.as_ptr(), libc::AT_REMOVEDIR) } == 0 {
                 return 0;
             }
-            // Of the two errors, the one that says more.
-            let second = last_error();
-            if first == err(ENOENT) { first } else { second }
+            // Not a directory after all: it was not permitted.
+            match std::io::Error::last_os_error().raw_os_error() {
+                Some(libc::ENOTDIR) => err(EPERM),
+                _ => last_error(),
+            }
         }
         CLOSE => {
             // The directory itself stays.
@@ -364,6 +385,10 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             if says.is_empty() {
                 return err(ENOENT);
             }
+            // No longer than a link can be: not copied to find that out.
+            if says.len() > 1023 {
+                return err(ENAMETOOLONG);
+            }
             let Ok(says) = CString::new(says) else {
                 return err(EINVAL);
             };
@@ -374,14 +399,27 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             }
         }
         SET_MODE => {
-            let mode = (arg & 0o777) as libc::mode_t;
+            // The nine bits, and the others as they are on the host.
+            let bits = |now: libc::mode_t| (now & 0o7000) | (arg & 0o777) as libc::mode_t;
+            let mut st: libc::stat = unsafe { core::mem::zeroed() };
             let done = if memory.is_empty() {
-                unsafe { libc::fchmod(fd, mode) }
+                // The directory itself is as whoever gave it made it.
+                if handle == 0 {
+                    return err(EPERM);
+                }
+                if unsafe { libc::fstat(fd, &mut st) } != 0 {
+                    return last_error();
+                }
+                unsafe { libc::fchmod(fd, bits(st.st_mode)) }
             } else {
                 let Some(name) = name(memory) else {
                     return err(EINVAL);
                 };
-                unsafe { libc::fchmodat(fd, name.as_ptr(), mode, libc::AT_SYMLINK_NOFOLLOW) }
+                let flags = libc::AT_SYMLINK_NOFOLLOW;
+                if unsafe { libc::fstatat(fd, name.as_ptr(), &mut st, flags) } != 0 {
+                    return last_error();
+                }
+                unsafe { libc::fchmodat(fd, name.as_ptr(), bits(st.st_mode), flags) }
             };
             if done == 0 { 0 } else { last_error() }
         }
@@ -398,6 +436,10 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
                 },
             ];
             let done = if memory.is_empty() {
+                // The directory itself is as whoever gave it made it.
+                if handle == 0 {
+                    return err(EPERM);
+                }
                 unsafe { libc::futimens(fd, times.as_ptr()) }
             } else {
                 let Some(name) = name(memory) else {
@@ -500,6 +542,11 @@ fn list(fd: i32, memory: &mut [u8], skip: u64) -> u64 {
             continue;
         }
         if at + 11 + name.len() > memory.len() {
+            // Not even one name fits: that is not the end of the list.
+            if at == 0 {
+                unsafe { libc::closedir(dir) };
+                return err(EINVAL);
+            }
             break;
         }
         let kind = match unsafe { (*entry).d_type } {

@@ -384,6 +384,11 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             )
         }
         WAIT => {
+            // No more to wait for than there can be sockets: what is
+            // noted here for the host's wait is as long as the list.
+            if memory.len() / 8 > MAX_SOCKETS {
+                return err(EINVAL);
+            }
             let mut some = 0;
             let mut waited = Vec::new();
             for entry in memory.chunks_exact_mut(8) {

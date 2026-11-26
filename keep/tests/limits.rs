@@ -61,6 +61,34 @@ fn a_program_has_no_more_memory_than_its_limit() {
     );
 }
 
+/// What `keep` keeps in its own memory for a program counts as the
+/// program's: the supervisor is the program's kernel, and a pipe that
+/// nobody reads is memory of the supervisor's, in `keep`'s own process.
+/// The limit holds for that too.
+#[test]
+fn what_keep_keeps_for_a_program_is_within_the_limit() {
+    let fills = guests().join("fills");
+    let fills = fills.to_str().unwrap();
+    let (code, out, err) = keep(&["--memory", "64m", fills, "200"]);
+    assert_eq!((code, out.as_str()), (Some(137), ""), "{err}");
+    let used: u64 = err
+        .strip_prefix("keep: more memory was asked for than --memory allows (")
+        .and_then(|rest| rest.split_once(" bytes were in use); ended\n"))
+        .unwrap_or_else(|| panic!("{err}"))
+        .0
+        .parse()
+        .unwrap();
+    // It got to the limit, give or take what was asked for last.
+    assert!(
+        used > (48 << 20) && used < (80 << 20),
+        "{used} bytes in use"
+    );
+    assert_eq!(
+        keep(&[fills, "200"]),
+        (Some(0), "wrote 200 MiB\n".into(), String::new())
+    );
+}
+
 /// What is no size and no number of processors is refused before anything
 /// runs.
 #[test]
@@ -199,16 +227,18 @@ fn a_container_keeps_within_its_memory() {
 }
 
 /// A limit that leaves nothing for the container beside its kernel is
-/// refused by the kernel, which says what it takes.
+/// refused, with what the kernel takes.
 #[test]
 fn a_container_needs_room_for_its_kernel() {
     let dir = with_eats("limits-small");
     let (code, out, err) = container(&dir, &["--memory", "100m"], "echo started");
-    assert_eq!(out, "");
-    assert_ne!(code, Some(0));
-    assert!(
-        err.contains("are not enough: a container needs 240 MiB at least"),
-        "{err}"
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (
+            Some(2),
+            "",
+            "keep: --memory 100m: a container needs 240m at least, 192m of them for its kernel\n"
+        )
     );
 }
 

@@ -6,17 +6,25 @@
 //!
 //! Who gets to a container this way is whoever gets to the socket: the
 //! directory is the user's alone (`~/.keep`, or `$KEEP_DIR`), and is
-//! refused if it is anyone else's or open to others.
+//! refused if it is anyone else's or open to others. The directory is
+//! opened once, looked at as it was opened, and used as it was opened: a
+//! path that leads elsewhere a moment later changes nothing.
+//!
+//! Whether a container runs is not asked of the container. `keep run`
+//! holds a lock on a file with the container's name for as long as it
+//! lives, and the system gives the lock up when `keep` is gone, however it
+//! went. A name is taken if its lock is held.
 
 use std::ffi::CString;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-/// The directory with the sockets of the user's containers. It is made
-/// if it is not there.
-pub fn directory() -> Result<PathBuf, String> {
+/// The directory with the sockets of the user's containers, open, and its
+/// path for what is said about it. It is made if it is not there.
+fn directory() -> Result<(std::fs::File, PathBuf), String> {
     let dir = match (std::env::var_os("KEEP_DIR"), std::env::var_os("HOME")) {
         (Some(dir), _) => PathBuf::from(dir),
         (None, Some(home)) => PathBuf::from(home).join(".keep"),
@@ -30,9 +38,16 @@ pub fn directory() -> Result<PathBuf, String> {
             .create(&dir)
             .map_err(said)?;
     }
-    // The user's own, a directory and no link to one, and nobody else's
-    // to look into or write.
-    let is = std::fs::symlink_metadata(&dir).map_err(said)?;
+    // Opened as a directory and not through a link, and then looked at
+    // as it is open: the user's own, and nobody else's to look into or
+    // write.
+    use std::os::unix::fs::OpenOptionsExt;
+    let open = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(&dir)
+        .map_err(|_| format!("{}: not a directory of yours", dir.display()))?;
+    let is = open.metadata().map_err(said)?;
     if !is.is_dir() || is.uid() != unsafe { libc::getuid() } {
         return Err(format!("{}: not a directory of yours", dir.display()));
     }
@@ -42,7 +57,7 @@ pub fn directory() -> Result<PathBuf, String> {
             dir.display()
         ));
     }
-    Ok(dir)
+    Ok((open, dir))
 }
 
 /// A name a container can have: letters, digits, `_`, `.` and `-`, the
@@ -55,25 +70,25 @@ pub fn name_is_one(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
 
-/// The file of the socket for a container with this name, in the
-/// directory.
-fn socket(name: &str) -> Result<String, String> {
-    if !name_is_one(name) {
-        return Err(format!(
+fn checked(name: &str) -> Result<(), String> {
+    if name_is_one(name) {
+        Ok(())
+    } else {
+        Err(format!(
             "{name}: a container's name is made of letters, digits, `_`, `.` and `-`"
-        ));
+        ))
     }
-    Ok(format!("{name}.socket"))
 }
 
-/// Do `f` with `dir` as the directory this process is in, and go back. A
-/// socket's path can only be short, and the directory's may be long: in
-/// the directory, the socket's path is its file's name. `keep` has one
-/// thread when it does this.
-fn inside<T>(dir: &std::path::Path, f: impl FnOnce() -> T) -> Result<T, String> {
-    use std::os::fd::AsRawFd;
+/// Do `f` with the open directory `dir` as the directory this process is
+/// in, and go back. A socket's path can only be short, and the
+/// directory's may be long: in the directory, the socket's path is its
+/// file's name. `keep` has one thread when it does this.
+fn inside<T>(dir: &std::fs::File, f: impl FnOnce() -> T) -> Result<T, String> {
     let back = std::fs::File::open(".").map_err(|e| format!("the current directory: {e}"))?;
-    std::env::set_current_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if unsafe { libc::fchdir(dir.as_raw_fd()) } != 0 {
+        return Err("the directory for the containers' sockets cannot be entered".into());
+    }
     let done = f();
     if unsafe { libc::fchdir(back.as_raw_fd()) } != 0 {
         return Err("the current directory is gone".into());
@@ -81,62 +96,139 @@ fn inside<T>(dir: &std::path::Path, f: impl FnOnce() -> T) -> Result<T, String> 
     Ok(done)
 }
 
-/// The socket's path, to take it away when `keep` ends.
-static MADE: OnceLock<CString> = OnceLock::new();
-
-extern "C" fn take_away() {
-    if let Some(path) = MADE.get() {
-        unsafe { libc::unlink(path.as_ptr()) };
+/// The lock on the file `file` of the open directory `dir`, if nobody
+/// holds it: the file, open and locked. `None` if a `keep` that runs
+/// holds it. The file is made if it is not there.
+fn lock(dir: &std::fs::File, file: &str) -> Result<Option<OwnedFd>, String> {
+    let name = CString::new(file).map_err(|_| "a name with a zero byte")?;
+    // The file may be taken away by whoever held the lock before, between
+    // the open and the lock: then the lock is on a file that is no longer
+    // the one with this name, and it is tried again.
+    for _ in 0..16 {
+        let flags = libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, 0o600) };
+        if fd < 0 {
+            return Err(format!("{file}: {}", std::io::Error::last_os_error()));
+        }
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        if unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Ok(None);
+        }
+        let (mut locked, mut named): (libc::stat, libc::stat) = unsafe { core::mem::zeroed() };
+        let there = unsafe {
+            libc::fstat(fd.as_raw_fd(), &mut locked) == 0
+                && libc::fstatat(
+                    dir.as_raw_fd(),
+                    name.as_ptr(),
+                    &mut named,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                ) == 0
+        };
+        if there && locked.st_ino == named.st_ino && locked.st_dev == named.st_dev {
+            return Ok(Some(fd));
+        }
     }
+    Err(format!("{file}: it keeps changing"))
+}
+
+fn remove(dir: &std::fs::File, file: &str) {
+    if let Ok(name) = CString::new(file) {
+        unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) };
+    }
+}
+
+/// What this `keep` made for its container, to take it away when `keep`
+/// ends: the paths of the socket and of the lock's file, and the lock.
+static MADE: OnceLock<(CString, CString, OwnedFd)> = OnceLock::new();
+
+/// Take away the socket and the lock's file, if this `keep` made them.
+/// Only calls that may be made anywhere.
+pub(crate) fn take_away() {
+    if let Some((socket, lock, _)) = MADE.get() {
+        unsafe {
+            libc::unlink(socket.as_ptr());
+            libc::unlink(lock.as_ptr());
+        }
+    }
+}
+
+extern "C" fn at_exit() {
+    take_away();
 }
 
 /// Make the socket for a container with this name, to give to it. No
 /// other container that runs has the name. The socket goes when `keep`
 /// ends.
 pub fn listen(name: &str) -> Result<UnixListener, String> {
-    let (dir, file) = (directory()?, socket(name)?);
-    let listener = inside(&dir, || {
-        if UnixStream::connect(&file).is_ok() {
-            return Err(format!("a container with the name {name} is running"));
+    checked(name)?;
+    let (dir, path) = directory()?;
+    // What a `keep` left behind that did not get to take it away, of this
+    // name or another: nobody holds its lock.
+    for entry in std::fs::read_dir(&path).into_iter().flatten().flatten() {
+        let file = entry.file_name();
+        let Some(left) = file.to_str().and_then(|f| f.strip_suffix(".lock")) else {
+            continue;
+        };
+        if left != name
+            && name_is_one(left)
+            && let Ok(Some(_held)) = lock(&dir, &format!("{left}.lock"))
+        {
+            remove(&dir, &format!("{left}.socket"));
+            remove(&dir, &format!("{left}.lock"));
         }
-        // What a `keep` left behind that did not get to take it away.
-        let _ = std::fs::remove_file(&file);
-        UnixListener::bind(&file).map_err(|e| format!("{}: {e}", dir.join(&file).display()))
-    })??;
-    if let Ok(c) = CString::new(dir.join(&file).as_os_str().as_encoded_bytes())
-        && MADE.set(c).is_ok()
+    }
+    let (socket, lock_file) = (format!("{name}.socket"), format!("{name}.lock"));
+    let Some(held) = lock(&dir, &lock_file)? else {
+        return Err(format!("a container with the name {name} is running"));
+    };
+    remove(&dir, &socket);
+    let listener = inside(&dir, || UnixListener::bind(&socket))?
+        .map_err(|e| format!("{}: {e}", path.join(&socket).display()))?;
+    let c = |file: &str| CString::new(path.join(file).as_os_str().as_encoded_bytes());
+    if let (Ok(socket), Ok(lock_file)) = (c(&socket), c(&lock_file))
+        && MADE.set((socket, lock_file, held)).is_ok()
     {
-        unsafe { libc::atexit(take_away) };
+        unsafe { libc::atexit(at_exit) };
     }
     Ok(listener)
 }
 
 /// Connect to the container with this name.
 pub fn connect(name: &str) -> Result<UnixStream, String> {
-    let (dir, file) = (directory()?, socket(name)?);
-    inside(&dir, || UnixStream::connect(&file))?
+    checked(name)?;
+    let (dir, _) = directory()?;
+    inside(&dir, || UnixStream::connect(format!("{name}.socket")))?
         .map_err(|_| format!("no container with the name {name} is running"))
 }
 
-/// The names of the containers that run, sorted.
+/// The names of the containers that run, sorted: those whose lock is
+/// held.
 pub fn names() -> Result<Vec<String>, String> {
-    let dir = directory()?;
+    let (dir, path) = directory()?;
     let mut names = Vec::new();
-    for entry in std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+    for entry in std::fs::read_dir(&path).map_err(|e| format!("{}: {e}", path.display()))? {
         let Ok(entry) = entry else { continue };
         let file = entry.file_name();
-        let Some(name) = file.to_str().and_then(|f| f.strip_suffix(".socket")) else {
+        let Some(name) = file.to_str().and_then(|f| f.strip_suffix(".lock")) else {
             continue;
         };
-        if name_is_one(name) {
+        if !name_is_one(name) {
+            continue;
+        }
+        // Only looked at: nothing is made and nothing is taken away.
+        let Ok(c) = CString::new(format!("{name}.lock")) else {
+            continue;
+        };
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let fd = unsafe { libc::openat(dir.as_raw_fd(), c.as_ptr(), flags) };
+        if fd < 0 {
+            continue;
+        }
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        if unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
             names.push(name.to_string());
         }
     }
-    // Those that answer.
-    let mut names = inside(&dir, || {
-        names.retain(|name| UnixStream::connect(format!("{name}.socket")).is_ok());
-        names
-    })?;
     names.sort();
     Ok(names)
 }

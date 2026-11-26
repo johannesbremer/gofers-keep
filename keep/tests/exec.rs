@@ -210,6 +210,13 @@ fn a_second_command_runs_in_the_container() {
     );
     assert_eq!((code, out.len()), (Some(0), 300000));
 
+    // A command that is over before its input is: its status all the
+    // same, and not that the connection ended.
+    for _ in 0..10 {
+        let (code, _, err) = exec(&dir, &["one", "sh", "-c", "exit 3"], &much);
+        assert_eq!((code, err.as_str()), (Some(3), ""));
+    }
+
     // Ended by a signal: as a shell says it. No such program. No command.
     assert_eq!(text(&dir, &["one", "sh", "-c", "kill -9 $$"]).0, Some(137));
     assert_eq!(
@@ -375,7 +382,8 @@ fn containers_have_names() {
         let (code, _, err) = text(&dir, &[name, "true"]);
         assert!(code == Some(125) || code == Some(2), "{name:?}: {err}");
     }
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    // Two containers: a socket and a lock for each, and nothing else.
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
 
     // Every run the same: nothing comes in from outside.
     let mut same = container(
@@ -390,6 +398,32 @@ fn containers_have_names() {
         assert_eq!(child.wait().unwrap().code(), Some(0));
     }
     // The sockets went with their containers.
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+    // A `keep` that is ended without a chance to take anything away
+    // leaves its socket and its lock's file. Its name is free all the
+    // same: the system gave up the lock, and that is what is asked.
+    let mut killed = container(&dir, &["--name", "left"], "echo started; read line");
+    assert_eq!(names(&dir), "left\n");
+    unsafe { libc::kill(killed.id() as i32, libc::SIGKILL) };
+    killed.wait().unwrap();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    assert_eq!(names(&dir), "");
+    assert_eq!(text(&dir, &["left", "true"]).0, Some(125));
+    let mut again = container(&dir, &["--name", "left"], "echo started; read line");
+    assert_eq!(names(&dir), "left\n");
+    assert_eq!(text(&dir, &["left", "echo", "again"]).1, "again\n");
+    again.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+    assert_eq!(again.wait().unwrap().code(), Some(0));
+    // What a `keep` started later finds left behind by others, it takes
+    // away.
+    let mut other = container(&dir, &["--name", "abandoned"], "echo started; read line");
+    unsafe { libc::kill(other.id() as i32, libc::SIGKILL) };
+    other.wait().unwrap();
+    let mut sweeper = container(&dir, &["--name", "sweeper"], "echo started; read line");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    sweeper.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+    assert_eq!(sweeper.wait().unwrap().code(), Some(0));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
 
     // A directory that others can get into is not used.
@@ -423,4 +457,113 @@ fn a_connection_that_says_nothing_does_no_harm() {
     assert!(start.elapsed() < Duration::from_secs(60));
     first.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
     assert_eq!(first.wait().unwrap().code(), Some(0));
+}
+
+/// One message as the two ends send them.
+fn message(kind: u8, bytes: &[u8]) -> Vec<u8> {
+    let mut m = vec![kind];
+    m.extend((bytes.len() as u32).to_le_bytes());
+    m.extend(bytes);
+    m
+}
+
+/// `keep exec` against a container that answers with `answer` and then
+/// goes away: its status, its standard output and its standard error.
+/// The "container" is this test, at a socket where a container's would be.
+fn against(dir: &Path, name: &str, answer: Vec<u8>) -> (Option<i32>, Vec<u8>, String) {
+    use std::os::unix::net::UnixListener;
+    let path = dir.join(format!("{name}.socket"));
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path).unwrap();
+    let hostile = std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        // What `keep exec` asks for is read and not looked at.
+        let mut request = [0u8; 5];
+        conn.read_exact(&mut request).unwrap();
+        let length = u32::from_le_bytes([request[1], request[2], request[3], request[4]]);
+        std::io::copy(&mut (&mut conn).take(length as u64), &mut std::io::sink()).unwrap();
+        let _ = conn.write_all(&answer);
+    });
+    let out = keep(dir)
+        .args(["exec", name, "anything"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    hostile.join().unwrap();
+    let _ = std::fs::remove_file(&path);
+    (
+        out.status.code(),
+        out.stdout,
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// What a container sends to `keep exec` is the container's to choose.
+/// `keep exec` makes of it bytes for its two outputs and a status, and
+/// nothing else: it does not wait for more than it is sent, takes no
+/// message of any size, and ends when the container says so or goes away.
+#[test]
+fn keep_exec_takes_only_messages_from_a_container() {
+    let dir = sockets("exec-hostile");
+    // As it should be: output, errors, and a status.
+    let mut answer = message(b'O', b"out");
+    answer.extend(message(b'R', b"err"));
+    answer.extend(message(b'X', &3u32.to_le_bytes()));
+    assert_eq!(
+        against(&dir, "h", answer),
+        (Some(3), b"out".to_vec(), "err".into())
+    );
+    // Kinds of message that there are not, and a status that is no
+    // status: passed over, and the status is one byte of what was sent.
+    let mut answer = message(b'?', b"what");
+    answer.extend(message(0, &[]));
+    answer.extend(message(b'X', b"12345"));
+    answer.extend(message(b'A', b"more than nothing"));
+    answer.extend(message(b'O', b"still"));
+    answer.extend(message(b'X', &0xFFFF_FF07u32.to_le_bytes()));
+    answer.extend(message(b'O', b"not this"));
+    assert_eq!(
+        against(&dir, "h", answer),
+        (Some(7), b"still".to_vec(), String::new())
+    );
+    // A failure, as the container words it.
+    let mut failed = vec![126];
+    failed.extend(b"as the container says");
+    assert_eq!(
+        against(&dir, "h", message(b'F', &failed)),
+        (
+            Some(126),
+            Vec::new(),
+            "keep: as the container says\n".into()
+        )
+    );
+    // A message longer than any is: not waited for, not kept.
+    let mut answer = vec![b'O'];
+    answer.extend(u32::MAX.to_le_bytes());
+    answer.extend(vec![b'x'; 100_000]);
+    let (code, out, err) = against(&dir, "h", answer);
+    assert_eq!((code, out.len()), (Some(125), 0));
+    assert_eq!(err, "keep: the container sent what is no answer; ended\n");
+    // Half a message, and nothing: the container is gone.
+    for answer in [
+        message(b'O', b"whole")[..7].to_vec(),
+        Vec::new(),
+        vec![b'X'],
+    ] {
+        let (code, out, err) = against(&dir, "h", answer);
+        assert_eq!((code, out.len()), (Some(137), 0));
+        assert_eq!(err, "keep: the container ended\n");
+    }
+    // A great many messages: all of them written, in order.
+    let mut answer = Vec::new();
+    let mut expected = Vec::new();
+    for i in 0..20_000u32 {
+        let piece = format!("{i} ");
+        answer.extend(message(b'O', piece.as_bytes()));
+        expected.extend(piece.as_bytes());
+    }
+    answer.extend(message(b'X', &0u32.to_le_bytes()));
+    let (code, out, _) = against(&dir, "h", answer);
+    assert_eq!(code, Some(0));
+    assert!(out == expected);
 }

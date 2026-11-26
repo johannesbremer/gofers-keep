@@ -72,6 +72,32 @@ pub fn take_terminal() -> bool {
     true
 }
 
+/// A panic under the nucleus's handler ends `keep` without the calls
+/// registered for its end. From now on a panic first gives the terminal
+/// its settings back and takes the socket for commands away, and is then
+/// reported as ever.
+pub fn tidy_on_panic() {
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        give_back_terminal();
+        crate::control::take_away();
+        report(panic);
+    }));
+}
+
+/// End `keep` at once with `status`, after writing `message` to standard
+/// error: the terminal as it was, and the socket for commands gone. Makes
+/// only calls that may be made anywhere, in a signal handler and in the
+/// allocator too, and none of the calls that were registered for the end.
+pub fn end(status: i32, message: &[u8]) -> ! {
+    give_back_terminal();
+    crate::control::take_away();
+    unsafe {
+        libc::write(2, message.as_ptr().cast(), message.len());
+        libc::_exit(status)
+    }
+}
+
 extern "C" fn at_exit() {
     give_back_terminal();
 }
@@ -126,13 +152,15 @@ pub fn note_signals(report: bool) {
 }
 
 extern "C" fn on_signal(signal: i32) {
+    // What the interrupted code finds as the error of its last call is
+    // not this handler's to change.
+    let error = unsafe { *libc::__error() };
     if signal != libc::SIGWINCH {
         let before = ENDS.fetch_add(1, Ordering::SeqCst);
         if before == 1 && REPORT.load(Ordering::SeqCst) {
             crate::ASKED_TO_STOP.store(true, Ordering::SeqCst);
         } else if before >= 1 {
-            give_back_terminal();
-            unsafe { libc::_exit(128 + signal) };
+            end(128 + signal, b"");
         }
     }
     CAME.fetch_or(1 << (signal - 1), Ordering::SeqCst);
@@ -140,6 +168,7 @@ extern "C" fn on_signal(signal: i32) {
     if wake >= 0 {
         unsafe { libc::write(wake, [0u8].as_ptr().cast(), 1) };
     }
+    unsafe { *libc::__error() = error };
 }
 
 /// A descriptor that can be read when a signal has come, for whoever
@@ -154,10 +183,22 @@ pub fn signals() -> u64 {
     if CAME.load(Ordering::SeqCst) == 0 {
         return 0;
     }
+    // First the signals, then their bytes in the pipe. A signal that
+    // comes in between has its byte taken with the others and stays
+    // noted: it gets a byte again, so that a wait does not sleep on it.
+    // The other way round, a byte could stay in the pipe with no signal
+    // noted, and every wait would end at once.
+    let came = CAME.swap(0, Ordering::SeqCst);
     let wake = WAKE[0].load(Ordering::SeqCst);
     let mut bytes = [0u8; 64];
     while wake >= 0 && unsafe { libc::read(wake, bytes.as_mut_ptr().cast(), bytes.len()) } > 0 {}
-    CAME.swap(0, Ordering::SeqCst)
+    if CAME.load(Ordering::SeqCst) != 0 {
+        let wake = WAKE[1].load(Ordering::SeqCst);
+        if wake >= 0 {
+            unsafe { libc::write(wake, [0u8].as_ptr().cast(), 1) };
+        }
+    }
+    came
 }
 
 /// Let up to `ns` nanoseconds pass. Come back earlier when a signal came,

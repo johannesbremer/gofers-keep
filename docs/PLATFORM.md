@@ -469,6 +469,63 @@ Each step ends with a test in the repository, and none needs the next.
      (`keep/src/control.rs`) and what `keep exec` makes of the answers
      (`keep/src/exec.rs`).
 
+   - Done: a pass over what is trusted and not proven (2026-11-26):
+     the host layer and `keep exec`, about 2,900 lines. Each function
+     of the host layer was held against what the proofs assume of it
+     (`HostOk`); two readers who had not written the code went through
+     all of it with a hostile tenant in mind, one for memory and the
+     limits, one for files, sockets and the way in for commands; and the
+     file calls and the socket calls are now also made at random
+     (`keep/tests/files_random.rs`, `net_random.rs`), and `keep exec` is
+     tried against a container that sends what it likes. No way out of
+     the directory, no forbidden connection and no access to memory
+     outside a region was found. Found and changed:
+     - The limit on memory had four ways around it. A page of translated
+       code that did not fit was written and not counted. What `keep`
+       keeps in its own memory for a tenant was not counted at all, and
+       a tenant decides how much that is (a list of sockets to wait for
+       could be as long as the tenant's memory). The limit was acted on
+       at the nucleus's next entry, which a tenant's translator need not
+       come to. Now all of it is counted, a list is as long as there are
+       sockets, and `keep` ends at the call that would pass the limit.
+     - The share of a processor was looked at every 64 entries into the
+       nucleus and forgot what was used beyond a period, so entries that
+       take long, or none at all, went unlimited. It is an account now,
+       kept by a timer of the system.
+     - The directory for the containers' sockets was checked by its path
+       and then entered by its path; it is opened once and used as it is
+       open. Whether a name is taken was asked by connecting to its
+       socket, which the container answers or not; it is a lock now that
+       `keep` holds while it lives.
+     - A signal that came at the wrong moment left a byte in the pipe
+       that ends waits, and every wait ended at once from then on.
+     - `keep` held two references to the tenant at once while sandboxed
+       code ran, which Rust does not allow, whatever the compiler makes
+       of it today.
+     - Smaller: the terminal was left as the container had it when
+       `keep` ended on a fault or a panic of its own; removing a file
+       that may not be removed said "not a directory"; opening a pipe of
+       the host's was tried before it was refused; the container could
+       change the permission bits of its directory itself; names of
+       shared memory could be guessed.
+     - `keep exec` against a container played by a test found a fault
+       of the day before: when the command was over while `keep exec`
+       was still sending it input, the send that failed was taken for
+       the end of the container, and the status that was waiting to be
+       read was not read. About one run in three in the unoptimised
+       build.
+     - The calls at random found one thing no reader had: macOS reads a
+       path that ends in `..namedfork/rsrc` as another part of the file
+       before it, so a file `rsrc` in a directory `..namedfork`, which
+       the calls could make by handle and name, is reached by no path:
+       no program of the host could even remove it. The name is refused
+       now.
+     Left as it is, and said in the README: a container reaches services
+     of this machine that listen on all its addresses; what macOS keeps
+     for the process is outside the limit on memory; a few lines in the
+     host layer are there for speed or for looking into a container that
+     hangs, and could go.
+
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor
      refuses an ELF file whose segments do not fit its page size.

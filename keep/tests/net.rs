@@ -150,4 +150,8 @@ fn the_socket_calls() {
     assert_eq!(call(CLOSE, taken, &mut [], 0), 0);
     // An operation that is none.
     assert_eq!(call(99, 0, &mut [], 0), EINVAL);
+    // A list to wait for that is longer than there can be sockets is no
+    // list: what is noted of it for the host's wait is as long as it is.
+    assert_eq!(call(WAIT, 0, &mut vec![0u8; 8 * 1025], 0), EINVAL);
+    assert_ne!(call(WAIT, 0, &mut vec![0u8; 8 * 1024], 0), EINVAL);
 }

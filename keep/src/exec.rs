@@ -93,6 +93,9 @@ pub fn run(name: &str, mut request: Vec<String>) -> ! {
     // Standard input is read while it lasts, one piece at a time: the
     // next one when the container has taken the last.
     let (mut input_open, mut input_taken) = (true, true);
+    // The container takes no more: it closed its end. What it sent
+    // before that, a status above all, is still to be read.
+    let mut deaf = false;
     loop {
         // Signals for `keep exec` are the command's, and a new size of the
         // window is the command's terminal's.
@@ -144,8 +147,12 @@ pub fn run(name: &str, mut request: Vec<String>) -> ! {
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => gone(),
+                Err(_) => deaf = true,
             }
+        }
+        if deaf {
+            out.clear();
+            input_open = false;
         }
         // From standard input.
         if fds[1].revents != 0 {
@@ -218,8 +225,20 @@ fn write_all(fd: i32, mut bytes: &[u8]) {
         let n = unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
         if n > 0 {
             bytes = &bytes[n as usize..];
-        } else if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
-            return;
+            continue;
+        }
+        match std::io::Error::last_os_error().kind() {
+            std::io::ErrorKind::Interrupted => {}
+            // A descriptor that does not wait: wait for it here.
+            std::io::ErrorKind::WouldBlock if n < 0 => {
+                let mut wait = libc::pollfd {
+                    fd,
+                    events: libc::POLLOUT,
+                    revents: 0,
+                };
+                unsafe { libc::poll(&mut wait, 1, -1) };
+            }
+            _ => return,
         }
     }
 }

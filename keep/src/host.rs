@@ -10,13 +10,20 @@ use checker::gate::Host;
 use std::ffi::CString;
 use std::io;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The memory objects of this process: memory without an address, as
-/// POSIX shared memory that has no name any more. An object's number is its
-/// place here. All of them are `OBJECT_SIZE` bytes long, which costs
-/// nothing until pages are touched. They are never given back.
-static OBJECTS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+/// A memory object: memory without an address, as POSIX shared memory that
+/// has no name any more, and which of its pages were ever mapped, a bit
+/// for each.
+struct Object {
+    fd: i32,
+    seen: Vec<u64>,
+}
+
+/// The memory objects of this process. An object's number is its place
+/// here. All of them are `OBJECT_SIZE` bytes long, which costs nothing
+/// until pages are touched. They are never given back.
+static OBJECTS: Mutex<Vec<Object>> = Mutex::new(Vec::new());
 
 /// The container's image: one file of the host, opened to read before the
 /// tenant starts. Its bytes are all of the host's file system that a
@@ -39,63 +46,98 @@ pub fn set_image(file: std::fs::File) {
 ///   counted: macOS does not take such a page back;
 /// * pages of the code caches that were ever written.
 ///
-/// The tenant reaches no other memory of the host, so this is never less
-/// than what it uses. It can be more: a page that is mapped and was never
-/// touched costs the host nothing yet.
+/// To these comes what `keep` has from the system's allocator for itself
+/// (`heap.rs`): the supervisor keeps what it knows of the tenant there,
+/// and the tenant decides how much that is. The sum is never less than
+/// what the tenant makes `keep` use of the memory a program can count. It
+/// can be more: a page that is mapped and was never touched costs the
+/// host nothing yet. Not in it is what macOS keeps for the process
+/// itself: its tables for the mappings, and what sockets hold.
 static USED: AtomicU64 = AtomicU64::new(0);
 /// How many of them are pages of memory objects, and of code caches. For
 /// whoever wants to know where the memory went; no decision looks here.
 static OF_OBJECTS: AtomicU64 = AtomicU64::new(0);
 static OF_CODE: AtomicU64 = AtomicU64::new(0);
-/// How many pages the tenant may have.
+/// How many bytes the tenant may have.
 static LIMIT: AtomicU64 = AtomicU64::new(u64::MAX);
-/// Whether the tenant asked for more than that. It did not get it.
-static OVER: AtomicBool = AtomicBool::new(false);
-/// Which pages of each memory object were ever mapped: a bit for each
-/// page, by the object's number.
-static OBJECT_PAGES: Mutex<Vec<Vec<u64>>> = Mutex::new(Vec::new());
 
 /// From now on the tenant has at most `bytes` bytes of memory, all of its
-/// sandboxes together.
+/// sandboxes and what `keep` keeps for it together.
 pub fn set_memory_limit(bytes: u64) {
-    LIMIT.store(bytes / PAGE, Ordering::SeqCst);
+    LIMIT.store(bytes, Ordering::SeqCst);
 }
 
 /// How many bytes of memory the tenant has, counted as above.
 pub fn memory_used() -> u64 {
-    USED.load(Ordering::SeqCst) * PAGE
+    USED.load(Ordering::SeqCst) * PAGE + crate::heap::bytes()
 }
 
-/// The same, in three parts: memory of the tenant's own, pages of memory
-/// objects, and pages of translated code.
-pub fn memory_used_as() -> (u64, u64, u64) {
+/// The same, in four parts: memory of the tenant's own, pages of memory
+/// objects, pages of translated code, and what `keep` has for itself.
+pub fn memory_used_as() -> (u64, u64, u64, u64) {
     let (all, objects, code) = (
         USED.load(Ordering::SeqCst),
         OF_OBJECTS.load(Ordering::SeqCst),
         OF_CODE.load(Ordering::SeqCst),
     );
-    ((all - objects - code) * PAGE, objects * PAGE, code * PAGE)
+    (
+        (all - objects - code) * PAGE,
+        objects * PAGE,
+        code * PAGE,
+        crate::heap::bytes(),
+    )
 }
 
-/// Did the tenant ask for more memory than it may have?
-pub fn over_limit() -> bool {
-    OVER.load(Ordering::SeqCst)
+/// The tenant is to get `pages` more pages. If that is more than it may
+/// have, the tenant ends here, as a process does that Linux ends for the
+/// memory it wants: nothing is given beyond the limit, and nothing that
+/// runs in the sandboxes or for them is asked to see to it.
+fn take(pages: u64) {
+    if pages == 0 {
+        return;
+    }
+    let used = USED.fetch_add(pages, Ordering::SeqCst) + pages;
+    let limit = LIMIT.load(Ordering::SeqCst);
+    if used
+        .checked_mul(PAGE)
+        .and_then(|bytes| bytes.checked_add(crate::heap::bytes()))
+        .is_none_or(|bytes| bytes > limit)
+    {
+        USED.fetch_sub(pages, Ordering::SeqCst);
+        over();
+    }
 }
 
-/// The tenant is to get `pages` more pages. Says whether it may; if not,
-/// that is noted.
-fn take(pages: u64) -> bool {
-    let used = USED.load(Ordering::SeqCst);
-    match used.checked_add(pages) {
-        Some(more) if more <= LIMIT.load(Ordering::SeqCst) => {
-            USED.store(more, Ordering::SeqCst);
-            true
-        }
-        _ => {
-            OVER.store(true, Ordering::SeqCst);
-            false
+/// `keep` has taken more memory for itself. The same limit holds.
+pub(crate) fn heap_grew() {
+    let limit = LIMIT.load(Ordering::Relaxed);
+    if limit != u64::MAX && memory_used() > limit {
+        over();
+    }
+}
+
+/// End `keep`: the tenant asked for more memory than it may have. Makes
+/// only calls that may be made anywhere, also inside the allocator.
+fn over() -> ! {
+    const BEFORE: &[u8] = b"keep: more memory was asked for than --memory allows (";
+    const AFTER: &[u8] = b" bytes were in use); ended\n";
+    let mut digits = [0u8; 20];
+    let (mut at, mut n) = (digits.len(), memory_used());
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
         }
     }
+    let mut text = [0u8; 128];
+    let mut len = 0;
+    for part in [BEFORE, &digits[at..], AFTER] {
+        text[len..len + part.len()].copy_from_slice(part);
+        len += part.len();
+    }
+    crate::outside::end(137, &text[..len])
 }
 
 /// The tenant has `pages` pages fewer.
@@ -159,46 +201,42 @@ unsafe fn write_jit(addr: u64, bytes: &[u8]) {
 }
 
 /// The host layer behind the gate.
-#[derive(Default)]
 pub struct HostLayer {
     /// Address of the tenant's region, once it is reserved.
     region: Option<u64>,
-    /// Whether the code cache is reserved.
-    code: bool,
     /// Which pages of the region the guest has: one bit for each page.
     mapped: Vec<u64>,
     /// Which of them it can write.
     writable: Vec<u64>,
     /// Which of them are memory of its own, and not of a memory object.
     own: Vec<u64>,
-    /// Where the code cache is, and which of its pages were written.
-    code_base: u64,
+    /// Where the code cache is, once it is reserved, and which of its
+    /// pages were written.
+    code_base: Option<u64>,
     code_pages: Vec<u64>,
 }
 
 impl HostLayer {
     /// A host layer that has reserved nothing yet. `Gate::setup` does that.
+    /// The supervisor and the translator cannot make one: they do not
+    /// know this crate.
     pub fn new() -> HostLayer {
-        HostLayer::default()
+        HostLayer {
+            region: None,
+            mapped: Vec::new(),
+            writable: Vec::new(),
+            own: Vec::new(),
+            code_base: None,
+            code_pages: Vec::new(),
+        }
     }
 
     /// Note that the guest has the pages at guest addresses `lo..hi`, or
     /// has them no longer, and whether it can write them. Both addresses
     /// are multiples of the page size.
     fn mark(&mut self, lo: u64, hi: u64, has: bool, writable: bool) {
-        for page in lo / PAGE..hi / PAGE {
-            let (word, bit) = ((page / 64) as usize, 1u64 << (page % 64));
-            for (bits, set) in [
-                (&mut self.mapped, has),
-                (&mut self.writable, has && writable),
-            ] {
-                if set {
-                    bits[word] |= bit;
-                } else {
-                    bits[word] &= !bit;
-                }
-            }
-        }
+        set(&mut self.mapped, lo / PAGE, hi / PAGE, has);
+        set(&mut self.writable, lo / PAGE, hi / PAGE, has && writable);
     }
 
     /// The `len` bytes at host address `addr` are memory the guest has,
@@ -233,11 +271,10 @@ impl HostLayer {
         let (lo, hi) = (g / PAGE, (g + len) / PAGE);
         let had = count(&self.own, lo, hi);
         let more = if has { hi - lo - had } else { 0 };
-        if !take(more) {
-            return false;
-        }
+        take(more);
         if mmap(addr, len, prot, libc::MAP_FIXED).is_none() {
             give(more);
+            self.nothing(addr, len);
             return false;
         }
         if !has {
@@ -247,22 +284,39 @@ impl HostLayer {
         self.mark(g, g + len, has, has);
         true
     }
+
+    /// A mapping over the `len` bytes at host address `addr` in the region
+    /// did not come about, and what is there now is not known: make it
+    /// address space without memory, and note that. If not even that can
+    /// be done, `keep` does not know its own memory any more and ends.
+    fn nothing(&mut self, addr: u64, len: u64) {
+        let Some(base) = self.region else {
+            return;
+        };
+        if mmap(addr, len, libc::PROT_NONE, libc::MAP_FIXED).is_none() {
+            crate::outside::end(70, b"keep: the host lost memory of a sandbox; ended\n");
+        }
+        let g = addr - base;
+        give(count(&self.own, g / PAGE, (g + len) / PAGE));
+        set(&mut self.own, g / PAGE, (g + len) / PAGE, false);
+        self.mark(g, g + len, false, false);
+    }
 }
 
 impl HostLayer {
     /// Count the page of the code cache at `addr`, if it is written for
-    /// the first time. The gate does not ask whether code may be written,
-    /// so a page too many is written and noted: `keep` ends a tenant that
-    /// is over its limit before it runs again.
+    /// the first time.
     fn code_page(&mut self, addr: u64) {
-        let page = addr.wrapping_sub(self.code_base) / PAGE;
+        let Some(base) = self.code_base else {
+            return;
+        };
+        let page = addr.wrapping_sub(base) / PAGE;
         if let Some(word) = self.code_pages.get_mut((page / 64) as usize)
             && *word & (1 << (page % 64)) == 0
         {
+            take(1);
+            OF_CODE.fetch_add(1, Ordering::SeqCst);
             *word |= 1 << (page % 64);
-            if take(1) {
-                OF_CODE.fetch_add(1, Ordering::SeqCst);
-            }
         }
     }
 }
@@ -282,7 +336,7 @@ impl Host for HostLayer {
     }
 
     fn reserve_code(&mut self, len: u64) -> Option<u64> {
-        if self.code {
+        if self.code_base.is_some() {
             return None;
         }
         let addr = mmap(
@@ -291,8 +345,7 @@ impl Host for HostLayer {
             libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
             libc::MAP_JIT,
         )?;
-        self.code = true;
-        self.code_base = addr;
+        self.code_base = Some(addr);
         self.code_pages = vec![0; (len / PAGE).div_ceil(64) as usize];
         Some(addr)
     }
@@ -368,29 +421,35 @@ impl Host for HostLayer {
         if objects.len() >= MAX_OBJECTS {
             return None;
         }
-        // Shared memory under a name of this process, which is taken away
-        // at once: nothing else can open it.
-        let name = format!("/keep-{}-{}", unsafe { libc::getpid() }, objects.len());
-        let name = CString::new(name).ok()?;
-        let fd = unsafe {
-            libc::shm_open(
-                name.as_ptr(),
-                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
-                0o600,
-            )
-        };
-        if fd < 0 {
-            return None;
+        // Shared memory under a name nobody can guess, which is taken away
+        // at once: nothing else can open it. A name that is taken (left
+        // behind, or put in the way) is not used: another one is tried.
+        let mut made = None;
+        for _ in 0..8 {
+            let name = format!(
+                "/keep-{:x}-{:08x}{:08x}",
+                unsafe { libc::getpid() },
+                unsafe { libc::arc4random() },
+                unsafe { libc::arc4random() }
+            );
+            let name = CString::new(name).ok()?;
+            let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL;
+            let fd = unsafe { libc::shm_open(name.as_ptr(), flags, 0o600) };
+            if fd >= 0 {
+                unsafe { libc::shm_unlink(name.as_ptr()) };
+                made = Some(fd);
+                break;
+            }
         }
-        unsafe { libc::shm_unlink(name.as_ptr()) };
+        let fd = made?;
         if unsafe { libc::ftruncate(fd, OBJECT_SIZE as i64) } != 0 {
             unsafe { libc::close(fd) };
             return None;
         }
-        objects.push(fd);
-        if let Ok(mut pages) = OBJECT_PAGES.lock() {
-            pages.push(vec![0; (OBJECT_SIZE / PAGE / 64) as usize]);
-        }
+        objects.push(Object {
+            fd,
+            seen: vec![0; (OBJECT_SIZE / PAGE / 64) as usize],
+        });
         Some(objects.len() as u64 - 1)
     }
 
@@ -413,12 +472,14 @@ impl Host for HostLayer {
             return false;
         }
         // Only an object made here: never another file of this process.
-        let fd = match OBJECTS.lock() {
-            Ok(objects) => match usize::try_from(object).ok().and_then(|i| objects.get(i)) {
-                Some(fd) => *fd,
-                None => return false,
-            },
-            Err(_) => return false,
+        let Ok(mut objects) = OBJECTS.lock() else {
+            return false;
+        };
+        let Some(object) = usize::try_from(object)
+            .ok()
+            .and_then(|i| objects.get_mut(i))
+        else {
+            return false;
         };
         let prot = if writable {
             libc::PROT_READ | libc::PROT_WRITE
@@ -427,32 +488,25 @@ impl Host for HostLayer {
         };
         // The pages of the object that were never mapped before are more
         // memory for the guest: it has to have room for them.
-        let Ok(mut pages) = OBJECT_PAGES.lock() else {
-            return false;
-        };
-        let Some(seen) = pages.get_mut(object as usize) else {
-            return false;
-        };
         let (lo, hi) = (offset / PAGE, (offset + len) / PAGE);
-        let more = hi - lo - count(seen, lo, hi);
-        if !take(more) {
-            return false;
-        }
+        let more = hi - lo - count(&object.seen, lo, hi);
+        take(more);
         let p = unsafe {
             libc::mmap(
                 addr as *mut libc::c_void,
                 len as usize,
                 prot,
                 libc::MAP_SHARED | libc::MAP_FIXED,
-                fd,
+                object.fd,
                 offset as i64,
             )
         };
         if p == libc::MAP_FAILED {
             give(more);
+            self.nothing(addr, len);
             return false;
         }
-        set(seen, lo, hi, true);
+        set(&mut object.seen, lo, hi, true);
         OF_OBJECTS.fetch_add(more, Ordering::SeqCst);
         // What was memory of the guest's own there is gone.
         let g = addr - base;

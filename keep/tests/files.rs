@@ -9,7 +9,9 @@ use keep::files::{
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 
+const EPERM: u64 = -1i64 as u64;
 const ENOENT: u64 = -2i64 as u64;
+const ENAMETOOLONG: u64 = -36i64 as u64;
 const EBADF: u64 = -9i64 as u64;
 const EEXIST: u64 = -17i64 as u64;
 const ENOTDIR: u64 = -20i64 as u64;
@@ -89,6 +91,11 @@ fn file_calls_stay_in_the_directory() {
     std::os::unix::fs::symlink("..", root.join("inside/to-dir")).unwrap();
     std::os::unix::fs::symlink("/", root.join("inside/to-root")).unwrap();
     set_directory(std::fs::File::open(root.join("inside")).unwrap());
+    let given = std::fs::metadata(root.join("inside"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o7777;
 
     // What is there, and a file of it.
     assert_eq!(names(0), ["a", "deeper", "to-dir", "to-file", "to-root"]);
@@ -123,6 +130,8 @@ fn file_calls_stay_in_the_directory() {
         b"/etc/passwd",
         b"a/",
         b"a\0b",
+        b"..namedfork",
+        b"..NamedFork",
     ] {
         assert_eq!(with(OPEN, 0, name, 0), EINVAL, "{name:?}");
         assert_eq!(with(REMOVE, 0, name, 0), EINVAL, "{name:?}");
@@ -215,12 +224,12 @@ fn file_calls_stay_in_the_directory() {
     ] {
         assert_eq!(look(0, name), Err(EINVAL), "{name:?}");
         assert_eq!(read_link(0, name), Err(EINVAL), "{name:?}");
-        assert_eq!(
-            with(SET_MODE, 0, name, 0o777),
-            if name.is_empty() { 0 } else { EINVAL }
-        );
+        // Without a name it is for the handle itself, and the directory
+        // itself is not the tenant's to change: it stays as it was given.
+        let refused = if name.is_empty() { EPERM } else { EINVAL };
+        assert_eq!(with(SET_MODE, 0, name, 0o777), refused, "{name:?}");
+        assert_eq!(with(SET_TIMES, 0, name, 1_000_000_000), refused, "{name:?}");
     }
-    // The call above with no name was for the directory itself.
     let mode = |path: &str| {
         std::fs::symlink_metadata(root.join(path))
             .unwrap()
@@ -228,7 +237,7 @@ fn file_calls_stay_in_the_directory() {
             .mode()
             & 0o7777
     };
-    assert_eq!(mode("inside"), 0o777);
+    assert_eq!(mode("inside"), given);
     assert_eq!(with(LOOK, 0, b"a", 2), EINVAL);
     let mut short = [0u8; 47];
     short[0] = b'a';
@@ -259,6 +268,25 @@ fn file_calls_stay_in_the_directory() {
     // Of a file, by its name or by its handle. Only the nine bits.
     assert_eq!(with(SET_MODE, 0, b"a", 0o7640), 0);
     assert_eq!(mode("inside/a"), 0o640);
+    // The other bits are not the tenant's to set, and stay as the host
+    // has them.
+    std::fs::set_permissions(
+        root.join("inside/deeper"),
+        std::fs::Permissions::from_mode(0o2755),
+    )
+    .unwrap();
+    assert_eq!(with(SET_MODE, 0, b"deeper", 0o700), 0);
+    assert_eq!(mode("inside/deeper"), 0o2700);
+    assert_eq!(with(SET_MODE, 0, b"deeper", 0o755), 0);
+    // A link that says more than a link can is refused before anything
+    // is made of it.
+    let mut long = b"long/".to_vec();
+    long.extend([b'x'; 1024]);
+    assert_eq!(with(MAKE_LINK, 0, &long, 0), ENAMETOOLONG);
+    assert_eq!(look(0, b"long"), Err(ENOENT));
+    // A list that has no room for one name says so, and not that the
+    // directory is empty.
+    assert_eq!(call(LIST, 0, &mut [0u8; 8], 0), EINVAL);
     assert_eq!(with(SET_TIMES, 0, b"a", 5_000_000_007), 0);
     let changed = std::fs::metadata(root.join("inside/a")).unwrap();
     assert_eq!((changed.mtime(), changed.mtime_nsec()), (5, 7));

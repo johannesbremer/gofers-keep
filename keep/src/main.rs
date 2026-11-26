@@ -47,7 +47,8 @@ fn limit(option: &str, value: &str) -> Option<u64> {
         },
         _ => match value.parse::<f64>() {
             Ok(processors) if processors > 0.0 => {
-                keep::limits::set_processors((processors * 1000.0).min(1e6) as u32);
+                // A thousandth of a processor at least.
+                keep::limits::set_processors((processors * 1000.0).clamp(1.0, 1e6) as u32);
                 None
             }
             _ => {
@@ -55,6 +56,22 @@ fn limit(option: &str, value: &str) -> Option<u64> {
                 exit(2);
             }
         },
+    }
+}
+
+/// A tenant's open files and sockets are open files of `keep`, and macOS
+/// lets a program have few of them unless it asks: ask for what it gives.
+fn more_descriptors() {
+    unsafe {
+        let mut limit: libc::rlimit = core::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+            // More than this macOS gives no program (`OPEN_MAX`).
+            let most = limit.rlim_max.min(10240);
+            if limit.rlim_cur < most {
+                limit.rlim_cur = most;
+                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            }
+        }
     }
 }
 
@@ -171,6 +188,8 @@ fn main() {
     // otherwise. A program by itself has its own.
     let mut real_time = false;
     let container = args.len() > 1 && args[1] == "run";
+    more_descriptors();
+    keep::outside::tidy_on_panic();
     let args = if container {
         // keep run [OPTION]... IMAGE [COMMAND [ARGUMENT]...]
         let mut at = 2;
@@ -206,6 +225,16 @@ fn main() {
                     // kernel is told of the memory, so that it can say no
                     // to a process before `keep` ends the container.
                     if let Some(bytes) = limit(option, value) {
+                        // The container's kernel says the same when it is
+                        // asked (`withMemory`), but with so little it does
+                        // not get that far.
+                        if bytes < 240 << 20 {
+                            eprintln!(
+                                "keep: --memory {value}: a container needs 240m at least, \
+                                 192m of them for its kernel"
+                            );
+                            exit(2);
+                        }
                         description.extend(["--memory".into(), bytes.to_string()]);
                     }
                 }
@@ -238,6 +267,10 @@ fn main() {
                     ) else {
                         usage();
                     };
+                    if port == 0 || inside == 0 {
+                        eprintln!("keep: --publish {value}: 0 is no port");
+                        exit(2);
+                    }
                     if let Err(e) = keep::net::publish(address, port) {
                         eprintln!("keep: --publish {value}: {e}");
                         exit(2);
@@ -248,6 +281,10 @@ fn main() {
                     let Some((directory, place)) = value.split_once(':') else {
                         usage();
                     };
+                    if description.iter().any(|d| d == "--volume") {
+                        eprintln!("keep: --volume {value}: a container gets one directory");
+                        exit(2);
+                    }
                     // The directory is opened here, once. The container
                     // reaches what is in it by calls that take a handle and
                     // one name, never a path.
@@ -371,6 +408,9 @@ fn main() {
         eprintln!("keep: {}: {e}", args[0]);
         exit(2);
     });
+    // The program is in its sandbox now: the copy that was read is not
+    // needed any more, and a container's kernel is not small.
+    drop(file);
     // `KEEP_TRACE=1` lists the program's system calls when it has stopped.
     if real_time {
         keep.real_time();
@@ -401,10 +441,10 @@ fn main() {
     }
     // `KEEP_MEMORY=1` says how much memory the tenant had in the end.
     if trace || std::env::var_os("KEEP_MEMORY").is_some() {
-        let (own, objects, code) = keep::host::memory_used_as();
+        let (own, objects, code, kept) = keep::host::memory_used_as();
         eprintln!(
             "keep: {} bytes of memory at the end: {own} of the sandboxes' own, \
-             {objects} in memory objects, {code} of translated code",
+             {objects} in memory objects, {code} of translated code, {kept} of keep's own",
             keep::host::memory_used()
         );
     }

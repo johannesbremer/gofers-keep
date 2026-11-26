@@ -38,6 +38,7 @@ compile_error!("keep runs on macOS on Apple Silicon only, so far");
 pub mod control;
 pub mod exec;
 pub mod files;
+pub mod heap;
 pub mod host;
 pub mod limits;
 pub mod net;
@@ -46,7 +47,11 @@ pub mod outside;
 use checker::DATA_SIZE;
 use checker::gate::{ENTER_OFFSET, EXIT_OFFSET, GUARD, Gate, PAGE_SIZE, Start, apart};
 use host::{HostLayer, PAGE};
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+
+/// What `keep` takes from the system's allocator is counted (`heap.rs`).
+#[global_allocator]
+static HEAP: heap::Counted = heap::Counted;
 pub use supervisor::Stop;
 use supervisor::{Fault, Go, Sandboxes, Supervisor};
 
@@ -77,11 +82,19 @@ impl Sandboxes<HostLayer> for Boxes {
     }
 }
 
+/// How many sandboxes a tenant can have. Each takes 20 GiB of this
+/// process's address space, whatever is in it.
+const MOST_SANDBOXES: usize = 64;
+
 impl Boxes {
     /// Set up one more sandbox, as the first one: the gate reserves and
     /// checks the memory and writes the nucleus's machine code. Called
     /// only while no sandboxed code is under way.
     fn grow(&mut self) {
+        if self.gates.len() >= MOST_SANDBOXES {
+            self.full = true;
+            return;
+        }
         match Gate::setup(HostLayer::new(), handler as *const () as u64) {
             // Only a sandbox that shares no memory with the others, which
             // the proven `apart` decides.
@@ -131,21 +144,23 @@ pub struct Keep {
 // tenant per process.
 static RUNNING: AtomicPtr<Keep> = AtomicPtr::new(core::ptr::null_mut());
 
-// Someone asked the process to stop: a timer ran out, or, while the
-// tenant's system calls are noted, a second signal asked `keep` to end
-// (see `outside`). The handler sees it at the next entry.
-pub(crate) static ASKED_TO_STOP: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+// Whether this process has its tenant already. The handlers find the
+// tenant in `RUNNING`, and the host layer counts memory for the process:
+// there is one.
+static LOADED: AtomicBool = AtomicBool::new(false);
 
-extern "C" fn on_stop(_signal: i32) {
-    ASKED_TO_STOP.store(true, Ordering::SeqCst);
-}
+// While the tenant's system calls are noted, a second signal asked `keep`
+// to end (see `outside`). The handler sees it at the next entry.
+pub(crate) static ASKED_TO_STOP: AtomicBool = AtomicBool::new(false);
 
 impl Keep {
     /// Set up a sandbox and load the program `file` into it, to be started
     /// with the arguments `args` (the first is the program's name) and the
     /// environment `env` (`NAME=VALUE`).
     pub fn load(file: &[u8], args: &[&str], env: &[&str]) -> Result<Keep, String> {
+        if LOADED.swap(true, Ordering::SeqCst) {
+            return Err("this process has its tenant already".into());
+        }
         // The gate reserves and checks the memory and writes the nucleus's
         // machine code. Everything after this line acts through the gate.
         let mut gate = Gate::setup(HostLayer::new(), handler as *const () as u64).ok_or(
@@ -224,56 +239,74 @@ impl Keep {
 
     /// Run the program until it stops.
     pub fn run(&mut self) -> Stop {
-        let target = match self
-            .supervisor
-            .start(&mut self.boxes.gates[0], self.entry, self.stack)
-        {
-            Ok(a) => a,
-            Err(stop) => return stop,
+        let this: *mut Keep = self;
+        // From here on the tenant is reached through this pointer alone.
+        // While sandboxed code runs, the handler and the fault handler
+        // reach it through `RUNNING`, and no reference to it is held
+        // here across that.
+        unsafe { Keep::run_at(this) }
+    }
+
+    /// `run`, for the tenant at `this`. No reference to the tenant lives
+    /// across `enter`.
+    unsafe fn run_at(this: *mut Keep) -> Stop {
+        let mut go = {
+            let keep = unsafe { &mut *this };
+            let target =
+                match keep
+                    .supervisor
+                    .start(&mut keep.boxes.gates[0], keep.entry, keep.stack)
+                {
+                    Ok(a) => a,
+                    Err(stop) => return stop,
+                };
+            install_fault_handler();
+            // Signals for `keep` are the tenant's to act on, from here on.
+            outside::note_signals(keep.supervisor.trace.is_some());
+            keep.stop = None;
+            Go { sandbox: 0, target }
         };
-        let mut go = Go { sandbox: 0, target };
-        install_fault_handler();
-        // Signals for `keep` are the tenant's to act on, from here on.
-        outside::note_signals(self.supervisor.trace.is_some());
-        self.stop = None;
-        RUNNING.store(self, Ordering::SeqCst);
+        RUNNING.store(this, Ordering::SeqCst);
         // Sandboxed code runs in one sandbox at a time. When the
         // supervisor wants it to go on in another one, the handler leaves
         // the sandbox, and the next round here enters the other.
         loop {
-            // No sandboxed code is under way: the time to set up a
-            // sandbox the supervisor asked for.
-            if self.boxes.want {
-                self.boxes.want = false;
-                self.boxes.grow();
-            }
-            let Some(gate) = self.boxes.gates.get(go.sandbox) else {
-                self.stop = Some(Stop::Denied);
-                break;
+            let (prologue, regs) = {
+                let keep = unsafe { &mut *this };
+                // No sandboxed code is under way: the time to set up a
+                // sandbox the supervisor asked for.
+                if keep.boxes.want {
+                    keep.boxes.want = false;
+                    keep.boxes.grow();
+                }
+                let Some(gate) = keep.boxes.gates.get(go.sandbox) else {
+                    keep.stop = Some(Stop::Denied);
+                    break;
+                };
+                keep.current = go.sandbox;
+                // The supervisor proposes where a faulted thread goes on,
+                // and the gate decides, as for every other way into
+                // sandboxed code.
+                keep.fault_stub = keep.supervisor.fault_stub(go.sandbox).unwrap_or((0, 0));
+                keep.fault_entry = gate.resume(keep.fault_stub.0);
+                // The registers the sandbox relies on come from the gate.
+                // The guest's own, its stack pointer among them, are in
+                // its context block, and the code at the target loads
+                // them.
+                let Some(regs) = gate.start(0, go.target) else {
+                    keep.stop = Some(Stop::Denied);
+                    break;
+                };
+                (keep.page() + ENTER_OFFSET, regs)
             };
-            self.current = go.sandbox;
-            // The supervisor proposes where a faulted thread goes on, and
-            // the gate decides, as for every other way into sandboxed
-            // code.
-            self.fault_stub = self.supervisor.fault_stub(go.sandbox).unwrap_or((0, 0));
-            self.fault_entry = gate.resume(self.fault_stub.0);
-            // The registers the sandbox relies on come from the gate. The
-            // guest's own, its stack pointer among them, are in its
-            // context block, and the code at the target loads them.
-            let Some(regs) = gate.start(0, go.target) else {
-                self.stop = Some(Stop::Denied);
-                break;
-            };
-            unsafe { enter(self.page() + ENTER_OFFSET, regs) };
-            match self.next.take() {
+            unsafe { enter(prologue, regs) };
+            match unsafe { (*this).next.take() } {
                 Some(next) => go = next,
                 None => break,
             }
         }
         RUNNING.store(core::ptr::null_mut(), Ordering::SeqCst);
-        self.stop
-            .take()
-            .expect("sandboxed code stopped without a reason")
+        unsafe { (*this).stop.take() }.unwrap_or(Stop::Denied)
     }
 
     /// For a fault at host address `addr`: the guest address, if it lies
@@ -320,21 +353,7 @@ extern "C" fn handler() -> u64 {
         }
         std::process::exit(130);
     }
-    // No more of a processor than the tenant's share.
-    limits::tick();
     let entered = keep.supervisor.entered(&mut keep.boxes);
-    // Something asked for more memory than the tenant may have, and did
-    // not get it. What the supervisor made of that does not matter: the
-    // tenant ends here, as a process does that Linux ends for the memory
-    // it wants.
-    if host::over_limit() {
-        outside::give_back_terminal();
-        eprintln!(
-            "keep: more memory was asked for than --memory allows ({} bytes were in use); ended",
-            host::memory_used()
-        );
-        std::process::exit(137);
-    }
     if keep.live {
         for (nr, a, result) in keep.supervisor.trace.iter_mut().flat_map(|t| t.drain(..)) {
             eprintln!(
@@ -378,7 +397,9 @@ extern "C" fn on_fault(signal: i32, info: *mut libc::siginfo_t, uc: *mut libc::c
         if keep.is_null()
             || !checker::in_code(&(&(*keep).boxes.gates)[(*keep).current].layout(), ss.__pc)
         {
-            // Not sandboxed code: a bug of the nucleus. Die the usual way.
+            // Not sandboxed code: a bug of the nucleus. Die the usual way,
+            // with the terminal as it was.
+            outside::give_back_terminal();
             libc::signal(signal, libc::SIG_DFL);
             return;
         }
@@ -424,6 +445,5 @@ fn install_fault_handler() {
         for signal in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL] {
             libc::sigaction(signal, &sa, core::ptr::null_mut());
         }
-        libc::signal(libc::SIGALRM, on_stop as extern "C" fn(i32) as usize);
     }
 }
