@@ -6,24 +6,33 @@ container cannot leave its sandbox. Each tenant runs under its own gVisor
 Sentry inside a software sandbox, and a small proven nucleus stands between
 the sandbox and the host. The design is in [docs/DESIGN.md](docs/DESIGN.md).
 
-Nothing runs a container yet. Programs do run: in assembly, in C with a C
-library (musl, linked statically), and in Go, with the Go runtime's threads,
-garbage collector and timers:
+Containers start from unmodified images of Docker's registry, on macOS on
+Apple Silicon:
 
 ```console
-$ keep/target/release/keep guest/out/mhello     # static arm64 Linux programs, on macOS
-Hello from musl! 1 argument(s), the first is "guest/out/mhello".
-$ keep/target/release/keep guest/out/gotest
-sums: [500500 2001000 4501500 8002000 12502500 18003000 24503500 32004000]
-counter: 40000
-garbage: 9999500000
+$ export KEEP_KERNEL=gvisor/out/kernel      # the container's kernel, built by gvisor/build.sh
+$ keep run $IMAGE_HELLO_WORLD               # the image, pinned by digest in flake.nix
+Hello from Docker!
+This message shows that your installation appears to be working correctly.
 ...
+$ keep run $IMAGE_ALPINE sh -c 'head -2 /etc/os-release; ls / | wc -l; uname -sm'
+NAME="Alpine Linux"
+ID=alpine
+17
+Linux aarch64
 ```
 
-Its code is rewritten by an untrusted translator, every word of the result
-passes the proven checker, and only then is it written into the code cache,
-the only memory the program's thread can execute
-([The first run](#the-first-run)).
+An image is a file as `docker save` writes it. The container's kernel is
+gVisor's, and it runs in a sandbox itself; each process of the container
+runs in a further sandbox. No code of an image or of gVisor runs as it is:
+it is rewritten by an untrusted translator, every word of the result passes
+the proven checker, and only then is it written into a code cache, the only
+memory a sandboxed thread can execute ([The first run](#the-first-run)).
+
+This is a first run, not a product. A container has no network, no files
+of the host but its image, one thread of the host for all its processes,
+and its output appears when it is over ([Limits](#limits) and the list at
+the end of [The first run](#the-first-run)).
 
 The rest is the proof side. The sandbox items below chain into one theorem
 about a whole run of such a program (`keep_run`): from the memory setup,
@@ -62,18 +71,18 @@ is older still and not connected to the core.
 | `checker/tests/model.rs` | Runs 240k instruction words (biased towards the whitelist and the reserved registers) through the checker and through the oracle, under four layouts | Passes, about 1 s |
 | `refinement/Checker/` | The Rust checker translated to Lean by Aeneas. Generated and checked in | Type-checks; no axioms added |
 | `refinement/CheckerProof/` | Proof that the translated checker never panics and decides as `Sfi.acceptsWord` | Checked by Lean, no `sorry`, same three axioms |
-| `tools/checker_mutants.py` | Puts one bug at a time into the checker, the layout constructor, `may_install`, `in_code`, the gate, its memory setup and the check that two sandboxes lie apart (84 mutants) and expects both the tests and the proof to fail | All 84 fail both |
+| `tools/checker_mutants.py` | Puts one bug at a time into the checker, the layout constructor, `may_install`, `in_code`, the gate, its memory setup and the check that two sandboxes lie apart (88 mutants) and expects both the tests and the proof to fail | All 88 fail both |
 | `sfi-arm64/` | The checker on real instruction words (`Sfi.acceptsWord`) against the Arm64 verification engine: its decoder agrees with the engine's on all 34 whitelist entries, and accepted code stays in its sandbox on the engine's arm64 semantics, over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only (the build fails otherwise) |
 | `refinement/CheckerProof/Arm64.lean` | The two results joined (`rust_run_safe`): confinement on the engine's arm64 semantics for runs in which the nucleus writes a word into the code cache only after the Rust checker returned `true` for it | Checked by Lean in one session with both proofs, no `sorry`, same three axioms (the build fails otherwise) |
-| `checker/src/gate.rs` | The gate. `setup` is the only way to make one: it reserves the region and the code cache, checks where the host put them, and writes the nucleus's page of machine code (the entry code, the way out, the prologue and the start code, 45 words that are constants of this file) and the entry slot. After that the gate is the only way to write to the code cache (`install`, which asks the checker and never touches the entry slot), to the tenant's region (`read`, `write`, `output`), to give the tenant memory and take it away (`map`, `unmap`), to make memory without an address and give it addresses in the region, more than one if asked (`new_object`, `map_object`), and to choose where sandboxed code starts and goes on (`start`, `resume`). Untrusted code holds a gate and has nothing else | `cargo test` passes |
+| `checker/src/gate.rs` | The gate. `setup` is the only way to make one: it reserves the region and the code cache, checks where the host put them, and writes the nucleus's page of machine code (the entry code, the way out, the prologue and the start code, 45 words that are constants of this file) and the entry slot. After that the gate is the only way to write to the code cache (`install`, which asks the checker and never touches the entry slot), to the tenant's region (`read`, `write`, `output`), to give the tenant memory and take it away (`map`, `unmap`), to make memory without an address and give it addresses in the region, more than one if asked (`new_object`, `map_object`), to copy bytes of the container's image into the region (`read_image`), and to choose where sandboxed code starts and goes on (`start`, `resume`). Untrusted code holds a gate and has nothing else | `cargo test` passes |
 | `refinement/CheckerProof/Gate.lean` | Proof that whatever is called on the gate, in any order and with any arguments, the invariant of the sandbox proof holds afterwards (`calls_keep`, `start_inv`, `resume_inv`). The host layer behind the gate is an assumption (`HostOk`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
 | `refinement/CheckerProof/Setup.lean` | Proof of the memory setup (`setup_spec`): a gate from `Gate::setup` has a layout of the rules, and memory is as the run theorems assume. `page_words` proves that the 45 words of the Rust constant are the words the machine-code proofs are about. The setup changes no byte that is not one of the new sandbox. What the host layer's calls do during setup is an assumption (`SetupOk`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
 | `refinement/CheckerProof/WholeRun.lean` | One theorem about a whole run (`keep_run`), from a gate that `Gate::setup` made to the return to the host: every state of every run is in sandboxed code with the invariant, stopped there, at the handler, back in the host with its registers, or on the nucleus's page on the way to one of these. For a tenant with several sandboxes: while a run is in one of them the others stay set up, also when the handler calls their gates (`handling_keep`); when the run is back in the host every sandbox can be entered, and the next run is good again, whichever sandbox it is in (`again`); and one more sandbox can be set up between two runs (`grow`) | Checked by Lean in one session with all the proofs it joins, no `sorry`, same three axioms (the build fails otherwise) |
-| `tools/run_mutants.py` | Weakens one assumption of the whole-run theorem at a time, or lets the model of a run do more (40 mutants), and expects the proof to fail | All 40 fail |
+| `tools/run_mutants.py` | Weakens one assumption of the whole-run theorem at a time, or lets the model of a run do more (41 mutants), and expects the proof to fail | All 41 fail |
 | `translator/` | Rewrites guest arm64 code, a block at a time, into code the checker accepts, and makes the stubs that move the guest's registers, stack pointer and flags to the tenant's own memory and back around each entry into the nucleus. Floating-point and SIMD instructions it sends to the supervisor. Untrusted; Rust without `unsafe` and without the standard library | `cargo test` passes: for 200k random guest blocks, and for the stubs, the checker accepts every emitted word |
 | `supervisor/` | Loads the program (ELF reader, initial stack), finds or translates the block for a guest address, emulates the guest's system calls and its floating-point and SIMD instructions, and, for a program that is a kernel of its own, further sandboxes for its applications (`platform.rs`: six calls to get a sandbox, map memory objects into it, and let a thread go on in it until the application makes a system call or faults); it runs the guest's threads one at a time on the sandbox's one host thread, with a clock of its own. Untrusted; Rust without `unsafe` and without the standard library, acts only through the gate | `cargo test` passes (the address space; floating point against the machine's own, 600k cases); also tested through `keep/` |
-| `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. What is trusted and not proven is here: the host layer (the host's system calls for memory and output, as the gate asks), the handler the entry code calls, the call of the prologue, and the fault handler. No machine code is written here any more | `cargo test` passes in the debug and the optimised build: twenty-three tests with guest programs pass, four more run gVisor (`tests/sentry.rs`), and the gate's setup and `install` are tried on real memory |
-| `gvisor/` | gVisor's side of running applications: a platform package for the Sentry (`overlay/pkg/sentry/platform/keep`, about 250 lines of Go) that asks the supervisor for sandboxes with the six calls of `supervisor/src/platform.rs`; a patch that gives gVisor a layout for an address space of 4 GiB; and `build.sh`, which puts both into gVisor's source at the commit pinned in `flake.nix` and compiles the Sentry and `keepboot`, a small program that boots gVisor's kernel on the platform and runs one static program in it, without `runsc`'s plumbing (no container description, no control socket, no files but the program). Untrusted, and only ever run inside the sandbox | The Sentry built this way starts in the sandbox, and gVisor's kernel runs programs in further sandboxes: assembly, C with and without musl, and Go print under it what they print alone, faults and signals reach the program, and a faulting instruction runs again (`keep/tests/sentry.rs`, four tests). Starting a container from an image is not begun |
+| `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. What is trusted and not proven is here: the host layer (the host's system calls for memory and output, as the gate asks), the handler the entry code calls, the call of the prologue, and the fault handler. No machine code is written here any more | `cargo test` passes in the debug and the optimised build: twenty-three tests with guest programs pass, eight more start containers or gVisor's own program (`tests/containers.rs`), and the gate's setup and `install` are tried on real memory |
+| `gvisor/` | The container's kernel. A platform package for gVisor (`overlay/pkg/sentry/platform/keep`, about 250 lines of Go) that asks the supervisor for sandboxes with the six calls of `supervisor/src/platform.rs`; the start of a container (`overlay/runsc/cmd/kernel`, about 500 lines of Go): gVisor's kernel is set up, the image is unpacked into a file system in memory, `/proc`, `/sys` and `/dev` are mounted, and the image's command is started; a patch that gives gVisor a layout for an address space of 4 GiB; and `build.sh`, which puts these into gVisor's source at the commit pinned in `flake.nix` and compiles it. Untrusted, and only ever run inside the sandbox | Containers start from three images of Docker's registry, unchanged (`hello-world`, Alpine, busybox), and from an image of the guest programs, which print in a container what they print alone (`keep/tests/containers.rs`, eight tests) |
 | `sfi-arm64/SfiArm64/EntryCode.lean` | The instruction words of the nucleus's page: the entry code (10), the way out (13), the prologue (11) and the start code (8), and the word of the entry slot | Proven equal to the Rust constants the setup writes (`page_words`, `slot_word`) |
 | `sfi-arm64/SfiArm64/Entry.lean` | The entry code and the start code run on the engine's arm64 semantics: from the entry slot to the call of the handler (`entry_call`), from its return back into the sandbox (`entry_return`), that an entry into the nucleus and back keeps the invariant if the handler does its part (`entry_inv`), and what the start code does to the registers (`start_run`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
 | `sfi-arm64/SfiArm64/Exit.lean` | The rest of the machine code run on the engine: the prologue saves the host's registers and the start code follows (`enter_run`); the way out loads them and returns to the host (`exit_run`); a handler that returned 0 leads to the way out (`leave_run`). Each also says that the machine stays on the nucleus's page meanwhile | Checked by Lean, same three axioms (the build fails otherwise) |
@@ -103,8 +112,10 @@ with flakes enabled, then:
 ```sh
 nix develop                             # Lean, Rust, Charon, Aeneas, and the guest toolchain with musl and Go, at pinned versions
 
-cd keep && cargo test                   # build the guest programs and run them in the sandbox
+cd keep && cargo test                   # build the guest programs and gVisor, run programs and start containers
 cd keep && cargo test --release         # the same with the optimised build
+gvisor/build.sh                         # the container's kernel, as gvisor/out/kernel
+keep/target/release/keep run --kernel gvisor/out/kernel $IMAGE_ALPINE echo hello
 cd supervisor && cargo test             # the guest's address space: brk, mmap, munmap, mprotect
 tools/no_std_check.sh                   # checker, translator and supervisor build where there is no standard library
 guest/build.sh && keep/target/debug/keep guest/out/hello
@@ -454,6 +465,7 @@ The table says what the theorem rests on.
 | Two sandboxes of a tenant share no byte: region, guard zone, nucleus's page and code cache of the one and of the other | `apart`, which the host asks for every pair before it uses a new sandbox | Proven, of the Rust code (`apart_spec`); that the host asks is three lines in `keep/`, assumed |
 | The sandbox starts with the right registers and goes on only at an address of the code cache | The gate's `start` and `resume` | Proven, of the Rust code |
 | Only a thread whose pc is in the code cache is taken out of the sandbox after a fault | `in_code` | Proven, of the Rust code (`in_code_spec`) |
+| Of the host's files a tenant gets the bytes of one, its image, as copies in its region | The gate's `read_image`, and the host layer, which opens the image before the tenant starts | Proven, of the Rust code, that the copy goes into the region only (`read_image_spec`); that the host layer reads that file and no other is assumed |
 | The host layer does what the gate asks: reserved region memory cannot be accessed; reserved code memory is zero, executable, and written only through the gate; mapping changes the region only; making a memory object changes no memory that has an address; and a memory object is mapped nowhere but where the gate said | `keep/src/host.rs`, about 300 lines with `unsafe`, on macOS | Assumed (`SetupOk`, `HostOk`), tested |
 | A store to memory that is at more than one place shows at the other places, all of them in the tenant's region | macOS's shared memory, mapped by the host layer where the gate said | Assumed (`Move.share`: while sandboxed code runs, bytes of the region may change in any way) |
 | The handler returns the address the gate's `resume` gave, or 0; keeps `sp` and `x25` to `x28` as the host's calling convention says; and changes the memory the theorem is about only through the gates of the tenant's sandboxes | About ten lines of Rust in `keep/`, compiled, and the supervisor behind them | Assumed (`Handled`; the Rust compiler) |
@@ -516,12 +528,28 @@ What the run does not have yet:
   last load first. A store of several parts is different: its first part
   may be in memory when the second faults. A real CPU allows itself the
   same, and running the store again gives the right result.
-- **Under gVisor's kernel.** Applications have pages of 64 KiB, because
-  gVisor takes its page size from the host and does not know macOS's
-  16 KiB; a program linked for smaller pages does not load. Each has 4 GiB
-  of address space. gVisor does not put the vector registers into a
-  signal's frame on arm64, on any platform. What starting a container
-  needs (its description and its image) is not there.
+- **Containers.** What a container does not have yet:
+  - A network, and files of the host. All it has of the host is its
+    image, to read. What it writes is in memory and gone when it ends.
+  - Output while it runs: what it writes to its standard output and
+    error is shown when its first process is over. It has no input.
+  - Any user but root, and anything of a container's description but the
+    image's command, environment and directory: no limits, no mounts of
+    its own, no second command in a running container.
+  - Speed. The image is unpacked into memory at every start, and every
+    vector and floating-point instruction is emulated.
+  - Pages of 4 KiB. A container has pages of 64 KiB, because gVisor takes
+    its page size from the host and does not know macOS's 16 KiB. A
+    program linked for smaller pages does not load. Each process has
+    4 GiB of address space.
+  - Every instruction. The vector instructions that musl, Go and glibc's
+    string routines use are emulated, and tested against the CPU
+    (`supervisor/tests/vector.rs`, about 600 forms). A program that comes
+    to another one gets Linux's signal for an instruction that does not
+    exist, and `keep` says which it was.
+  - gVisor does not put the vector registers into a signal's frame on
+    arm64, on any platform.
+  - The time is the guest's own, from a fixed start.
 - **A kernel and its applications.** That an application cannot reach its
   kernel is not a theorem. An application's code is confined to its own
   region, proven as for any sandboxed code. What is mapped into that

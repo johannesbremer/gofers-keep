@@ -24,6 +24,11 @@
 //!   [`Gate::map_object`] gives it one, in the tenant's region and nowhere
 //!   else. Memory that is mapped in two places is the same in both.
 //!
+//! * [`Gate::read_image`] copies bytes of the container's image, one file
+//!   that the host opened to read, into the tenant's region and nowhere
+//!   else. It is the only thing of the host's file system that a tenant
+//!   gets.
+//!
 //! A tenant can have several sandboxes, each with a gate of its own.
 //! [`apart`] says whether two of them share no memory; the host asks it
 //! before it lets a new sandbox be used.
@@ -182,6 +187,16 @@ pub trait Host {
     /// is too small. The gate calls this only for ranges of the region.
     fn map_object(&mut self, addr: u64, len: u64, object: u64, offset: u64, writable: bool)
     -> bool;
+    /// The size of the container's image in bytes: one file that the host
+    /// opened to read before the tenant started. 0 if there is none.
+    fn image_size(&self) -> u64;
+    /// Copy up to `len` bytes of the image, from its byte `offset` on, to
+    /// host address `addr`. The result is what Linux's `pread` would
+    /// return: how many bytes were copied, which is fewer than asked for at
+    /// the end of the image, or an error if the memory is not all mapped
+    /// and writable. Nothing but the `len` bytes at `addr` is written. The
+    /// gate calls this only for ranges of the region.
+    fn read_image(&mut self, addr: u64, len: u64, offset: u64) -> u64;
 }
 
 /// The layout and the host layer, behind the gate's methods.
@@ -375,6 +390,22 @@ impl<H: Host> Gate<H> {
                 .map_object(self.layout.base + g, len, object, offset, writable)
         } else {
             false
+        }
+    }
+
+    /// The size of the container's image in bytes, or 0 if there is none.
+    pub fn image_size(&self) -> u64 {
+        self.host.image_size()
+    }
+
+    /// Copy up to `len` bytes of the container's image, from its byte
+    /// `offset` on, to guest address `g`. The result is what Linux's
+    /// `pread` would return. `None` if the range is not the tenant's.
+    pub fn read_image(&mut self, g: u64, len: u64, offset: u64) -> Option<u64> {
+        if g <= DATA_SIZE && len <= DATA_SIZE - g {
+            Some(self.host.read_image(self.layout.base + g, len, offset))
+        } else {
+            None
         }
     }
 

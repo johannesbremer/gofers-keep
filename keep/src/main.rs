@@ -25,20 +25,55 @@ fn main() {
         }
         exit(0);
     }
-    // keep [--env NAME=VALUE]... PROGRAM [ARGUMENT]...
-    let mut env: Vec<String> = Vec::new();
-    let mut at = 1;
-    while at + 1 < args.len() && args[at] == "--env" {
-        env.push(args[at + 1].clone());
-        at += 2;
-    }
-    if at >= args.len() || args[at].starts_with("--") {
-        eprintln!(
-            "usage: keep [--env NAME=VALUE]... PROGRAM [ARGUMENT]...\n       keep --scan PROGRAM\n\nRuns a static arm64 Linux program in the sandbox."
-        );
+    const USAGE: &str = "usage: keep run [--kernel KERNEL] IMAGE [COMMAND [ARGUMENT]...]\n       \
+        keep [--env NAME=VALUE]... PROGRAM [ARGUMENT]...\n       \
+        keep --scan PROGRAM\n\n\
+        `keep run` starts a container from IMAGE, a Docker image as `docker save` writes it,\n\
+        and runs COMMAND in it, or the command the image names. KERNEL is the container's\n\
+        kernel (gvisor/build.sh builds it); without --kernel it is $KEEP_KERNEL.\n\
+        The second form runs a static arm64 Linux program in the sandbox by itself.";
+    let usage = || -> ! {
+        eprintln!("{USAGE}");
         exit(2);
-    }
-    let args = args.split_off(at);
+    };
+    let mut env: Vec<String> = Vec::new();
+    let args = if args.len() > 1 && args[1] == "run" {
+        // keep run [--kernel KERNEL] IMAGE [COMMAND [ARGUMENT]...]
+        let mut at = 2;
+        let mut kernel = std::env::var("KEEP_KERNEL").ok();
+        if at + 1 < args.len() && args[at] == "--kernel" {
+            kernel = Some(args[at + 1].clone());
+            at += 2;
+        }
+        if at >= args.len() || args[at].starts_with("--") {
+            usage();
+        }
+        let Some(kernel) = kernel else {
+            eprintln!("keep: no kernel for the container: give --kernel, or set KEEP_KERNEL");
+            exit(2);
+        };
+        // The image is all of the host's files that the container gets,
+        // and only to read: the host layer copies its bytes on request.
+        let image = std::fs::File::open(&args[at]).unwrap_or_else(|e| {
+            eprintln!("keep: {}: {e}", args[at]);
+            exit(2);
+        });
+        keep::host::set_image(image);
+        let mut all = vec![kernel];
+        all.extend(args.split_off(at + 1));
+        all
+    } else {
+        // keep [--env NAME=VALUE]... PROGRAM [ARGUMENT]...
+        let mut at = 1;
+        while at + 1 < args.len() && args[at] == "--env" {
+            env.push(args[at + 1].clone());
+            at += 2;
+        }
+        if at >= args.len() || args[at].starts_with("--") {
+            usage();
+        }
+        args.split_off(at)
+    };
     let file = std::fs::read(&args[0]).unwrap_or_else(|e| {
         eprintln!("keep: {}: {e}", args[0]);
         exit(2);
@@ -50,8 +85,11 @@ fn main() {
         exit(2);
     });
     // `KEEP_TRACE=1` lists the program's system calls when it has stopped.
+    // `KEEP_TRACE=live` shows each one as it is made.
     let trace = std::env::var_os("KEEP_TRACE").is_some();
-    if trace {
+    if std::env::var("KEEP_TRACE").is_ok_and(|v| v == "live") {
+        keep.trace_live();
+    } else if trace {
         keep.trace();
     }
     let stop = keep.run();
@@ -64,6 +102,14 @@ fn main() {
         }
         for path in keep.missing() {
             eprintln!("keep: no file {path}");
+        }
+    }
+    for (pc, word) in keep.untranslated() {
+        match word {
+            Some(w) => eprintln!(
+                "keep: an application came to instruction {w:#010x} at {pc:#x}, which is not translated yet"
+            ),
+            None => eprintln!("keep: an application came to {pc:#x}, where no instruction is"),
         }
     }
     // Exit statuses for a program that did not exit by itself follow what a

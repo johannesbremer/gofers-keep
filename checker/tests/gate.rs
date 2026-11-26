@@ -45,6 +45,12 @@ impl Host for Yes {
     fn map_object(&mut self, _addr: u64, _len: u64, _o: u64, _off: u64, _w: bool) -> bool {
         true
     }
+    fn image_size(&self) -> u64 {
+        1000
+    }
+    fn read_image(&mut self, _addr: u64, len: u64, _offset: u64) -> u64 {
+        len
+    }
 }
 
 /// A host layer that says yes to one range of memory only: `0x4000` bytes
@@ -88,6 +94,12 @@ impl Host for Only {
         writable: bool,
     ) -> bool {
         addr == BASE + 0x8000 && len == 0x4000 && object == 7 && offset == 0xC000 && !writable
+    }
+    fn image_size(&self) -> u64 {
+        0
+    }
+    fn read_image(&mut self, addr: u64, len: u64, offset: u64) -> u64 {
+        (addr == BASE + 0x8000 && len == 0x4000 && offset == 77) as u64
     }
 }
 
@@ -151,6 +163,12 @@ impl Host for Places {
     }
     fn map_object(&mut self, _addr: u64, _len: u64, _o: u64, _off: u64, _w: bool) -> bool {
         false
+    }
+    fn image_size(&self) -> u64 {
+        0
+    }
+    fn read_image(&mut self, _addr: u64, _len: u64, _offset: u64) -> u64 {
+        0
     }
 }
 
@@ -314,6 +332,34 @@ fn objects_are_mapped_in_the_region_only() {
     assert!(!g.map_object(u64::MAX, 0x4000, 7, 0, true));
     // To where the code cache lies, as a guest address.
     assert!(!g.map_object(CODE - BASE, 0x4000, 7, 0, true));
+}
+
+#[test]
+fn the_image_is_read_into_the_region_only() {
+    let mut g = gate();
+    assert_eq!(g.image_size(), 1000);
+    assert_eq!(g.read_image(0, 0x4000, 0), Some(0x4000));
+    assert_eq!(g.read_image(DATA_SIZE - 5, 5, 123), Some(5));
+    assert_eq!(g.read_image(DATA_SIZE, 0, 0), Some(0));
+    // Into the guard zone, past it, and around the end of the address space.
+    assert_eq!(g.read_image(DATA_SIZE - 5, 6, 0), None);
+    assert_eq!(g.read_image(DATA_SIZE + 1, 0, 0), None);
+    assert_eq!(g.read_image(0, DATA_SIZE + 1, 0), None);
+    assert_eq!(g.read_image(0x4000, u64::MAX, 0), None);
+    assert_eq!(g.read_image(u64::MAX, 0x4000, 0), None);
+    // To where the code cache lies, as a guest address.
+    assert_eq!(g.read_image(CODE - BASE, 0x4000, 0), None);
+}
+
+#[test]
+fn read_image_reaches_the_host_with_what_was_asked() {
+    let mut g = Gate::setup(Only, 0).unwrap();
+    assert_eq!(g.image_size(), 0);
+    assert_eq!(g.read_image(0x8000, 0x4000, 77), Some(1));
+    // Another address, length or offset.
+    assert_eq!(g.read_image(0xC000, 0x4000, 77), Some(0));
+    assert_eq!(g.read_image(0x8000, 0x8000, 77), Some(0));
+    assert_eq!(g.read_image(0x8000, 0x4000, 78), Some(0));
 }
 
 #[test]

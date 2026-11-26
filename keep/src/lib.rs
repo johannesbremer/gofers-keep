@@ -117,11 +117,21 @@ pub struct Keep {
     fault_stub: (u64, u64),
     /// A fault that is on its way to the supervisor.
     fault: Option<Fault>,
+    /// Show the noted system calls as they are made, and do not keep them.
+    live: bool,
 }
 
 // For the handler and the fault handler: the tenant that is running. One
 // tenant per process.
 static RUNNING: AtomicPtr<Keep> = AtomicPtr::new(core::ptr::null_mut());
+
+// Someone asked the process to stop (an interrupt from the keyboard, a
+// timer that ran out). The handler sees it at the next entry.
+static ASKED_TO_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn on_stop(_signal: i32) {
+    ASKED_TO_STOP.store(true, Ordering::SeqCst);
+}
 
 impl Keep {
     /// Set up a sandbox and load the program `file` into it, to be started
@@ -152,6 +162,7 @@ impl Keep {
             fault_entry: None,
             fault_stub: (0, 0),
             fault: None,
+            live: false,
         })
     }
 
@@ -166,10 +177,23 @@ impl Keep {
         self.supervisor.trace = Some(Vec::new());
     }
 
+    /// Note the guest's system calls from here on, and show each on
+    /// standard error when it has been made.
+    pub fn trace_live(&mut self) {
+        self.trace();
+        self.live = true;
+    }
+
     /// The system calls noted since `trace`: number, the first four
     /// arguments, result.
     pub fn traced(&self) -> &[(u64, [u64; 4], u64)] {
         self.supervisor.trace.as_deref().unwrap_or(&[])
+    }
+
+    /// The instructions of applications that are not translated, as far
+    /// as applications came to them: address and word.
+    pub fn untranslated(&self) -> &[(u64, Option<u32>)] {
+        &self.supervisor.untranslated
     }
 
     /// The paths the program asked for since `trace` and did not find.
@@ -267,7 +291,24 @@ extern "C" fn handler() -> u64 {
     if let Some(fault) = keep.fault.take() {
         keep.supervisor.faulted(fault);
     }
-    let stop = match keep.supervisor.entered(&mut keep.boxes) {
+    // Asked to stop: say what the guest's threads were doing, and stop.
+    if ASKED_TO_STOP.load(Ordering::SeqCst) {
+        eprintln!("keep: asked to stop. The guest's threads:");
+        for line in keep.supervisor.threads_report() {
+            eprintln!("keep:   {line}");
+        }
+        std::process::exit(130);
+    }
+    let entered = keep.supervisor.entered(&mut keep.boxes);
+    if keep.live {
+        for (nr, a, result) in keep.supervisor.trace.iter_mut().flat_map(|t| t.drain(..)) {
+            eprintln!(
+                "keep: syscall {nr}({:#x}, {:#x}, {:#x}, {:#x}) = {:#x}",
+                a[0], a[1], a[2], a[3], result
+            );
+        }
+    }
+    let stop = match entered {
         Ok(go) if go.sandbox == keep.current && !keep.boxes.want => {
             match keep.boxes.gates[keep.current].resume(go.target) {
                 Some(addr) => return addr,
@@ -347,6 +388,9 @@ fn install_fault_handler() {
         libc::sigemptyset(&mut sa.sa_mask);
         for signal in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL] {
             libc::sigaction(signal, &sa, core::ptr::null_mut());
+        }
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGALRM] {
+            libc::signal(signal, on_stop as extern "C" fn(i32) as usize);
         }
     }
 }

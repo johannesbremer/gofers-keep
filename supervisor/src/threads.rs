@@ -233,9 +233,12 @@ impl Threads {
         self.current().wait = Some(wait);
     }
 
-    /// The current thread gives up its turn.
+    /// The current thread gives up its turn. If it has an exclusive load
+    /// without its store, it keeps the turn for the little while that
+    /// `schedule` allows, counted from the first time it asks: a thread
+    /// that asks again and again does not start that while anew.
     pub fn yield_now(&mut self) {
-        self.slice = SLICE;
+        self.slice = self.slice.max(SLICE);
     }
 
     /// Wake up to `count` threads that wait on the futex at `addr`. Their
@@ -286,6 +289,40 @@ impl Threads {
                 }
             }
         }
+    }
+
+    /// One line for each thread, for whoever looks into a program that
+    /// does not go on: its number, the sandbox it is in, where it goes on,
+    /// its return address and stack pointer if it is not the one that
+    /// runs, what it waits for, and its signals.
+    pub fn describe(&self) -> Vec<alloc::string::String> {
+        self.threads
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let state = if t.dead {
+                    alloc::string::String::from("over")
+                } else if i == self.current {
+                    alloc::string::String::from("has its turn")
+                } else {
+                    match &t.saved {
+                        Some(r) => alloc::format!("lr {:#x} sp {:#x}", r[30], r[SP]),
+                        None => alloc::string::String::from("no registers"),
+                    }
+                };
+                alloc::format!(
+                    "thread {} in sandbox {} at {:#x}, {}, waits for {:?}, pending {:#x}, blocked {:#x}{}",
+                    t.tid,
+                    t.space,
+                    t.pc,
+                    state,
+                    t.wait,
+                    t.pending,
+                    t.sigmask,
+                    if t.inside.is_some() { ", in an application" } else { "" },
+                )
+            })
+            .collect()
     }
 
     /// Wake the threads whose time has come.

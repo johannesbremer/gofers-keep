@@ -1,0 +1,306 @@
+// Copyright 2026 The gofers-keep authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build linux && arm64
+
+package main
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"strings"
+
+	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/context"
+	"gvisor.dev/gvisor/pkg/errors/linuxerr"
+	"gvisor.dev/gvisor/pkg/fspath"
+	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
+	"gvisor.dev/gvisor/pkg/sentry/vfs"
+	"gvisor.dev/gvisor/pkg/usermem"
+)
+
+// config is what an image says of the container's first process.
+type config struct {
+	Env        []string
+	Cmd        []string
+	Entrypoint []string
+	WorkingDir string
+	User       string
+}
+
+// unpack puts the file system of the image into fs and gives the image's
+// configuration. The image is a Docker image as `docker save` writes it: a
+// tar archive with a file manifest.json, which names the configuration and
+// the layers, each of them a tar archive of files, later ones over earlier
+// ones.
+func unpack(image *os.File, fs *files) (*config, error) {
+	// Where each file of the archive lies. With that, the layers are read
+	// in the manifest's order, whatever their order in the archive.
+	type span struct{ at, size int64 }
+	spans := map[string]span{}
+	archive := tar.NewReader(image)
+	for {
+		h, err := archive.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if h.Typeflag != tar.TypeReg {
+			continue
+		}
+		at, err := image.Seek(0, io.SeekCurrent)
+		if err != nil {
+			return nil, err
+		}
+		spans[path.Clean(h.Name)] = span{at, h.Size}
+	}
+	open := func(name string) (*io.SectionReader, error) {
+		s, ok := spans[path.Clean(name)]
+		if !ok {
+			return nil, fmt.Errorf("no %s in it", name)
+		}
+		return io.NewSectionReader(image, s.at, s.size), nil
+	}
+	parse := func(name string, to any) error {
+		r, err := open(name)
+		if err != nil {
+			return err
+		}
+		if err := json.NewDecoder(r).Decode(to); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		return nil
+	}
+
+	var manifest []struct {
+		Config string
+		Layers []string
+	}
+	if err := parse("manifest.json", &manifest); err != nil {
+		return nil, err
+	}
+	if len(manifest) != 1 {
+		return nil, fmt.Errorf("%d images in it, not one", len(manifest))
+	}
+	var described struct {
+		Config config `json:"config"`
+	}
+	if err := parse(manifest[0].Config, &described); err != nil {
+		return nil, err
+	}
+	for _, name := range manifest[0].Layers {
+		layer, err := open(name)
+		if err != nil {
+			return nil, err
+		}
+		var r io.Reader = layer
+		// A layer can be compressed.
+		var magic [2]byte
+		if n, _ := layer.ReadAt(magic[:], 0); n == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+			if r, err = gzip.NewReader(layer); err != nil {
+				return nil, fmt.Errorf("%s: %w", name, err)
+			}
+		}
+		if err := fs.layer(tar.NewReader(r)); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	return &described.Config, nil
+}
+
+// files is the container's file system while it is filled.
+type files struct {
+	ctx   context.Context
+	vfs   *vfs.VirtualFilesystem
+	creds *auth.Credentials
+	root  vfs.VirtualDentry
+	// How many files of kinds that are not unpacked there were: devices
+	// and pipes.
+	skipped int
+}
+
+func (f *files) at(name string) *vfs.PathOperation {
+	return &vfs.PathOperation{Root: f.root, Start: f.root, Path: fspath.Parse(name)}
+}
+
+func (f *files) open(name string, flags uint32, mode linux.FileMode) *vfs.FileDescription {
+	fd, err := f.vfs.OpenAt(f.ctx, f.creds, f.at(name), &vfs.OpenOptions{Flags: flags, Mode: mode})
+	check(name, err)
+	return fd
+}
+
+// names collects the names in a directory.
+type names []string
+
+// Handle implements vfs.IterDirentsCallback.Handle.
+func (n *names) Handle(d vfs.Dirent) error {
+	if d.Name != "." && d.Name != ".." {
+		*n = append(*n, d.Name)
+	}
+	return nil
+}
+
+// clear removes what is in the directory name.
+func (f *files) clear(name string) error {
+	dir, err := f.vfs.OpenAt(f.ctx, f.creds, f.at(name), &vfs.OpenOptions{Flags: linux.O_RDONLY | linux.O_DIRECTORY})
+	if err != nil {
+		return err
+	}
+	var in names
+	err = dir.IterDirents(f.ctx, &in)
+	dir.DecRef(f.ctx)
+	if err != nil {
+		return err
+	}
+	for _, child := range in {
+		if err := f.remove(path.Join(name, child)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// remove removes the file or directory name, with what is in it. Nothing
+// there is not an error.
+func (f *files) remove(name string) error {
+	stat, err := f.vfs.StatAt(f.ctx, f.creds, f.at(name), &vfs.StatOptions{Mask: linux.STATX_TYPE})
+	if linuxerr.Equals(linuxerr.ENOENT, err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if stat.Mode&linux.S_IFMT != linux.S_IFDIR {
+		return f.vfs.UnlinkAt(f.ctx, f.creds, f.at(name))
+	}
+	if err := f.clear(name); err != nil {
+		return err
+	}
+	return f.vfs.RmdirAt(f.ctx, f.creds, f.at(name))
+}
+
+// mkdirAll makes the directory name and those above it that are missing.
+func (f *files) mkdirAll(name string) error {
+	if name == "/" || name == "." {
+		return nil
+	}
+	if err := f.mkdirAll(path.Dir(name)); err != nil {
+		return err
+	}
+	err := f.vfs.MkdirAt(f.ctx, f.creds, f.at(name), &vfs.MkdirOptions{Mode: 0755})
+	if linuxerr.Equals(linuxerr.EEXIST, err) {
+		return nil
+	}
+	return err
+}
+
+// layer puts the files of one layer over what is there.
+func (f *files) layer(layer *tar.Reader) error {
+	buf := make([]byte, 1<<16)
+	for {
+		h, err := layer.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		name := path.Clean("/" + h.Name)
+		if name == "/" {
+			continue
+		}
+		dir, base := path.Split(name)
+		// A layer says with files of special names what it takes away
+		// from the layers below: one file, or all that is in a directory.
+		if base == ".wh..wh..opq" {
+			if err := f.clear(dir); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+			continue
+		}
+		if strings.HasPrefix(base, ".wh.") {
+			if err := f.remove(path.Join(dir, base[len(".wh."):])); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+			continue
+		}
+		if err := f.mkdirAll(path.Dir(name)); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		mode := linux.FileMode(h.Mode & 07777)
+		owned := true
+		switch h.Typeflag {
+		case tar.TypeDir:
+			err = f.vfs.MkdirAt(f.ctx, f.creds, f.at(name), &vfs.MkdirOptions{Mode: mode})
+			if linuxerr.Equals(linuxerr.EEXIST, err) {
+				err = f.vfs.SetStatAt(f.ctx, f.creds, f.at(name), &vfs.SetStatOptions{
+					Stat: linux.Statx{Mask: linux.STATX_MODE, Mode: uint16(mode)},
+				})
+			}
+		case tar.TypeReg:
+			if err = f.remove(name); err != nil {
+				break
+			}
+			var fd *vfs.FileDescription
+			fd, err = f.vfs.OpenAt(f.ctx, f.creds, f.at(name), &vfs.OpenOptions{
+				Flags: linux.O_CREAT | linux.O_WRONLY | linux.O_EXCL,
+				Mode:  mode,
+			})
+			if err != nil {
+				break
+			}
+			for err == nil {
+				var n int
+				n, err = layer.Read(buf)
+				if n > 0 {
+					if _, werr := fd.Write(f.ctx, usermem.BytesIOSequence(buf[:n]), vfs.WriteOptions{}); werr != nil {
+						err = werr
+					}
+				}
+			}
+			fd.DecRef(f.ctx)
+			if err == io.EOF {
+				err = nil
+			}
+		case tar.TypeSymlink:
+			owned = false
+			if err = f.remove(name); err == nil {
+				err = f.vfs.SymlinkAt(f.ctx, f.creds, f.at(name), h.Linkname)
+			}
+		case tar.TypeLink:
+			owned = false
+			if err = f.remove(name); err == nil {
+				err = f.vfs.LinkAt(f.ctx, f.creds, f.at(path.Clean("/"+h.Linkname)), f.at(name))
+			}
+		default:
+			owned = false
+			f.skipped++
+		}
+		if err == nil && owned && (h.Uid != 0 || h.Gid != 0) {
+			err = f.vfs.SetStatAt(f.ctx, f.creds, f.at(name), &vfs.SetStatOptions{
+				Stat: linux.Statx{Mask: linux.STATX_UID | linux.STATX_GID, UID: uint32(h.Uid), GID: uint32(h.Gid)},
+			})
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
+}

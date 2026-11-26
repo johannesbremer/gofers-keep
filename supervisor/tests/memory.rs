@@ -94,6 +94,12 @@ impl Host for Pages {
         }
         true
     }
+    fn image_size(&self) -> u64 {
+        0
+    }
+    fn read_image(&mut self, _addr: u64, _len: u64, _offset: u64) -> u64 {
+        0
+    }
 }
 
 fn setup() -> (Gate<Pages>, Memory) {

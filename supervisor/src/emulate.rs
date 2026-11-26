@@ -679,6 +679,38 @@ fn vector<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
     let bytes = if fld(w, 30, 1) == 1 { 16 } else { 8 };
     let u = fld(w, 29, 1) == 1;
 
+    // fcvtzs, fcvtzu, scvtf, ucvtf with the integer in a vector register
+    // too: lane by lane, or the lowest lane alone in the scalar forms.
+    // Lanes of 32 or 64 bits.
+    let to_integer = w & 0x8FBF_FC00 == 0x0EA1_B800;
+    let to_float = w & 0x8FBF_FC00 == 0x0E21_D800;
+    if to_integer || to_float {
+        let scalar = fld(w, 28, 1) == 1;
+        let size = if fld(w, 22, 1) == 1 { 8 } else { 4 };
+        let lanes = if scalar { 1 } else { bytes / size };
+        if !scalar && lanes == 1 {
+            return None;
+        }
+        let a = cpu.vec(rn)?;
+        let mut r = [0u8; 16];
+        for i in 0..lanes {
+            let x = lane(&a, size, i);
+            let v = match (to_integer, size, u) {
+                // Towards zero, and the nearest end of the range for a
+                // number outside it; not a number gives 0.
+                (true, 8, false) => f64::from_bits(x) as i64 as u64,
+                (true, 8, true) => f64::from_bits(x) as u64,
+                (true, _, false) => f32::from_bits(x as u32) as i32 as u32 as u64,
+                (true, _, true) => f32::from_bits(x as u32) as u32 as u64,
+                (false, 8, false) => (x as i64 as f64).to_bits(),
+                (false, 8, true) => (x as f64).to_bits(),
+                (false, _, false) => (x as u32 as i32 as f32).to_bits() as u64,
+                (false, _, true) => (x as u32 as f32).to_bits() as u64,
+            };
+            set_lane(&mut r, size, i, v);
+        }
+        return cpu.set_v(rd, u128::from_le_bytes(r));
+    }
     // Three registers, lane by lane: add, sub, cmeq, cmtst, cmhi, cmhs,
     // cmgt, cmge, addp, and the minimum and maximum of each pair.
     if w & 0x9F20_0400 == 0x0E20_0400 {
@@ -687,14 +719,40 @@ fn vector<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
         let (a, b) = (cpu.vec(rn)?, cpu.vec(rm)?);
         let mut r = [0u8; 16];
         let opcode = fld(w, 11, 5);
-        if opcode == 0b10111 && !u {
-            // addp: the sums of neighbours, of the first register then of
-            // the second.
+        if opcode == 0b00011 && u {
+            // bsl, bit, bif: bits of the first source or of another
+            // register, as a third one says. Bit by bit, whatever the
+            // lanes.
+            let d = cpu.vec(rd)?;
+            for i in 0..bytes {
+                r[i] = match fld(w, 22, 2) {
+                    1 => (d[i] & a[i]) | (!d[i] & b[i]),
+                    2 => (d[i] & !b[i]) | (a[i] & b[i]),
+                    3 => (d[i] & b[i]) | (a[i] & !b[i]),
+                    _ => return None,
+                };
+            }
+            return cpu.set_vec(rd, r, bytes);
+        }
+        if matches!(opcode, 0b10100 | 0b10101) || (opcode == 0b10111 && !u) {
+            // addp, and the maximum and minimum of neighbours: of the
+            // first register, then of the second.
+            if size == 8 && opcode != 0b10111 {
+                return None;
+            }
             for i in 0..lanes {
                 let from = if i < lanes / 2 { &a } else { &b };
                 let j = 2 * (i % (lanes / 2));
-                let sum = lane(from, size, j).wrapping_add(lane(from, size, j + 1));
-                set_lane(&mut r, size, i, sum);
+                let (x, y) = (lane(from, size, j), lane(from, size, j + 1));
+                let (sx, sy) = (signed(x, size), signed(y, size));
+                let v = match (opcode, u) {
+                    (0b10100, false) => sx.max(sy) as u64,
+                    (0b10100, true) => x.max(y),
+                    (0b10101, false) => sx.min(sy) as u64,
+                    (0b10101, true) => x.min(y),
+                    _ => x.wrapping_add(y),
+                };
+                set_lane(&mut r, size, i, v);
             }
             return cpu.set_vec(rd, r, bytes);
         }
@@ -715,6 +773,22 @@ fn vector<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
                 (0b01100, true) => x.max(y),
                 (0b01101, false) => sx.min(sy) as u64,
                 (0b01101, true) => x.min(y),
+                (0b10011, false) if size < 8 => x.wrapping_mul(y),
+                // sshl, ushl: to the left by the low byte of the other
+                // lane, or to the right if that is negative.
+                (0b01000, _) => {
+                    let by = y as u8 as i8 as i32;
+                    let bits = 8 * size as i32;
+                    if by >= bits {
+                        0
+                    } else if by >= 0 {
+                        x << by
+                    } else if u {
+                        if -by >= bits { 0 } else { x >> -by }
+                    } else {
+                        (sx >> (-by).min(63)) as u64
+                    }
+                }
                 _ => return None,
             };
             set_lane(&mut r, size, i, v);
@@ -747,6 +821,40 @@ fn vector<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
                     r[i] = !a[i];
                 }
             }
+            // Each lane against zero: cmgt, cmge, cmeq, cmle, cmlt. And
+            // abs, neg, clz.
+            (0b01000..=0b01011, _) | (0b00100, true) => {
+                for i in 0..bytes / size {
+                    let x = lane(&a, size, i);
+                    let sx = signed(x, size);
+                    let all = |c: bool| if c { ones(size) } else { 0 };
+                    let v = match (fld(w, 12, 5), u) {
+                        (0b01000, false) => all(sx > 0),
+                        (0b01000, true) => all(sx >= 0),
+                        (0b01001, false) => all(x == 0),
+                        (0b01001, true) => all(sx <= 0),
+                        (0b01010, false) => all(sx < 0),
+                        (0b01011, false) => sx.wrapping_abs() as u64,
+                        (0b01011, true) => sx.wrapping_neg() as u64,
+                        (0b00100, true) => (x.leading_zeros() - (64 - 8 * size as u32)) as u64,
+                        _ => return None,
+                    };
+                    set_lane(&mut r, size, i, v);
+                }
+            }
+            // xtn, xtn2: each lane of twice the size without its upper
+            // half, into the lower half of the register or the upper one.
+            (0b10010, false) if size < 8 => {
+                let upper = bytes == 16;
+                if upper {
+                    r[..8].copy_from_slice(&cpu.vec(rd)?[..8]);
+                }
+                for i in 0..8 / size {
+                    let at = if upper { i + 8 / size } else { i };
+                    set_lane(&mut r, size, at, lane(&a, 2 * size, i));
+                }
+                return cpu.set_v(rd, u128::from_le_bytes(r));
+            }
             // Reverse the lanes inside each group of 2, 4 or 8 bytes.
             (0b00001, false) | (0b00000, true) | (0b00000, false) => {
                 let group = match (fld(w, 12, 5), u) {
@@ -772,6 +880,24 @@ fn vector<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
         let size = 1usize << fld(w, 22, 2);
         let a = cpu.vec(rn)?;
         let opcode = fld(w, 12, 5);
+        if matches!(opcode, 0b01010 | 0b11010) {
+            // umaxv, smaxv, uminv, sminv: the largest or the smallest lane
+            let mut best = lane(&a, size, 0);
+            for i in 1..bytes / size {
+                let x = lane(&a, size, i);
+                let (sx, sb) = (signed(x, size), signed(best, size));
+                let better = match (opcode == 0b01010, u) {
+                    (true, true) => x > best,
+                    (true, false) => sx > sb,
+                    (false, true) => x < best,
+                    (false, false) => sx < sb,
+                };
+                if better {
+                    best = x;
+                }
+            }
+            return cpu.set_v(rd, best as u128);
+        }
         let mut sum: u64 = 0;
         for i in 0..bytes / size {
             let x = lane(&a, size, i);
@@ -797,6 +923,32 @@ fn vector<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
         let (a, d) = (cpu.vec(rn)?, cpu.vec(rd)?);
         let mut r = [0u8; 16];
         let opcode = fld(w, 11, 5);
+        let upper = bytes == 16;
+        if opcode == 0b10000 && !u && size < 8 {
+            // shrn, shrn2: each lane of twice the size, shifted right and
+            // without its upper half, into the lower half of the register
+            // or the upper one.
+            let n = 2 * bits - imm;
+            if upper {
+                r[..8].copy_from_slice(&d[..8]);
+            }
+            for i in 0..8 / size {
+                let at = if upper { i + 8 / size } else { i };
+                set_lane(&mut r, size, at, lane(&a, 2 * size, i) >> n);
+            }
+            return cpu.set_v(rd, u128::from_le_bytes(r));
+        }
+        if opcode == 0b10100 && size < 8 {
+            // sshll, ushll and their second forms: each lane of the lower
+            // half or the upper one, at twice the size, shifted left.
+            let n = imm - bits;
+            for i in 0..8 / size {
+                let x = lane(&a, size, if upper { i + 8 / size } else { i });
+                let wide = if u { x } else { signed(x, size) as u64 };
+                set_lane(&mut r, 2 * size, i, wide << n);
+            }
+            return cpu.set_v(rd, u128::from_le_bytes(r));
+        }
         for i in 0..bytes / size {
             let (x, old) = (lane(&a, size, i), lane(&d, size, i));
             let v = match (opcode, u) {
@@ -852,6 +1004,169 @@ fn vector<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
             };
         }
         return cpu.set_vec(rd, r, bytes);
+    }
+    // Three registers with lanes of two sizes: the long forms (addl, subl,
+    // mull, mlal, mlsl, abdl, abal), the wide ones (addw, subw), and the
+    // ones that keep the upper half of each result (addhn, subhn and
+    // their rounding forms). The small lanes are those of the lower half
+    // of a register, or of the upper half in the second forms.
+    if w & 0x9F20_0C00 == 0x0E20_0000 && fld(w, 22, 2) < 3 {
+        let size = 1usize << fld(w, 22, 2);
+        let wide = 2 * size;
+        let lanes = 8 / size;
+        let opcode = fld(w, 12, 4);
+        let upper = if bytes == 16 { lanes } else { 0 };
+        let (a, b, d) = (cpu.vec(rn)?, cpu.vec(rm)?, cpu.vec(rd)?);
+        // A small lane at the size of a large one.
+        let widen = |x: u64| if u { x } else { signed(x, size) as u64 };
+        let mut r = [0u8; 16];
+        if matches!(opcode, 0b0100 | 0b0110) {
+            // The upper halves go into the lower half of the register or
+            // the upper one. `u` asks for rounding.
+            if upper != 0 {
+                r[..8].copy_from_slice(&d[..8]);
+            }
+            let round = if u { 1u64 << (8 * size - 1) } else { 0 };
+            for i in 0..lanes {
+                let (x, y) = (lane(&a, wide, i), lane(&b, wide, i));
+                let v = if opcode == 0b0100 {
+                    x.wrapping_add(y)
+                } else {
+                    x.wrapping_sub(y)
+                };
+                let v = (v.wrapping_add(round) & ones(wide)) >> (8 * size);
+                set_lane(&mut r, size, i + upper, v);
+            }
+            return cpu.set_v(rd, u128::from_le_bytes(r));
+        }
+        for i in 0..lanes {
+            let y = widen(lane(&b, size, i + upper));
+            let v = match opcode {
+                // The wide forms: a large lane and a small one.
+                0b0001 => lane(&a, wide, i).wrapping_add(y),
+                0b0011 => lane(&a, wide, i).wrapping_sub(y),
+                _ => {
+                    let x = widen(lane(&a, size, i + upper));
+                    let old = lane(&d, wide, i);
+                    let apart = if (x as i64) > (y as i64) {
+                        x.wrapping_sub(y)
+                    } else {
+                        y.wrapping_sub(x)
+                    };
+                    match opcode {
+                        0b0000 => x.wrapping_add(y),
+                        0b0010 => x.wrapping_sub(y),
+                        0b0101 => old.wrapping_add(apart),
+                        0b0111 => apart,
+                        0b1000 => old.wrapping_add(x.wrapping_mul(y)),
+                        0b1010 => old.wrapping_sub(x.wrapping_mul(y)),
+                        0b1100 => x.wrapping_mul(y),
+                        _ => return None,
+                    }
+                }
+            };
+            set_lane(&mut r, wide, i, v);
+        }
+        return cpu.set_v(rd, u128::from_le_bytes(r));
+    }
+    // orr, bic vd, #imm: a constant, shifted, into or out of each lane of
+    // 16 or 32 bits
+    if w & 0x9FF8_0C00 == 0x0F00_0400 && fld(w, 12, 1) == 1 && fld(w, 12, 4) < 12 {
+        let cmode = fld(w, 12, 4);
+        let imm8 = (fld(w, 16, 3) << 5 | fld(w, 5, 5)) as u64;
+        let (size, shift) = if cmode & 8 == 0 {
+            (4, 8 * fld(w, 13, 2))
+        } else {
+            (2, 8 * fld(w, 13, 1))
+        };
+        let imm = imm8 << shift;
+        let d = cpu.vec(rd)?;
+        let mut r = [0u8; 16];
+        for i in 0..bytes / size {
+            let x = lane(&d, size, i);
+            set_lane(&mut r, size, i, if u { x & !imm } else { x | imm });
+        }
+        return cpu.set_vec(rd, r, bytes);
+    }
+    // ext: bytes from the middle of two registers put end to end
+    if w & 0xBFE0_8400 == 0x2E00_0000 {
+        let at = fld(w, 11, 4) as usize;
+        if at >= bytes {
+            return None;
+        }
+        let (a, b) = (cpu.vec(rn)?, cpu.vec(rm)?);
+        let mut r = [0u8; 16];
+        for i in 0..bytes {
+            r[i] = if at + i < bytes {
+                a[at + i]
+            } else {
+                b[at + i - bytes]
+            };
+        }
+        return cpu.set_vec(rd, r, bytes);
+    }
+    // uzp, trn, zip, first and second: lanes of two registers, mixed
+    if w & 0xBF20_8C00 == 0x0E00_0800 && fld(w, 12, 2) != 0 {
+        let size = 1usize << fld(w, 22, 2);
+        let lanes = bytes / size;
+        let (a, b) = (cpu.vec(rn)?, cpu.vec(rm)?);
+        // Lane `j` of the two registers put end to end.
+        let both = |j: usize| {
+            if j < lanes {
+                lane(&a, size, j)
+            } else {
+                lane(&b, size, j - lanes)
+            }
+        };
+        let second = fld(w, 14, 1) as usize;
+        let mut r = [0u8; 16];
+        for i in 0..lanes {
+            // The other register's lanes come behind this one's.
+            let other = if i % 2 == 1 { lanes } else { 0 };
+            let j = match fld(w, 12, 2) {
+                // uzp: every other lane of the two put end to end.
+                1 => 2 * i + second,
+                // trn: every other lane of each, side by side.
+                2 => (i & !1) + second + other,
+                // zip: the lanes of one half of each, side by side.
+                _ => i / 2 + second * lanes / 2 + other,
+            };
+            set_lane(&mut r, size, i, both(j));
+        }
+        return cpu.set_vec(rd, r, bytes);
+    }
+    // dup vd, vn.T[i], and its scalar form (mov): one lane in all lanes,
+    // or alone
+    if (w & 0xBFE0_FC00 == 0x0E00_0400 || w & 0xFFE0_FC00 == 0x5E00_0400) && fld(w, 16, 4) != 0 {
+        let scale = fld(w, 16, 5).trailing_zeros();
+        let size = 1usize << scale;
+        let index = (fld(w, 16, 5) >> (scale + 1)) as usize;
+        let x = lane(&cpu.vec(rn)?, size, index);
+        if w & 0xFFE0_FC00 == 0x5E00_0400 {
+            return cpu.set_v(rd, x as u128);
+        }
+        let mut r = [0u8; 16];
+        for i in 0..bytes / size {
+            set_lane(&mut r, size, i, x);
+        }
+        return cpu.set_vec(rd, r, bytes);
+    }
+    // ins vd.T[i], vn.T[j] (mov): one lane of a register into one of
+    // another
+    if w & 0xFFE0_8400 == 0x6E00_0400 && fld(w, 16, 4) != 0 {
+        let scale = fld(w, 16, 5).trailing_zeros();
+        let size = 1usize << scale;
+        let to = (fld(w, 16, 5) >> (scale + 1)) as usize;
+        let from = (fld(w, 11, 4) >> scale) as usize;
+        let x = lane(&cpu.vec(rn)?, size, from);
+        let mut r = cpu.vec(rd)?;
+        set_lane(&mut r, size, to, x);
+        return cpu.set_v(rd, u128::from_le_bytes(r));
+    }
+    // addp dd, vn.2d: the sum of the two halves
+    if w & 0xFFFF_FC00 == 0x5EF1_B800 {
+        let a = cpu.v(rn)?;
+        return cpu.set_v(rd, (a as u64).wrapping_add((a >> 64) as u64) as u128);
     }
     None
 }

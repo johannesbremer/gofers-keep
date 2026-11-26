@@ -346,6 +346,12 @@ impl Supervisor {
         let t = self.threads.current();
         let (k, app_pc) = (t.space, t.pc);
         let inside = t.inside.take().ok_or(Stop::Denied)?;
+        if reason == ILLEGAL && self.untranslated.len() < 16 {
+            let word = boxes.gate(k).and_then(|g| read_u32(g, app_pc));
+            if !self.untranslated.contains(&(app_pc, word)) {
+                self.untranslated.push((app_pc, word));
+            }
+        }
         let app = threads::save(boxes.gate(k).ok_or(Stop::Denied)?).ok_or(Stop::Denied)?;
         let gate = boxes.gate(0).ok_or(Stop::Denied)?;
         threads::load(gate, &inside.home).ok_or(Stop::Denied)?;

@@ -17,6 +17,18 @@ use std::sync::Mutex;
 /// nothing until pages are touched. They are never given back.
 static OBJECTS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 
+/// The container's image: one file of the host, opened to read before the
+/// tenant starts. Its bytes are all of the host's file system that a
+/// tenant can get, and only as copies in its region.
+static IMAGE: Mutex<Option<std::fs::File>> = Mutex::new(None);
+
+/// Make `file` the container's image.
+pub fn set_image(file: std::fs::File) {
+    if let Ok(mut image) = IMAGE.lock() {
+        *image = Some(file);
+    }
+}
+
 /// The size of a memory object. macOS sets the size of shared memory once.
 const OBJECT_SIZE: u64 = DATA_SIZE;
 
@@ -292,6 +304,53 @@ impl Host for HostLayer {
         let g = addr - base;
         self.mark(g, g + len, true, writable);
         true
+    }
+
+    fn image_size(&self) -> u64 {
+        match IMAGE.lock() {
+            Ok(image) => image
+                .as_ref()
+                .and_then(|f| f.metadata().ok())
+                .map_or(0, |m| m.len()),
+            Err(_) => 0,
+        }
+    }
+
+    fn read_image(&mut self, addr: u64, len: u64, offset: u64) -> u64 {
+        use std::os::fd::AsRawFd;
+        const EBADF: u64 = 9;
+        const EFAULT: u64 = 14;
+        const EIO: u64 = 5;
+        // The gate has checked that the range lies in the region. It has
+        // to be memory the guest can write.
+        if !self.committed(addr, len, true) {
+            return EFAULT.wrapping_neg();
+        }
+        let Ok(image) = IMAGE.lock() else {
+            return EIO.wrapping_neg();
+        };
+        let Some(file) = image.as_ref() else {
+            return EBADF.wrapping_neg();
+        };
+        let Ok(offset) = i64::try_from(offset) else {
+            return 0;
+        };
+        let n = unsafe {
+            libc::pread(
+                file.as_raw_fd(),
+                addr as *mut libc::c_void,
+                len as usize,
+                offset,
+            )
+        };
+        if n < 0 {
+            let errno = io::Error::last_os_error()
+                .raw_os_error()
+                .unwrap_or(EIO as i32);
+            (errno as u64).wrapping_neg()
+        } else {
+            n as u64
+        }
     }
 }
 

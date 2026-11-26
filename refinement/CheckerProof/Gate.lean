@@ -43,7 +43,8 @@ nothing else; writing data changes bytes of the region only; reading and
 output change no memory; mapping and unmapping change bytes and permissions
 of the region only (`cells` holds both), also when it is a memory object
 that is mapped; making a memory object changes no memory that has an
-address; none of them fails.
+address; reading the container's image changes bytes of the region only;
+none of them fails.
 
 That memory of an object is the same bytes at every place it is mapped is
 not said here: the engine's memory has no such thing. It is the move
@@ -74,6 +75,12 @@ structure HostOk {H : Type} (inst : Host H) (mem : H → Memory) (L : Sfi.Layout
   map_object : ∀ h (a len obj off : U64) (w : Bool), L.base ≤ a.val →
     a.val + len.val ≤ L.base + Sfi.dataSize →
     ∃ b h', inst.map_object h a len obj off w = ok (b, h') ∧
+      (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)
+  image_size : ∀ h, ∃ r, inst.image_size h = ok r
+  read_image : ∀ h (a len off : U64), L.base ≤ a.val →
+    a.val + len.val ≤ L.base + Sfi.dataSize →
+    ∃ r h', inst.read_image h a len off = ok (r, h') ∧
+      (∀ x, (mem h').perm x = (mem h).perm x) ∧
       (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)
 
 /-! ## Registers -/
@@ -261,6 +268,33 @@ theorem map_object_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi
   simp
   exact hcells
 
+/-- `image_size` does not panic. It has no effect. -/
+theorem image_size_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) (g : Gate H) : Gate.image_size inst g ⦃ _ => True ⦄ := by
+  unfold Gate.image_size
+  obtain ⟨r, hr⟩ := hok.image_size g.host
+  simp [hr]
+
+/-- `read_image` does not panic. It changes no permission and no byte
+outside the tenant's region, whatever part of the image it is asked for. -/
+theorem read_image_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) {g : Gate H} (hl : LayoutRel g.layout L) (hp : Placed L)
+    (x len off : U64) :
+    Gate.read_image inst g x len off ⦃ _ g' => g'.layout = g.layout ∧
+      (∀ a, (mem g'.host).perm a = (mem g.host).perm a) ∧
+      (∀ a : BitVec 64, ¬ Sfi.validAddr L a.toNat →
+        (mem g'.host).cells a = (mem g.host).cells a) ⦄ := by
+  unfold Gate.read_image
+  have hds : checker.DATA_SIZE.val = 4294967296 := by simp [checker.DATA_SIZE]
+  have hlim := hp.dataLimit
+  simp only [Sfi.dataSize, hl.base, hl.guard] at hlim
+  step*
+  obtain ⟨r, h', he, hperm, hcells⟩ := hok.read_image g.host i1 len off
+    (by rw [hl.base]; scalar_tac) (by rw [hl.base]; simp only [Sfi.dataSize]; scalar_tac)
+  simp only [he]
+  simp
+  exact ⟨hperm, hcells⟩
+
 /-! ## Any use of the gate -/
 
 /-- Any number of calls of the gate's methods that can change it, with any
@@ -282,6 +316,9 @@ inductive Calls {H : Type} (inst : Host H) : Gate H → Gate H → Prop where
       (h : Gate.new_object inst g = ok (r, g')) (hr : Calls inst g' g'') : Calls inst g g''
   | map_object {g g' g'' : Gate H} (x len obj off : U64) (w b : Bool)
       (h : Gate.map_object inst g x len obj off w = ok (b, g')) (hr : Calls inst g' g'') :
+      Calls inst g g''
+  | read_image {g g' g'' : Gate H} (x len off : U64) (r : Option U64)
+      (h : Gate.read_image inst g x len off = ok (r, g')) (hr : Calls inst g' g'') :
       Calls inst g g''
 
 /-- Whatever is called on the gate: the layout stays, the code cache still
@@ -387,6 +424,16 @@ theorem calls_keep {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
     obtain ⟨i1, i2, i3, i4, i5⟩ := ih (hlay ▸ hl) (hc.of_outside hp.fits hcells)
     exact ⟨i1.trans hlay, i2,
       fun b hr => by rw [i3 b hr, SfiArm64.perm_of_cells (hcells b hr)],
+      fun b hb hr => by rw [i4 b hb hr, hcells b hr],
+      fun i hi => by rw [i5 i hi, hcells _ (hslot i hi)]⟩
+
+  | read_image x len off r h _ ih =>
+    have hs := read_image_spec hok hl hp x len off
+    rw [h] at hs
+    simp only [WP.spec_ok, WP.uncurry'_pair] at hs
+    obtain ⟨hlay, hperm, hcells⟩ := hs
+    obtain ⟨i1, i2, i3, i4, i5⟩ := ih (hlay ▸ hl) (hc.of_outside hp.fits hcells)
+    exact ⟨i1.trans hlay, i2, fun b hr => by rw [i3 b hr, hperm b],
       fun b hb hr => by rw [i4 b hb hr, hcells b hr],
       fun i hi => by rw [i5 i hi, hcells _ (hslot i hi)]⟩
 

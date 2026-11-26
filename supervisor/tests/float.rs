@@ -55,6 +55,12 @@ impl Host for Page {
     fn map_object(&mut self, _addr: u64, _len: u64, _o: u64, _off: u64, _w: bool) -> bool {
         false
     }
+    fn image_size(&self) -> u64 {
+        0
+    }
+    fn read_image(&mut self, _addr: u64, _len: u64, _offset: u64) -> u64 {
+        0
+    }
 }
 
 fn gate() -> Gate<Page> {

@@ -210,7 +210,11 @@ fn a_kernel_in_the_sandbox_runs_applications() {
         the second application stores to the first one's data: a fault at 0x20000, to write\n\
         the first one's data: 27\n\
         a sandbox handed out again: the same, and in it a fault at 0x10000, to run\n";
-    assert_eq!(run("kernel"), (Some(0), expected.into(), String::new()));
+    // The application is sent to a word that is no instruction, on
+    // purpose. Its kernel is told, and `keep` says so too.
+    let noted = "keep: an application came to instruction 0x00000000 at 0x10064, \
+        which is not translated yet\n";
+    assert_eq!(run("kernel"), (Some(0), expected.into(), noted.into()));
 }
 
 /// Go turns the fault of a nil pointer into a panic that the program

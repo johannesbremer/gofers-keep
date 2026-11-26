@@ -9,7 +9,9 @@
   #   * the toolchain for guest programs: clang and lld, and musl and the
   #     compiler's runtime library for arm64 Linux;
   #   * gVisor's source, at one commit of its `go` branch, and the Go
-  #     modules it needs.
+  #     modules it needs;
+  #   * three images from Docker's registry, by digest, to start
+  #     containers from in tests.
   # Lean libraries (Aeneas's own, Mathlib, the Arm64 verification engine)
   # are fetched by Lake and pinned by commit in the lake-manifest.json files.
   inputs = {
@@ -82,6 +84,19 @@
             src = gvisor;
             vendorHash = "sha256-Hk9wHVoaRmYXsKZNa7hy+Alstf6iUCP8zccZO4MKfjc=";
           }).goModules;
+          # Images for arm64 Linux as the registry has them, each by its
+          # digest: files of the format `docker save` writes. Get digest and
+          # hash with `nix run nixpkgs#nix-prefetch-docker -- --image-name
+          # NAME --image-tag TAG --arch arm64 --os linux`.
+          image = { name, tag, digest, hash }: pkgs.dockerTools.pullImage {
+            imageName = name;
+            imageDigest = digest;
+            inherit hash;
+            finalImageName = name;
+            finalImageTag = tag;
+            os = "linux";
+            arch = "arm64";
+          };
         in
         {
           default = pkgs.mkShell {
@@ -110,6 +125,25 @@
             GVISOR_SRC = "${gvisor}";
             GVISOR_VENDOR = "${gvisorVendor}";
             GVISOR_PATCH = "${pkgs.gnupatch}/bin/patch";
+            # Images to start containers from in tests.
+            IMAGE_HELLO_WORLD = image {
+              name = "hello-world";
+              tag = "latest";
+              digest = "sha256:1e4c05b897a751332ce85c7e9449da2d93514ea2dea6dbb0e2753c9e949b2bfa";
+              hash = "sha256-i25dlyFdx9dy2zvkTFifPnbdmeiLdLM8k3rerVVpFkc=";
+            };
+            IMAGE_ALPINE = image {
+              name = "alpine";
+              tag = "3.22";
+              digest = "sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f";
+              hash = "sha256-pULQVHKdfaIivD/OS2goeo8BZaSBIYWNLdDYOVGC6D8=";
+            };
+            IMAGE_BUSYBOX = image {
+              name = "busybox";
+              tag = "1.37";
+              digest = "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec";
+              hash = "sha256-xtAl7oef8XJ547e4zFX32YvF8dR24+rwWzlCyN99O/I=";
+            };
           };
         });
     };

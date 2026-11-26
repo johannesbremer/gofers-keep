@@ -1183,6 +1183,11 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         }
         return true;
     }
+    // clrex: no exclusive load is open any more.
+    if w & 0xFFFF_F0FF == 0xD503_305F {
+        o.store_ctx(31, CTX_EXCL);
+        return true;
+    }
     // Barriers and hints: nothing to do with one thread.
     if w & 0xFFFF_F01F == 0xD503_301F || w & 0xFFFF_F01F == 0xD503_201F {
         return true;

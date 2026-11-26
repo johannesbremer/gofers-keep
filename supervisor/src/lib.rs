@@ -112,6 +112,11 @@ pub struct Supervisor {
     /// The paths the guest asked for and that are not there, if system
     /// calls are noted.
     pub missing: alloc::vec::Vec<alloc::string::String>,
+    /// The instructions of applications that are not translated, as far
+    /// as applications came to them: guest address and word. Their kernel
+    /// tells the application; this is for whoever looks after the
+    /// translator.
+    pub untranslated: alloc::vec::Vec<(u64, Option<u32>)>,
     /// The guest's threads, and its time.
     threads: Threads,
     /// What the guest asked to be done on each signal: handler, flags,
@@ -156,7 +161,14 @@ enum File {
         object: u64,
         size: u64,
     },
+    /// The container's image, and how far it has been read. Its bytes
+    /// come through the gate.
+    Image(u64),
 }
+
+/// The path at which the guest finds the container's image, if the tenant
+/// has one.
+const IMAGE: &[u8] = b"/image";
 
 /// The files there are. A program reads a few entries of `/proc` and `/sys`
 /// when it starts; these are the answers of a small, plain Linux machine.
@@ -212,6 +224,7 @@ impl Supervisor {
             memory,
             trace: None,
             missing: alloc::vec::Vec::new(),
+            untranslated: alloc::vec::Vec::new(),
             threads: Threads::new(),
             actions: alloc::vec![[0; 4]; 65],
             random: 0x9E37_79B9_7F4A_7C15,
@@ -547,6 +560,13 @@ impl Supervisor {
             // read. There are no others.
             56 => match Self::string(gate, a1) {
                 None => err(EFAULT),
+                Some(path) if path == IMAGE && gate.image_size() > 0 => {
+                    if a2 & 3 != 0 {
+                        err(EACCES)
+                    } else {
+                        Outcome::Value(self.open(File::Image(0)))
+                    }
+                }
                 Some(path) => match self.lookup(&path) {
                     Some(_) if a2 & 3 != 0 => err(EACCES),
                     Some(data) => Outcome::Value(self.open(File::Text(data, 0))),
@@ -562,6 +582,21 @@ impl Supervisor {
             }
             // lseek(fd, offset, whence) in a built-in file
             62 => match self.files.get_mut(&a0) {
+                Some(File::Image(at)) => {
+                    let to = match a2 {
+                        0 => Some(a1),
+                        1 => at.checked_add_signed(a1 as i64),
+                        2 => gate.image_size().checked_add_signed(a1 as i64),
+                        _ => None,
+                    };
+                    match to {
+                        Some(to) => {
+                            *at = to;
+                            Outcome::Value(to)
+                        }
+                        None => err(EINVAL),
+                    }
+                }
                 Some(File::Text(data, at)) => {
                     let to = match a2 {
                         0 => Some(a1),
@@ -582,6 +617,12 @@ impl Supervisor {
             },
             // pread64(fd, buf, count, offset) from a built-in file
             67 => match self.files.get(&a0) {
+                // The host copies the bytes into the guest's memory, and
+                // says how many or why not, as Linux would.
+                Some(File::Image(_)) => match gate.read_image(a1, a2, a3) {
+                    Some(result) => Outcome::Value(result),
+                    None => err(EFAULT),
+                },
                 Some(File::Text(data, _)) => {
                     let from = (a3 as usize).min(data.len());
                     let piece = &data[from..data.len().min(from.saturating_add(a2 as usize))];
@@ -608,6 +649,10 @@ impl Supervisor {
                     ok_or_fault(Self::stat(gate, a1, size))
                 }
                 Some(File::Memory { size, .. }) => ok_or_fault(Self::stat(gate, a1, *size)),
+                Some(File::Image(_)) => {
+                    let size = gate.image_size();
+                    ok_or_fault(Self::stat(gate, a1, size))
+                }
                 _ => err(EBADF),
             },
             // memfd_create(name, flags): memory without an address, to be
@@ -643,6 +688,15 @@ impl Supervisor {
             // read(fd, buf, count): a counter gives its eight bytes and
             // starts again at 0
             63 => match self.files.get_mut(&a0) {
+                Some(File::Image(at)) => match gate.read_image(a1, a2, *at) {
+                    Some(result) => {
+                        if (result as i64) > 0 {
+                            *at += result;
+                        }
+                        Outcome::Value(result)
+                    }
+                    None => err(EFAULT),
+                },
                 Some(File::Text(data, at)) => {
                     let from = (*at as usize).min(data.len());
                     let piece = &data[from..data.len().min(from.saturating_add(a2 as usize))];
@@ -1042,6 +1096,16 @@ impl Supervisor {
             }
         }
         Ok(())
+    }
+
+    /// What the guest's threads are doing, one line each, and the time.
+    pub fn threads_report(&self) -> alloc::vec::Vec<alloc::string::String> {
+        let mut lines = self.threads.describe();
+        lines.push(alloc::format!(
+            "the guest's clock: {} ns",
+            self.threads.clock
+        ));
+        lines
     }
 
     /// Emulate the guest instruction `w` on the thread whose registers are

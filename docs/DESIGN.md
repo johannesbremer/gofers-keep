@@ -232,6 +232,7 @@ version of each tool for the whole repository. `nix develop` gives:
 | musl and the compiler's runtime library for arm64 Linux, for guest programs with a C library | The same nixpkgs, fetched from the binary cache |
 | Go, for guest programs and for gVisor | The same nixpkgs |
 | gVisor's source (its `go` branch) and the Go modules it needs | The commit in `flake.nix`, and a hash of the modules there |
+| Three images of Docker's registry, to start containers from in tests | Their digests in `flake.nix` |
 
 The environment is large: about 21 GB in the Nix store, plus 7 GB for
 Mathlib. Only `aarch64-darwin` is set up so far.
@@ -526,6 +527,14 @@ machine at hand.
      about a run holds for each run of such a tenant (`again`, `grow`,
      `handling_keep`). Third step of [PLATFORM.md](PLATFORM.md); what is
      left is gVisor's side.
+
+   - **Containers start from images.** `keep run IMAGE [COMMAND]` starts
+     a container from a Docker image as `docker save` writes it. The image
+     is the one file of the host a tenant gets, to read, through a new
+     method of the gate (`read_image`). The container's kernel is our own
+     start-up program around gVisor's kernel, not gVisor's `runsc`: it
+     unpacks the image into memory and starts its command. Unmodified
+     images of Docker's registry run: `hello-world`, Alpine, busybox.
 
    - **gVisor's kernel runs programs.** With a platform package in
      gVisor's source (`gvisor/`), gVisor's kernel runs static programs in

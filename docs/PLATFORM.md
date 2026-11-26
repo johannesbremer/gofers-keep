@@ -1,9 +1,9 @@
 # A platform for the nucleus
 
 Design of 2026-11-20. The five decisions below were agreed that day, as
-recommended. Of the [order of work](#order-of-work), steps 1 to 3 are
-done, and of step 4 the first half: gVisor's kernel runs programs on the
-platform. Starting a container is not begun. Where it says how gVisor
+recommended. The [order of work](#order-of-work) is done as far as it was
+planned: containers start from unmodified images. What a container still
+lacks is listed there. Where it says how gVisor
 works, that is from reading the source of its `go` branch (commit
 `6010e08`), not from running it.
 
@@ -361,7 +361,7 @@ Each step ends with a test in the repository, and none needs the next.
    its thread back, from the same thread and from another one, runs a
    second application with the first one's data to read only, and gets a
    sandbox back empty. This tests the whole platform without gVisor.
-4. **gVisor.** Half done.
+4. **gVisor.** Done as planned here.
    - Done: gVisor's source and its Go modules are pinned in `flake.nix`;
      `gvisor/` has the platform package, the layout patch and a build
      script; the Sentry built from them starts in the sandbox.
@@ -374,9 +374,20 @@ Each step ends with a test in the repository, and none needs the next.
      print what they print alone; faults and signals reach the program;
      all 47 faulting instructions of `restart` run again. Tests:
      `keep/tests/sentry.rs`.
-   - Not done: starting a container. That needs the container's
-     description and its image. Decided on 2026-11-20: the image comes as
-     one read-only file through the gate.
+   - Done: containers start from images (`keep run IMAGE [COMMAND]`).
+     The image is a Docker image as `docker save` writes it, and comes as
+     one read-only file through the gate (`read_image`, proven to copy
+     into the region only). The container's kernel
+     (`gvisor/overlay/runsc/cmd/kernel`) is our own start-up program
+     around gVisor's kernel, as decided on 2026-11-20: it unpacks the
+     image into a file system in memory, mounts `/proc`, `/sys` and
+     `/dev`, and starts the image's command or the one given. Three
+     images of Docker's registry run unchanged: `hello-world`, Alpine
+     (musl, linked at run time) and busybox (glibc). Tests:
+     `keep/tests/containers.rs`.
+   - Not done: a network, files of the host, output while the container
+     runs, users other than root, and the rest of a container's
+     description.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor
@@ -387,6 +398,12 @@ Each step ends with a test in the repository, and none needs the next.
      wrongly before.
    - One test was wrong about Linux and gVisor was right: it called code
      on a page it had mapped without permission to execute.
+   - glibc's string routines are vector instructions. The emulator got
+     the integer vector instructions they use, about 600 forms, each
+     tested against the CPU.
+   - The scheduler let a thread that asks again and again to give up its
+     turn keep it for ever, if an exclusive load was open. gVisor's kernel
+     hung on that in the middle of a shell script.
 
 ## Limits this design accepts
 

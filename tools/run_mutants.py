@@ -154,6 +154,12 @@ MUTANTS = [
     ("host: making an object may change memory", GATE,
      "∃ r h', inst.new_object h = ok (r, h') ∧ mem h' = mem h",
      "∃ r h', inst.new_object h = ok (r, h') ∧ True"),
+    ("host: reading the image may change memory outside the region", GATE,
+     "    ∃ r h', inst.read_image h a len off = ok (r, h') ∧\n"
+     "      (∀ x, (mem h').perm x = (mem h).perm x) ∧\n"
+     "      (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)",
+     "    ∃ r h', inst.read_image h a len off = ok (r, h') ∧\n"
+     "      (∀ x, (mem h').perm x = (mem h).perm x) ∧\n      True"),
     ("host: writing code may write another word", GATE,
      "    ∃ h', inst.write_code h a w = ok h' ∧ mem h' = (mem h).write32 a.bv w.bv\n  read :",
      "    ∃ h', inst.write_code h a w = ok h' ∧ True\n  read :"),
