@@ -453,6 +453,19 @@ MUTANTS = [
      "(first != 127 || loopback)", "first != 127"),
     ("policy connect: the second byte decides",
      "let first = address[0];", "let first = address[1];"),
+    # The floating-point and vector part of the decoder.
+    ("vector: a floating-point vector operation accepted",
+     "    (op == 3)\n        | (!((size == 3) & (q == 0))", "    (op == 3) | (op == 24)\n        | (!((size == 3) & (q == 0))"),
+    ("vector: umov writes no register",
+     "fn vector_to_gpr(w: u32) -> Instr {\n    Instr::Alu {\n        op: w,\n        d: reg_zr(w, 0),",
+     "fn vector_to_gpr(w: u32) -> Instr {\n    Instr::Alu {\n        op: w,\n        d: XZR,"),
+    ("vector: uzp with the opcode no form has",
+     "vector_if(!((op == 0) | (op == 4) | ((size == 3) & (q == 0))), w)",
+     "vector_if(!((op == 4) | ((size == 3) & (q == 0))), w)"),
+    ("vector: the size of an element from the wrong bit",
+     "    if imm5 % 2 == 1 {\n        8", "    if imm5 % 2 == 0 {\n        8"),
+    ("fp: an opcode of two sources no form has",
+     "vector_if((ftype < 2) & (fld(w, 12, 4) <= 8), w)", "vector_if((ftype < 2) & (fld(w, 12, 4) <= 9), w)"),
 ]
 
 
