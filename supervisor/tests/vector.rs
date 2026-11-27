@@ -884,6 +884,211 @@ const INSTRUCTIONS: &[(&str, u32, Native)] = &[
     native!("shll size 1 q 1", 0x6e613820),
     native!("shll size 2 q 0", 0x2ea13820),
     native!("shll size 2 q 1", 0x6ea13820),
+    native!("cmgt zero of one lane", 0x5ee08820),
+    native!("cmge zero of one lane", 0x7ee08820),
+    native!("cmeq zero of one lane", 0x5ee09820),
+    native!("cmle zero of one lane", 0x7ee09820),
+    native!("cmlt zero of one lane", 0x5ee0a820),
+    native!("abs of one lane", 0x5ee0b820),
+    native!("neg of one lane", 0x7ee0b820),
+    native!("cmgt of one lane", 0x5ee23420),
+    native!("cmhi of one lane", 0x7ee23420),
+    native!("cmge of one lane", 0x5ee23c20),
+    native!("cmhs of one lane", 0x7ee23c20),
+    native!("cmtst of one lane", 0x5ee28c20),
+    native!("cmeq of one lane", 0x7ee28c20),
+    native!("scvtf of one lane, 64 bits, 1 behind the point", 0x5f7fe420),
+    native!("scvtf 64 bits, 1 behind the point", 0x4f7fe420),
+    native!("scvtf of one lane, 32 bits, 1 behind the point", 0x5f3fe420),
+    native!("scvtf 32 bits, 1 behind the point, q 0", 0x0f3fe420),
+    native!("scvtf 32 bits, 1 behind the point, q 1", 0x4f3fe420),
+    native!("scvtf of one lane, 64 bits, 6 behind the point", 0x5f7ae420),
+    native!("scvtf 64 bits, 6 behind the point", 0x4f7ae420),
+    native!("scvtf of one lane, 32 bits, 6 behind the point", 0x5f3ae420),
+    native!("scvtf 32 bits, 6 behind the point, q 0", 0x0f3ae420),
+    native!("scvtf 32 bits, 6 behind the point, q 1", 0x4f3ae420),
+    native!(
+        "scvtf of one lane, 64 bits, 31 behind the point",
+        0x5f61e420
+    ),
+    native!("scvtf 64 bits, 31 behind the point", 0x4f61e420),
+    native!(
+        "scvtf of one lane, 32 bits, 31 behind the point",
+        0x5f21e420
+    ),
+    native!("scvtf 32 bits, 31 behind the point, q 0", 0x0f21e420),
+    native!("scvtf 32 bits, 31 behind the point, q 1", 0x4f21e420),
+    native!(
+        "scvtf of one lane, 64 bits, 32 behind the point",
+        0x5f60e420
+    ),
+    native!("scvtf 64 bits, 32 behind the point", 0x4f60e420),
+    native!(
+        "scvtf of one lane, 32 bits, 32 behind the point",
+        0x5f20e420
+    ),
+    native!("scvtf 32 bits, 32 behind the point, q 0", 0x0f20e420),
+    native!("scvtf 32 bits, 32 behind the point, q 1", 0x4f20e420),
+    native!(
+        "scvtf of one lane, 64 bits, 63 behind the point",
+        0x5f41e420
+    ),
+    native!("scvtf 64 bits, 63 behind the point", 0x4f41e420),
+    native!(
+        "scvtf of one lane, 64 bits, 64 behind the point",
+        0x5f40e420
+    ),
+    native!("scvtf 64 bits, 64 behind the point", 0x4f40e420),
+    native!("ucvtf of one lane, 64 bits, 1 behind the point", 0x7f7fe420),
+    native!("ucvtf 64 bits, 1 behind the point", 0x6f7fe420),
+    native!("ucvtf of one lane, 32 bits, 1 behind the point", 0x7f3fe420),
+    native!("ucvtf 32 bits, 1 behind the point, q 0", 0x2f3fe420),
+    native!("ucvtf 32 bits, 1 behind the point, q 1", 0x6f3fe420),
+    native!("ucvtf of one lane, 64 bits, 6 behind the point", 0x7f7ae420),
+    native!("ucvtf 64 bits, 6 behind the point", 0x6f7ae420),
+    native!("ucvtf of one lane, 32 bits, 6 behind the point", 0x7f3ae420),
+    native!("ucvtf 32 bits, 6 behind the point, q 0", 0x2f3ae420),
+    native!("ucvtf 32 bits, 6 behind the point, q 1", 0x6f3ae420),
+    native!(
+        "ucvtf of one lane, 64 bits, 31 behind the point",
+        0x7f61e420
+    ),
+    native!("ucvtf 64 bits, 31 behind the point", 0x6f61e420),
+    native!(
+        "ucvtf of one lane, 32 bits, 31 behind the point",
+        0x7f21e420
+    ),
+    native!("ucvtf 32 bits, 31 behind the point, q 0", 0x2f21e420),
+    native!("ucvtf 32 bits, 31 behind the point, q 1", 0x6f21e420),
+    native!(
+        "ucvtf of one lane, 64 bits, 32 behind the point",
+        0x7f60e420
+    ),
+    native!("ucvtf 64 bits, 32 behind the point", 0x6f60e420),
+    native!(
+        "ucvtf of one lane, 32 bits, 32 behind the point",
+        0x7f20e420
+    ),
+    native!("ucvtf 32 bits, 32 behind the point, q 0", 0x2f20e420),
+    native!("ucvtf 32 bits, 32 behind the point, q 1", 0x6f20e420),
+    native!(
+        "ucvtf of one lane, 64 bits, 63 behind the point",
+        0x7f41e420
+    ),
+    native!("ucvtf 64 bits, 63 behind the point", 0x6f41e420),
+    native!(
+        "ucvtf of one lane, 64 bits, 64 behind the point",
+        0x7f40e420
+    ),
+    native!("ucvtf 64 bits, 64 behind the point", 0x6f40e420),
+    native!(
+        "fcvtzs of one lane, 64 bits, 1 behind the point",
+        0x5f7ffc20
+    ),
+    native!("fcvtzs 64 bits, 1 behind the point", 0x4f7ffc20),
+    native!(
+        "fcvtzs of one lane, 32 bits, 1 behind the point",
+        0x5f3ffc20
+    ),
+    native!("fcvtzs 32 bits, 1 behind the point, q 0", 0x0f3ffc20),
+    native!("fcvtzs 32 bits, 1 behind the point, q 1", 0x4f3ffc20),
+    native!(
+        "fcvtzs of one lane, 64 bits, 6 behind the point",
+        0x5f7afc20
+    ),
+    native!("fcvtzs 64 bits, 6 behind the point", 0x4f7afc20),
+    native!(
+        "fcvtzs of one lane, 32 bits, 6 behind the point",
+        0x5f3afc20
+    ),
+    native!("fcvtzs 32 bits, 6 behind the point, q 0", 0x0f3afc20),
+    native!("fcvtzs 32 bits, 6 behind the point, q 1", 0x4f3afc20),
+    native!(
+        "fcvtzs of one lane, 64 bits, 31 behind the point",
+        0x5f61fc20
+    ),
+    native!("fcvtzs 64 bits, 31 behind the point", 0x4f61fc20),
+    native!(
+        "fcvtzs of one lane, 32 bits, 31 behind the point",
+        0x5f21fc20
+    ),
+    native!("fcvtzs 32 bits, 31 behind the point, q 0", 0x0f21fc20),
+    native!("fcvtzs 32 bits, 31 behind the point, q 1", 0x4f21fc20),
+    native!(
+        "fcvtzs of one lane, 64 bits, 32 behind the point",
+        0x5f60fc20
+    ),
+    native!("fcvtzs 64 bits, 32 behind the point", 0x4f60fc20),
+    native!(
+        "fcvtzs of one lane, 32 bits, 32 behind the point",
+        0x5f20fc20
+    ),
+    native!("fcvtzs 32 bits, 32 behind the point, q 0", 0x0f20fc20),
+    native!("fcvtzs 32 bits, 32 behind the point, q 1", 0x4f20fc20),
+    native!(
+        "fcvtzs of one lane, 64 bits, 63 behind the point",
+        0x5f41fc20
+    ),
+    native!("fcvtzs 64 bits, 63 behind the point", 0x4f41fc20),
+    native!(
+        "fcvtzs of one lane, 64 bits, 64 behind the point",
+        0x5f40fc20
+    ),
+    native!("fcvtzs 64 bits, 64 behind the point", 0x4f40fc20),
+    native!(
+        "fcvtzu of one lane, 64 bits, 1 behind the point",
+        0x7f7ffc20
+    ),
+    native!("fcvtzu 64 bits, 1 behind the point", 0x6f7ffc20),
+    native!(
+        "fcvtzu of one lane, 32 bits, 1 behind the point",
+        0x7f3ffc20
+    ),
+    native!("fcvtzu 32 bits, 1 behind the point, q 0", 0x2f3ffc20),
+    native!("fcvtzu 32 bits, 1 behind the point, q 1", 0x6f3ffc20),
+    native!(
+        "fcvtzu of one lane, 64 bits, 6 behind the point",
+        0x7f7afc20
+    ),
+    native!("fcvtzu 64 bits, 6 behind the point", 0x6f7afc20),
+    native!(
+        "fcvtzu of one lane, 32 bits, 6 behind the point",
+        0x7f3afc20
+    ),
+    native!("fcvtzu 32 bits, 6 behind the point, q 0", 0x2f3afc20),
+    native!("fcvtzu 32 bits, 6 behind the point, q 1", 0x6f3afc20),
+    native!(
+        "fcvtzu of one lane, 64 bits, 31 behind the point",
+        0x7f61fc20
+    ),
+    native!("fcvtzu 64 bits, 31 behind the point", 0x6f61fc20),
+    native!(
+        "fcvtzu of one lane, 32 bits, 31 behind the point",
+        0x7f21fc20
+    ),
+    native!("fcvtzu 32 bits, 31 behind the point, q 0", 0x2f21fc20),
+    native!("fcvtzu 32 bits, 31 behind the point, q 1", 0x6f21fc20),
+    native!(
+        "fcvtzu of one lane, 64 bits, 32 behind the point",
+        0x7f60fc20
+    ),
+    native!("fcvtzu 64 bits, 32 behind the point", 0x6f60fc20),
+    native!(
+        "fcvtzu of one lane, 32 bits, 32 behind the point",
+        0x7f20fc20
+    ),
+    native!("fcvtzu 32 bits, 32 behind the point, q 0", 0x2f20fc20),
+    native!("fcvtzu 32 bits, 32 behind the point, q 1", 0x6f20fc20),
+    native!(
+        "fcvtzu of one lane, 64 bits, 63 behind the point",
+        0x7f41fc20
+    ),
+    native!("fcvtzu 64 bits, 63 behind the point", 0x6f41fc20),
+    native!(
+        "fcvtzu of one lane, 64 bits, 64 behind the point",
+        0x7f40fc20
+    ),
+    native!("fcvtzu 64 bits, 64 behind the point", 0x6f40fc20),
     native!("fmaxnm double 0 q 0", 0x0e22c420),
     native!("fmaxnm double 0 q 1", 0x4e22c420),
     native!("fmaxnm double 1 q 1", 0x4e62c420),
@@ -1516,6 +1721,67 @@ fn registers_in_turn_in_memory_are_the_machines() {
                 g.read(slot(1)),
                 Some(at + moved),
                 "{name} ({w:#010x}): the address"
+            );
+        }
+    }
+}
+
+/// What the machine makes of `x1` and `x2` with one instruction that
+/// writes `x0`.
+type General = fn(u64, u64) -> u64;
+
+/// The instruction word `$w` as a function that runs it on the machine.
+macro_rules! general {
+    ($name:literal, $w:literal) => {
+        ($name, $w, {
+            fn run(x1: u64, x2: u64) -> u64 {
+                let x0: u64;
+                unsafe {
+                    asm!(
+                        concat!(".inst ", stringify!($w)),
+                        out("x0") x0,
+                        in("x1") x1,
+                        in("x2") x2,
+                        options(pure, nomem, nostack),
+                    );
+                }
+                x0
+            }
+            run as General
+        })
+    };
+}
+
+/// The checksum instructions, which are emulated though they work on
+/// general registers: the checker has no rule for them.
+const GENERAL: &[(&str, u32, General)] = &[
+    general!("crc32 of 1 bytes", 0x1ac24020),
+    general!("crc32 of 2 bytes", 0x1ac24420),
+    general!("crc32 of 4 bytes", 0x1ac24820),
+    general!("crc32 of 8 bytes", 0x9ac24c20),
+    general!("crc32c of 1 bytes", 0x1ac25020),
+    general!("crc32c of 2 bytes", 0x1ac25420),
+    general!("crc32c of 4 bytes", 0x1ac25820),
+    general!("crc32c of 8 bytes", 0x9ac25c20),
+];
+
+#[test]
+fn checksums_are_the_machines() {
+    let mut g = Gate::setup(Page(vec![0; 2048], Account::new(u64::MAX)), 0).unwrap();
+    let mut rng = XorShift(0xA409_3822_299F_31D0);
+    for (name, w, native) in GENERAL {
+        for _ in 0..2000 {
+            let (x1, x2) = (rng.next(), rng.next());
+            assert!(g.write(slot(1), x1));
+            assert!(g.write(slot(2), x2));
+            assert!(
+                emulate(&mut g, *w).is_ok(),
+                "{name} ({w:#010x}) is not emulated"
+            );
+            assert_eq!(
+                g.read(slot(0)),
+                Some(native(x1, x2)),
+                "{name} ({w:#010x}) of {x1:#x}, {x2:#x}"
             );
         }
     }

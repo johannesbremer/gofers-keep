@@ -200,6 +200,15 @@ fn double_arithmetic_is_the_machines() {
         assert!(same(d(&mut g, 0x1E65_4020), a.floor()), "frintm {a:e}");
         assert!(same(d(&mut g, 0x1E65_C020), a.trunc()), "frintz {a:e}");
         assert!(same(d(&mut g, 0x1E66_4020), a.round()), "frinta {a:e}");
+        // frintx, frinti d0, d1: as the machine is set to round
+        assert!(
+            same(d(&mut g, 0x1E67_4020), a.round_ties_even()),
+            "frintx {a:e}"
+        );
+        assert!(
+            same(d(&mut g, 0x1E67_C020), a.round_ties_even()),
+            "frinti {a:e}"
+        );
         // fcvt s0, d1
         let s = f32::from_bits(run(&mut g, 0x1E62_4020, v) as u32);
         assert!(same32(s, a as f32), "fcvt {a:e}");

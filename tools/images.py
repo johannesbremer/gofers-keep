@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Try containers from images that many people run: start each, have it do
+what it is for, and say whether it did and how long it took.
+
+    tools/images.py [NAME ...]
+
+The images are Docker's own official images, unchanged, each by its digest
+(`flake.nix`, the packages `image-NAME`); one is fetched from Docker's
+registry when it is first asked for. Run inside `nix develop`, after
+`cargo build --release` in keep/ and `gvisor/build.sh keep/target/tmp/gvisor`
+(or with KEEP_KERNEL set to a container's kernel).
+
+Nothing here reaches out: a container gets no network, or one port of this
+machine's loopback, which is asked from here. What is printed is a table
+for docs/IMAGES.md. The exit status is 0 if every check held.
+"""
+import contextlib
+import os
+import pathlib
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+KEEP = ROOT / "keep" / "target" / "release" / "keep"
+KERNEL = os.environ.get("KEEP_KERNEL") or str(ROOT / "keep" / "target" / "tmp" / "gvisor" / "kernel")
+
+
+def image(name: str) -> str:
+    """The file of the image `name`, fetched if it is not there yet."""
+    out = subprocess.run(
+        ["nix", "build", f".#image-{name}", "--no-link", "--print-out-paths"],
+        cwd=ROOT, capture_output=True, text=True)
+    if out.returncode != 0:
+        raise RuntimeError(out.stderr.strip().splitlines()[-1])
+    return out.stdout.strip()
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def run(name: str, command: list[str], options: tuple[str, ...] = (), limit: int = 180):
+    """A container that runs one command: what it wrote, and the seconds."""
+    start = time.monotonic()
+    done = subprocess.run(
+        [str(KEEP), "run", "--kernel", KERNEL, "--network", "none", *options, image(name), *command],
+        capture_output=True, text=True, timeout=limit, stdin=subprocess.DEVNULL)
+    seconds = time.monotonic() - start
+    if done.returncode != 0:
+        raise RuntimeError(f"status {done.returncode}: {(done.stderr or done.stdout).strip()[-200:]}")
+    return done.stdout, seconds
+
+
+class Serving:
+    """A container that stays, to be asked things while it runs."""
+
+    def __init__(self, name: str, options: tuple[str, ...] = (), command: tuple[str, ...] = ()):
+        self.name = f"survey-{name}-{os.getpid()}"
+        self.log = tempfile.TemporaryFile()
+        self.start = time.monotonic()
+        self.process = subprocess.Popen(
+            [str(KEEP), "run", "--kernel", KERNEL, "--name", self.name, *options, image(name), *command],
+            stdout=self.log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+
+    def said(self) -> str:
+        self.log.seek(0)
+        return self.log.read().decode(errors="replace")
+
+    def wait_for(self, ready, limit: int = 180) -> float:
+        """Wait until `ready()` holds: the seconds since the start."""
+        while time.monotonic() - self.start < limit:
+            if self.process.poll() is not None:
+                raise RuntimeError(f"ended with status {self.process.returncode}: {self.said().strip()[-300:]}")
+            with contextlib.suppress(Exception):
+                if ready():
+                    return time.monotonic() - self.start
+            time.sleep(0.1)
+        raise RuntimeError(f"not ready after {limit} s: {self.said().strip()[-300:]}")
+
+    def exec(self, *command: str, limit: int = 120) -> tuple[str, float]:
+        """A second command in the container: what it wrote, and the seconds."""
+        start = time.monotonic()
+        done = subprocess.run([str(KEEP), "exec", self.name, *command],
+                              capture_output=True, text=True, timeout=limit, stdin=subprocess.DEVNULL)
+        if done.returncode != 0:
+            raise RuntimeError(f"{command[0]}: status {done.returncode}: {(done.stderr or done.stdout).strip()[-200:]}")
+        return done.stdout, time.monotonic() - start
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        if self.process.poll() is None:
+            self.process.send_signal(signal.SIGTERM)
+            try:
+                self.process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+        self.log.close()
+
+
+def expect(got: str, wanted: str) -> None:
+    if wanted not in got:
+        raise RuntimeError(f"no {wanted!r} in {got.strip()[-200:]!r}")
+
+
+def fetch(port: int) -> str:
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as page:
+        return page.read().decode(errors="replace")
+
+
+# Each check gives rows of (what was done, seconds).
+
+def ubuntu():
+    out, s = run("ubuntu", ["bash", "-c", "echo $BASH_VERSION; . /etc/os-release; echo $NAME; ls /usr/bin | wc -l"])
+    expect(out, "Ubuntu")
+    yield "a shell script", s
+
+
+def debian():
+    out, s = run("debian", ["sh", "-c", "cat /etc/debian_version; dpkg -l | grep -c '^ii'"])
+    expect(out, "12.")
+    yield "a shell script that lists the packages", s
+
+
+PYTHON = """
+import hashlib, json, sqlite3, threading, zlib
+db = sqlite3.connect(":memory:")
+db.execute("create table t(i)")
+db.executemany("insert into t values (?)", [(i,) for i in range(10000)])
+total = db.execute("select sum(i) from t").fetchone()[0]
+sums = []
+threads = [threading.Thread(target=lambda n=n: sums.append(sum(range(n)))) for n in (1000, 2000)]
+[t.start() for t in threads]; [t.join() for t in threads]
+text = json.dumps({"total": total, "sums": sorted(sums)})
+print(text, hashlib.sha256(text.encode()).hexdigest()[:16], zlib.crc32(text.encode()))
+"""
+
+
+def python():
+    out, s = run("python", ["python", "-c", "print('hello')"])
+    expect(out, "hello")
+    yield "`print('hello')`", s
+    out, s = run("python", ["python", "-c", PYTHON])
+    expect(out, '{"total": 49995000, "sums": [499500, 1999000]} ')
+    yield "sqlite, threads, json, sha256 and crc32 in one script", s
+    out, s = run("python", ["python", "-c", "print(sum(i * i for i in range(1000000)))"])
+    expect(out, "333332833333500000")
+    yield "a loop of a million steps", s
+
+
+NODE = """
+const crypto = require('crypto');
+let sum = 0;
+for (let i = 0; i < 3000000; i++) sum += i % 7;
+const text = JSON.stringify({sum, list: [3, 1, 2].sort(), root: Math.sqrt(2)});
+console.log(text, crypto.createHash('sha256').update(text).digest('hex').slice(0, 16));
+"""
+
+
+def node():
+    out, s = run("node", ["node", "-e", "console.log('hello')"])
+    expect(out, "hello")
+    yield "`console.log('hello')`", s
+    out, s = run("node", ["node", "-e", NODE])
+    expect(out, '{"sum":8999994,"list":[1,2,3],"root":1.4142135623730951} ')
+    yield "a loop of three million steps, JSON and sha256", s
+
+
+def web(name: str, wanted: str):
+    port = free_port()
+    with Serving(name, ("--publish", f"{port}:80")) as server:
+        yield "start, until it answers on its port", server.wait_for(lambda: wanted in fetch(port))
+        start = time.monotonic()
+        for _ in range(100):
+            expect(fetch(port), wanted)
+        yield "100 requests for its page, one after another", time.monotonic() - start
+
+
+def nginx():
+    yield from web("nginx", "Welcome to nginx!")
+
+
+def httpd():
+    yield from web("httpd", "It works!")
+
+
+def redis():
+    with Serving("redis", ("--network", "none")) as server:
+        yield "start, until it answers `redis-cli ping`", server.wait_for(lambda: "PONG" in server.exec("redis-cli", "ping")[0])
+        expect(server.exec("redis-cli", "set", "greeting", "hello")[0], "OK")
+        expect(server.exec("redis-cli", "get", "greeting")[0], "hello")
+        out, s = server.exec("redis-cli", "eval",
+                             "for i = 1, 100000 do redis.call('incr', 'n') end return redis.call('get', 'n')", "0")
+        expect(out, "100000")
+        yield "100000 increments in one script", s
+
+
+def memcached():
+    port = free_port()
+
+    def ask(what: bytes) -> bytes:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+            s.sendall(what)
+            return s.recv(4096)
+
+    with Serving("memcached", ("--publish", f"{port}:11211")) as server:
+        yield "start, until it answers on its port", server.wait_for(lambda: b"VERSION" in ask(b"version\r\n"))
+        start = time.monotonic()
+        for i in range(100):
+            if ask(f"set k{i} 0 0 5\r\nhello\r\nget k{i}\r\n".encode()) != f"STORED\r\nVALUE k{i} 0 5\r\nhello\r\nEND\r\n".encode():
+                raise RuntimeError("a value did not come back as it was stored")
+        yield "100 values stored and read back", time.monotonic() - start
+
+
+SQL = "create table t(i int); insert into t select {series}; select sum(i), count(*) from t"
+
+
+def postgres():
+    with Serving("postgres", ("--network", "none", "--env", "POSTGRES_PASSWORD=secret")) as server:
+        # It starts twice: once to set the database up, and then for good.
+        yield "start, with a new database set up", server.wait_for(
+            lambda: server.said().count("database system is ready to accept connections") >= 2)
+        out, s = server.exec("psql", "-U", "postgres", "-c",
+                             SQL.format(series="generate_series(1, 100000)"))
+        expect(out, "5000050000 | 100000")
+        yield "a table of 100000 rows made and summed", s
+
+
+def mariadb():
+    # It reserves 128 GiB of address space for its buffer pool if it is not
+    # told otherwise. A process here has 4 GiB.
+    with Serving("mariadb", ("--network", "none", "--env", "MARIADB_ROOT_PASSWORD=secret"),
+                 ("--innodb-buffer-pool-size-max=128m",)) as server:
+        yield "start, with a new database set up", server.wait_for(
+            lambda: server.said().count("ready for connections") >= 2)
+        out, s = server.exec("mariadb", "-uroot", "-psecret", "-e",
+                             "create database d; use d; " + SQL.format(series="seq from seq_1_to_100000"))
+        expect(out, "5000050000\t100000")
+        yield "a table of 100000 rows made and summed", s
+
+
+CHECKS = [ubuntu, debian, nginx, httpd, redis, memcached, postgres, mariadb, python, node]
+
+
+def main() -> int:
+    wanted = sys.argv[1:]
+    failed = 0
+    print("| Image | What it did | Seconds |")
+    print("|---|---|---|")
+    for check in CHECKS:
+        name = check.__name__
+        if wanted and name not in wanted:
+            continue
+        try:
+            for what, seconds in check():
+                print(f"| `{name}` | {what} | {seconds:.2f} |")
+                sys.stdout.flush()
+        except Exception as error:  # A check that fails is a row of the table.
+            failed += 1
+            print(f"| `{name}` | **failed**: {' '.join(str(error).split())[:300]} | |")
+            sys.stdout.flush()
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

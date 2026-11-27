@@ -576,6 +576,9 @@ fn scalar<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
             10 => put(cpu, rd, round(a, 2)),
             11 => put(cpu, rd, round(a, 3)),
             12 => put(cpu, rd, round(a, 4)),
+            // frintx, frinti: as the machine is set to round, which is
+            // to the nearest
+            14 | 15 => put(cpu, rd, round(a, 0)),
             _ => None,
         };
     }
@@ -1224,6 +1227,41 @@ fn vector<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
         }
         return cpu.set_vec(rd, r, bytes);
     }
+    // One 64-bit lane against zero, and abs and neg of it: cmgt, cmge,
+    // cmeq, cmle, cmlt, abs, neg dd, dn
+    if w & 0xDF3E_0C00 == 0x5E20_0800 && fld(w, 22, 2) == 3 {
+        let x = cpu.v(rn)? as u64;
+        let sx = x as i64;
+        let all = |c: bool| if c { u64::MAX } else { 0 };
+        let v = match (fld(w, 12, 5), u) {
+            (0b01000, false) => all(sx > 0),
+            (0b01000, true) => all(sx >= 0),
+            (0b01001, false) => all(x == 0),
+            (0b01001, true) => all(sx <= 0),
+            (0b01010, false) => all(sx < 0),
+            (0b01011, false) => sx.wrapping_abs() as u64,
+            (0b01011, true) => sx.wrapping_neg() as u64,
+            _ => return None,
+        };
+        return cpu.set_v(rd, v as u128);
+    }
+    // Two 64-bit lanes compared: cmgt, cmhi, cmge, cmhs, cmtst, cmeq dd,
+    // dn, dm
+    if w & 0xDF20_0400 == 0x5E20_0400
+        && fld(w, 22, 2) == 3
+        && matches!(fld(w, 11, 5), 0b00110 | 0b00111 | 0b10001)
+    {
+        let (x, y) = (cpu.v(rn)? as u64, cpu.v(rm)? as u64);
+        let holds = match (fld(w, 11, 5), u) {
+            (0b00110, false) => (x as i64) > (y as i64),
+            (0b00110, true) => x > y,
+            (0b00111, false) => (x as i64) >= (y as i64),
+            (0b00111, true) => x >= y,
+            (_, false) => x & y != 0,
+            (_, true) => x == y,
+        };
+        return cpu.set_v(rd, if holds { u64::MAX as u128 } else { 0 });
+    }
     // The same on one 64-bit lane: add, sub dd, dn, dm
     if w & 0xDF20_FC00 == 0x5E20_8400 && fld(w, 22, 2) == 3 {
         let (x, y) = (cpu.v(rn)? as u64, cpu.v(rm)? as u64);
@@ -1357,6 +1395,48 @@ fn vector<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
             _ => return None,
         };
         return cpu.set_v(rd, (sum & ones(out)) as u128);
+    }
+    // scvtf, ucvtf, fcvtzs, fcvtzu with a number of fraction bits: an
+    // integer taken as so many bits behind the point, lane by lane, or the
+    // lowest lane alone with bit 28. Lanes of 32 or 64 bits.
+    if w & 0x8F80_0400 == 0x0F00_0400 && matches!(fld(w, 11, 5), 0b11100 | 0b11111) {
+        let scalar = fld(w, 28, 1) == 1;
+        let (immh, to_float) = (fld(w, 19, 4), fld(w, 11, 5) == 0b11100);
+        let size = match immh {
+            8..=15 => 8,
+            4..=7 => 4,
+            _ => return None,
+        };
+        let fraction = 16 * size as i32 - fld(w, 16, 7) as i32;
+        let lanes = if scalar { 1 } else { bytes / size };
+        if scalar && fld(w, 30, 1) == 0 || !scalar && lanes == 1 {
+            return None;
+        }
+        // Two to the power of the fraction bits, and one over it: both
+        // are doubles exactly, and so is a product with either.
+        let up = f64::from_bits(((1023 + fraction) as u64) << 52);
+        let down = f64::from_bits(((1023 - fraction) as u64) << 52);
+        let a = cpu.vec(rn)?;
+        let mut r = [0u8; 16];
+        for i in 0..lanes {
+            let x = lane(&a, size, i);
+            let v = match (to_float, size, u) {
+                (true, 8, false) => (x as i64 as f64 * down).to_bits(),
+                (true, 8, true) => (x as f64 * down).to_bits(),
+                (true, _, false) => ((x as u32 as i32 as f32) * down as f32).to_bits() as u64,
+                (true, _, true) => ((x as u32 as f32) * down as f32).to_bits() as u64,
+                (false, 8, false) => (f64::from_bits(x) * up) as i64 as u64,
+                (false, 8, true) => (f64::from_bits(x) * up) as u64,
+                (false, _, false) => (f32::from_bits(x as u32) * up as f32) as i32 as u32 as u64,
+                (false, _, true) => (f32::from_bits(x as u32) * up as f32) as u32 as u64,
+            };
+            set_lane(&mut r, size, i, v);
+        }
+        return if scalar {
+            cpu.set_vec(rd, r, size)
+        } else {
+            cpu.set_vec(rd, r, bytes)
+        };
     }
     // Shifts by a constant: shl, sli, sshr, ushr, sri. With bit 28, the
     // same for the lowest 64 bits alone.
@@ -1751,10 +1831,47 @@ fn structure<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
     Some(())
 }
 
+/// crc32b, crc32h, crc32w, crc32x and the four of crc32c: the checksum in
+/// one general register, carried on over the lowest 1, 2, 4 or 8 bytes of
+/// another. Bit by bit, lowest first, with the polynomial turned round.
+fn checksum<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
+    let (rd, rn, rm) = (fld(w, 0, 5), fld(w, 5, 5), fld(w, 16, 5));
+    let size = fld(w, 10, 2);
+    if (fld(w, 31, 1) == 1) != (size == 3) {
+        return None;
+    }
+    let polynomial: u32 = if fld(w, 12, 1) == 1 {
+        0x82F6_3B78
+    } else {
+        0xEDB8_8320
+    };
+    let mut sum = cpu.x(rn, R31::Zr)? as u32;
+    let data = cpu.x(rm, R31::Zr)?;
+    for i in 0..1u32 << size {
+        sum ^= (data >> (8 * i)) as u8 as u32;
+        for _ in 0..8 {
+            sum = if sum & 1 != 0 {
+                sum >> 1 ^ polynomial
+            } else {
+                sum >> 1
+            };
+        }
+    }
+    cpu.set_x(rd, R31::Zr, sum as u64)
+}
+
+/// Is `w` one of the checksum instructions?
+pub fn is_checksum(w: u32) -> bool {
+    w & 0x7FE0_E000 == 0x1AC0_4000
+}
+
 /// Emulate the guest instruction `w` on the guest thread in the context
 /// block.
 pub fn emulate<H: Host>(gate: &mut Gate<H>, w: u32) -> Result<(), Trouble> {
     let mut cpu = Cpu { gate, fault: None };
+    if is_checksum(w) {
+        return checksum(&mut cpu, w).ok_or(Trouble::Unknown);
+    }
     // Scalar floating point: 0 0 0 1 1 1 1 0 in bits 31 to 24, bit 30 free
     // for the conversions.
     let done = if (w & 0x5F00_0000 == 0x1E00_0000 && fld(w, 21, 1) == 1)

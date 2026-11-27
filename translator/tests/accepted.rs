@@ -17,7 +17,7 @@ impl XorShift {
 }
 
 /// Encodings the translator handles: (bits that are fixed, their values).
-const PATTERNS: [(u32, u32); 55] = [
+const PATTERNS: [(u32, u32); 58] = [
     (0xFFC0_0000, 0x6940_0000), // ldpsw
     (0xFFDF_FFE0, 0xD51B_4200), // mrs, msr of the flags
     (0x5F20_0C00, 0x1E20_0800), // floating-point arithmetic with two sources
@@ -72,6 +72,9 @@ const PATTERNS: [(u32, u32); 55] = [
     (0xFE00_0000, 0x3400_0000), // cbz, cbnz, 32-bit
     (0xFF9F_FC1F, 0xD61F_0000), // br, blr, ret
     (0xFFE0_001F, 0xD400_0001), // svc
+    (0x7FE0_E000, 0x1AC0_4000), // crc32, crc32c
+    (0xFFFF_FFE0, 0xD53B_0020), // mrs ctr_el0
+    (0xFFFF_F0E0, 0xD50B_7020), // dc, ic for a line of a cache
     (0x0000_0000, 0x0000_0000), // anything
 ];
 
