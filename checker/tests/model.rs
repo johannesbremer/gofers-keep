@@ -27,7 +27,7 @@ impl XorShift {
 }
 
 /// (name, mask, value) of each whitelist case, as in `decode`.
-const PATTERNS: [(&str, u32, u32); 64] = [
+const PATTERNS: [(&str, u32, u32); 65] = [
     ("add uxtw", 0xFFE0E000, 0x8B204000),
     ("ldr/str imm", 0x3F000000, 0x39000000),
     ("ldr/str uxtw", 0x3F20FC00, 0x38204800),
@@ -54,6 +54,9 @@ const PATTERNS: [(&str, u32, u32); 64] = [
     ("multiply", 0x7F000000, 0x1B000000),
     ("tbz/tbnz", 0x7E000000, 0x36000000),
     ("add/sub extended", 0x1FE00000, 0x0B200000),
+    // The 64-bit add with any extend and no shift: what the guard is
+    // with one extend, and is not with the others.
+    ("add extended", 0xFFE01C00, 0x8B200000),
     ("add/sub with carry", 0x1FE0FC00, 0x1A000000),
     ("conditional compare", 0x3FE00410, 0x3A400000),
     ("extract", 0x7F800000, 0x13800000),
