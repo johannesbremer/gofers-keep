@@ -55,6 +55,21 @@ fn the_c_library_computes_what_it_should() {
     assert_eq!(run("mtest"), (Some(0), expected.into(), String::new()));
 }
 
+/// Exclusive loads and stores of pairs: four threads add to a counter of
+/// 128 bits, none of their additions is lost, and a store without an open
+/// pair does not go through.
+#[test]
+fn exclusive_pairs_are_atomic() {
+    assert_eq!(
+        run("pairs"),
+        (
+            Some(0),
+            "pairs: 8 13497, a store without a pair failed\n".into(),
+            String::new()
+        )
+    );
+}
+
 /// SIMD and floating-point instructions: structure loads and stores, single
 /// lanes, the registers across a system call and across an instruction the
 /// supervisor emulates, and scalar floating point. The program compares

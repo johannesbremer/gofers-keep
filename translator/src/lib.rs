@@ -1230,6 +1230,57 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         }
         return true;
     }
+    // ldxp, ldaxp xt, xt2, [xn]: two registers, and the pair open.
+    if w & 0xBFFF_0000 == 0x887F_0000 {
+        let size = 2 + fld(w, 30, 1);
+        let rt2 = fld(w, 10, 5);
+        let b = o.base(rn, T1);
+        o.guard(b);
+        // The two halves lie on one page: the address is aligned to their
+        // size together, or the CPU refuses it.
+        o.access(Kind::Load, size, rd, RA, 0);
+        o.access(Kind::Load, size, rt2, RA, 1 << size);
+        o.mov_imm(T0, u64::MAX);
+        o.store_ctx(T0, CTX_EXCL);
+        return true;
+    }
+    // stxp, stlxp ws, xt, xt2, [xn]: both halves stored if the pair is
+    // open, as stxr does with one.
+    if w & 0xBFE0_0000 == 0x8820_0000 {
+        let size = 2 + fld(w, 30, 1);
+        let rt2 = fld(w, 10, 5);
+        let b = o.base(rn, T1);
+        o.guard(b);
+        for (half, t) in [(0, rd), (1, rt2)] {
+            let at = half << 10;
+            let load = 0x3940_0000 | size << 30 | at | RA << 5 | T1;
+            let t = o.read31(t, R31::Zr, T0);
+            o.emit(load);
+            if t == 31 {
+                // mov x16, x17
+                o.emit(0xAA00_03E0 | T1 << 16 | T0);
+            } else {
+                // eor x16, xt, x17
+                o.emit(0xCA00_0000 | T1 << 16 | t << 5 | T0);
+            }
+            o.load_ctx(T1, CTX_EXCL);
+            // and x16, x16, x17
+            o.emit(0x8A00_0000 | T1 << 16 | T0 << 5 | T0);
+            o.emit(load);
+            // eor x16, x16, x17
+            o.emit(0xCA00_0000 | T1 << 16 | T0 << 5 | T0);
+            o.emit(0x3900_0000 | size << 30 | at | RA << 5 | T0);
+        }
+        o.load_ctx(T1, CTX_EXCL);
+        o.store_ctx(31, CTX_EXCL);
+        let ws = rm;
+        if ws != 31 {
+            let d = o.dest(ws, R31::Zr);
+            o.add_imm(d, T1, 1);
+            o.finish(ws, R31::Zr);
+        }
+        return true;
+    }
     // clrex: no exclusive load is open any more.
     if w & 0xFFFF_F0FF == 0xD503_305F {
         o.store_ctx(31, CTX_EXCL);
