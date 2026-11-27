@@ -147,6 +147,9 @@ func main() {
 	// account of memory.
 	check("random numbers", rand.Init())
 	check("the account of memory", usage.Init())
+	// What the CPU has, as the host tells it (/proc/self/auxv): the kernel
+	// passes it on to its applications.
+	cpuid.Initialize()
 
 	// The platform, the kernel and its memory.
 	constructor, err := platform.Lookup("keep")

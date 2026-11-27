@@ -196,6 +196,18 @@ fn an_alpine_container() {
     );
 }
 
+/// A container is told that the CPU has floating point, SIMD, AES,
+/// polynomial multiplication and SHA, whose instructions run as they are,
+/// and nothing else: libraries for cryptography take them.
+#[test]
+fn a_container_knows_what_the_cpu_has() {
+    let alpine = pinned("IMAGE_ALPINE");
+    assert_eq!(
+        shell(&alpine, "grep -m1 Features /proc/cpuinfo"),
+        "Features\t\t: fp asimd aes pmull sha1 sha2 sha3 sha512\n"
+    );
+}
+
 /// A busybox container, built against glibc, whose string routines are
 /// vector instructions.
 #[test]

@@ -165,8 +165,8 @@ fn initial_stack<H: Host>(
         words.push(string(gate, e)?);
     }
     words.push(0);
-    // The auxiliary vector: AT_PAGESZ, AT_RANDOM, AT_NULL.
-    words.extend([6, page, 25, random, 0, 0]);
+    // The auxiliary vector: AT_HWCAP, AT_PAGESZ, AT_RANDOM, AT_NULL.
+    words.extend([16, crate::HWCAP, 6, page, 25, random, 0, 0]);
     let sp = top.checked_sub(8 * words.len() as u64)? / 16 * 16;
     if sp < STACK_TOP - STACK_SIZE {
         return None;

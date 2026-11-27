@@ -193,12 +193,36 @@ const IMAGE: &[u8] = b"/image";
 /// The files there are. A program reads a few entries of `/proc` and `/sys`
 /// when it starts; these are the answers of a small, plain Linux machine.
 /// They are part of the supervisor: no file of the host is behind them.
-const FILES: [(&str, &[u8]); 2] = [
+const FILES: [(&str, &[u8]); 3] = [
     // The lowest address a program may map.
     ("/proc/sys/vm/mmap_min_addr", b"65536\n"),
     // How eagerly the kernel hands out memory it may not have: as asked.
     ("/proc/sys/vm/overcommit_memory", b"0\n"),
+    // The program's auxiliary vector, as far as a program looks for it
+    // here: what the CPU has (a container's kernel takes that from here
+    // and tells its applications).
+    ("/proc/self/auxv", &AUXV),
 ];
+
+/// What the guest is told the CPU has (`AT_HWCAP`): floating point and
+/// SIMD, AES, polynomial multiplication, SHA-1, SHA-256, SHA-3 and SHA-512.
+/// Their instructions are on the checker's whitelist and run as they are.
+/// Not the checksums (CRC32), which the supervisor emulates, nor anything
+/// else.
+pub const HWCAP: u64 = 1 << 0 | 1 << 1 | 1 << 3 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 17 | 1 << 21;
+
+/// `/proc/self/auxv`: `AT_HWCAP`, `AT_NULL`.
+const AUXV: [u8; 32] = {
+    let mut a = [0u8; 32];
+    let hw = HWCAP.to_le_bytes();
+    a[0] = 16;
+    let mut i = 0;
+    while i < 8 {
+        a[8 + i] = hw[i];
+        i += 1;
+    }
+    a
+};
 
 impl Outcome {
     /// `v` in place of 0, for a call that worked.
