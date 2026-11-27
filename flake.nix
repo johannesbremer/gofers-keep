@@ -11,7 +11,8 @@
   #   * gVisor's source, at one commit of its `go` branch, and the Go
   #     modules it needs;
   #   * three images from Docker's registry, by digest, to start
-  #     containers from in tests.
+  #     containers from in tests, and ten more that many people run, which
+  #     are fetched only when they are asked for.
   # Lean libraries (Aeneas's own, Mathlib, the Arm64 verification engine)
   # are fetched by Lake and pinned by commit in the lake-manifest.json files.
   inputs = {
@@ -63,8 +64,93 @@
         dontFixup = true;
         installPhase = "mkdir -p $out && cp -R . $out/";
       };
+      # Images for arm64 Linux as the registry has them, each by its
+      # digest: files of the format `docker save` writes. Get digest and
+      # hash with `nix run nixpkgs#nix-prefetch-docker -- --image-name
+      # NAME --image-tag TAG --arch arm64 --os linux`.
+      imageFor = pkgs: { name, tag, digest, hash }: pkgs.dockerTools.pullImage {
+        imageName = name;
+        imageDigest = digest;
+        inherit hash;
+        finalImageName = name;
+        finalImageTag = tag;
+        os = "linux";
+        arch = "arm64";
+      };
+      # Images that many people run, to try containers on
+      # (`tools/images.py`). Docker's own official images, each by its
+      # digest. They are not part of the environment: one is fetched when
+      # it is asked for, with `nix build .#image-NAME`.
+      popular = {
+        ubuntu = {
+          name = "ubuntu";
+          tag = "24.04";
+          digest = "sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b";
+          hash = "sha256-V88+kxgi5eAjRsEEWb45AMEvb5z8x8tPQStuBsknmYI=";
+        };
+        debian = {
+          name = "debian";
+          tag = "bookworm-slim";
+          digest = "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e";
+          hash = "sha256-/OSU9odfwIh2SWIYPwJVnNKDKgVXV4bz/XVWxEA5Om4=";
+        };
+        nginx = {
+          name = "nginx";
+          tag = "stable";
+          digest = "sha256:755983e0e0e568e4c86297cc91485d7a6f9fb73e42d8a19cdba3eac9e8b8cfc9";
+          hash = "sha256-IPpho3SdsseoW8NG7s2q3SaaqQGAApHpfSi0SKsDeKc=";
+        };
+        httpd = {
+          name = "httpd";
+          tag = "2.4";
+          digest = "sha256:eef26a140e2817b6d9fa9b9eba883eb79b5a40032ca988503c8f7e40f90d0959";
+          hash = "sha256-G2Uemty3EURkV9OzjiWmDfmvoLi6by0FoIV+ca0Dcds=";
+        };
+        redis = {
+          name = "redis";
+          tag = "7";
+          digest = "sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738";
+          hash = "sha256-51pABa2QCowNbomGQYxquHwirpq+en+82/+k28nkOss=";
+        };
+        memcached = {
+          name = "memcached";
+          tag = "1.6";
+          digest = "sha256:6b0fd5e4e0d5cce66bb9262363324e35fa3873866aa6f6f8f31acb4a10934923";
+          hash = "sha256-fZvzkR0HXCgxnaXUHHbgRanbHN6TxfQUbTBALsX9HaE=";
+        };
+        postgres = {
+          name = "postgres";
+          tag = "16";
+          digest = "sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a";
+          hash = "sha256-w8EMQqfA5i0xOeTuXMe7ZXvMDsEwlVb6mnUa32m42KM=";
+        };
+        mariadb = {
+          name = "mariadb";
+          tag = "11";
+          digest = "sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc";
+          hash = "sha256-Q9Cm9ZNaHpUZCJVBgWVVZBTt1ymOpE3w6VC30LOksmw=";
+        };
+        python = {
+          name = "python";
+          tag = "3.12-slim";
+          digest = "sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b";
+          hash = "sha256-8EDf6i6vS5mRa6m/IwQ9bEMU3E57NKwMwMhsxXlsPQo=";
+        };
+        node = {
+          name = "node";
+          tag = "22-slim";
+          digest = "sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb";
+          hash = "sha256-b7zU1nc3ct8sVx9bk5eVbzTfgt/cZ/I91ak2rFqVOng=";
+        };
+      };
     in
     {
+      packages = forAllSystems (system:
+        let pkgs = import nixpkgs { inherit system; };
+        in nixpkgs.lib.mapAttrs' (name: spec: {
+          name = "image-${name}";
+          value = imageFor pkgs spec;
+        }) popular);
       devShells = forAllSystems (system:
         let
           pkgs = import nixpkgs { inherit system; };
@@ -84,19 +170,7 @@
             src = gvisor;
             vendorHash = "sha256-Hk9wHVoaRmYXsKZNa7hy+Alstf6iUCP8zccZO4MKfjc=";
           }).goModules;
-          # Images for arm64 Linux as the registry has them, each by its
-          # digest: files of the format `docker save` writes. Get digest and
-          # hash with `nix run nixpkgs#nix-prefetch-docker -- --image-name
-          # NAME --image-tag TAG --arch arm64 --os linux`.
-          image = { name, tag, digest, hash }: pkgs.dockerTools.pullImage {
-            imageName = name;
-            imageDigest = digest;
-            inherit hash;
-            finalImageName = name;
-            finalImageTag = tag;
-            os = "linux";
-            arch = "arm64";
-          };
+          image = imageFor pkgs;
         in
         {
           default = pkgs.mkShell {

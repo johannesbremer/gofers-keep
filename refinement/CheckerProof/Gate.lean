@@ -590,8 +590,9 @@ theorem new_object_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi
 byte and no permission, whatever object, offset and access it is asked
 for. Of its table it writes the pages of the range only. On the account
 it changes neither the limit nor the mark of another object, the mark of
-this object does not go down and, if it mapped, reaches the last page that
-was asked for; it does not pass the limit; and what it takes and gives
+this object does not go down and, if it mapped, every byte of the object
+that was asked for lies in a page that is counted; it does not pass the
+limit; and what it takes and gives
 back is the pages by which the mark went up, and the pages that were the
 tenant's own and are no longer. -/
 theorem map_object_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
@@ -607,7 +608,7 @@ theorem map_object_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi
         (∀ j, j ≠ obj.val → (acct g'.host).marks.val[j]! = (acct g.host).marks.val[j]!) ∧
         ((acct g.host).marks.val[obj.val]!).val ≤ ((acct g'.host).marks.val[obj.val]!).val ∧
         (b = true →
-          (off.val + len.val) / 16384 ≤ ((acct g'.host).marks.val[obj.val]!).val) ∧
+          off.val + len.val ≤ 16384 * ((acct g'.host).marks.val[obj.val]!).val) ∧
         (InLimit (acct g.host) → InLimit (acct g'.host)) ∧
         (owned g.own.val ≤ (acct g.host).used.val →
           (acct g'.host).used.val + owned g.own.val +
@@ -632,6 +633,7 @@ theorem map_object_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi
   have hle : lo.val ≤ hi.val := by omega
   have hlen : hi.val ≤ g.own.length := by scalar_tac
   have hob : obj.val < 256 := by scalar_tac
+  have how : off.val % 16384 = 0 := by simp_all
   step with hok.account_eq g.host as ⟨a, back, eacc, hmemb⟩
   step as ⟨i6, hi6⟩
   step as ⟨i7, hi7⟩
