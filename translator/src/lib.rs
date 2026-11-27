@@ -261,55 +261,6 @@ fn vscale(w: u32) -> u32 {
     }
 }
 
-/// The 64-bit pattern that `movi`, `mvni` or `fmov` with these fields puts
-/// into each half of a SIMD register, or `None` for the forms not known
-/// here. Public for the test that compares it with the machine.
-pub fn simd_imm(op: u32, cmode: u32, imm8: u64) -> Option<u64> {
-    let replicate = |v: u64, bits: u32| {
-        let mut r = 0;
-        let mut i = 0;
-        while i < 64 {
-            r |= (v & ((1u64 << bits) - 1)) << i;
-            i += bits;
-        }
-        r
-    };
-    let value = match cmode {
-        // 32-bit elements, the byte shifted left by 0, 8, 16 or 24
-        0 | 2 | 4 | 6 => replicate(imm8 << (8 * (cmode / 2)), 32),
-        // 16-bit elements, the byte shifted left by 0 or 8
-        8 | 10 => replicate(imm8 << (8 * ((cmode - 8) / 2)), 16),
-        // 32-bit elements, the byte shifted left with ones shifted in
-        12 => replicate(imm8 << 8 | 0xFF, 32),
-        13 => replicate(imm8 << 16 | 0xFFFF, 32),
-        // bytes, or with op one byte of ones or zeros for each bit
-        14 if op == 0 => return Some(replicate(imm8, 8)),
-        14 => {
-            let mut r = 0;
-            for bit in 0..8 {
-                if imm8 >> bit & 1 == 1 {
-                    r |= 0xFFu64 << (8 * bit);
-                }
-            }
-            return Some(r);
-        }
-        // fmov: a floating-point number in every element, single or with
-        // op double: a sign, three bits of exponent and four of fraction
-        15 => {
-            let (sign, b6, rest) = (imm8 >> 7 & 1, imm8 >> 6 & 1, imm8 & 0x3F);
-            return Some(if op == 0 {
-                let exponent = (1 - b6) << 7 | (b6 * 0x1F) << 2 | rest >> 4;
-                replicate(sign << 31 | exponent << 23 | (rest & 15) << 19, 32)
-            } else {
-                let exponent = (1 - b6) << 10 | (b6 * 0xFF) << 2 | rest >> 4;
-                sign << 63 | exponent << 52 | (rest & 15) << 48
-            });
-        }
-        _ => return None,
-    };
-    Some(if op == 1 { !value } else { value })
-}
-
 /// What a register field of value 31 means in an instruction.
 #[derive(Clone, Copy, PartialEq)]
 enum R31 {
