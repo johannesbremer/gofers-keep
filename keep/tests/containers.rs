@@ -84,6 +84,19 @@ fn shell(image: &str, script: &str) -> String {
     out
 }
 
+/// A process of a container that writes machine code and runs it gets the
+/// new code when it writes other code in the same place.
+#[test]
+fn a_process_that_writes_code_anew_runs_the_new_code() {
+    let (code, out, err) = container(guest_image(), &["/bin/rewrites"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    assert_eq!(
+        out,
+        "first: 50000\nwritten anew: 150000\nmapped anew: 5000\n\
+         one calls another: 50050\nthe other written anew: 350050\n"
+    );
+}
+
 /// An image of several layers: a layer changes what the layers below it
 /// hold. It puts a file in the place of a file, of a directory and of a
 /// link, a directory in the place of a file, takes a file and a directory

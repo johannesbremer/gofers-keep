@@ -80,6 +80,17 @@ brk: 1 1 1
     assert_eq!(run("fresh"), (Some(0), expected.into(), String::new()));
 }
 
+/// A program that writes machine code and runs it: when it writes other
+/// code in the same place and says so, or maps the place anew, the new
+/// code runs. Also where a function that stayed as it was calls one that
+/// was written anew.
+#[test]
+fn code_that_is_written_anew_is_what_runs() {
+    let expected = "first: 50000\nwritten anew: 150000\nmapped anew: 5000\n\
+        one calls another: 50050\nthe other written anew: 350050\n";
+    assert_eq!(run("rewrites"), (Some(0), expected.into(), String::new()));
+}
+
 /// The Go runtime: it starts threads, sets up its heap and its signal
 /// handlers, and prints. `println` writes to standard error.
 #[test]
