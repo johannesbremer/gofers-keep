@@ -93,7 +93,7 @@ is older still and not connected to the core.
 | Path | What it is | Status |
 |---|---|---|
 | `sfi/Sfi/Rules.lean`, `Machine.lean` | Toy arm64 machine (15 instruction forms), a checker that judges each instruction on its own, and the proof that checked code stays in its sandbox over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only |
-| `sfi/Sfi/Word.lean`, `WordTest.lean` | The checker on real 32-bit instruction words, for a whitelist of 34 encodings; tested against 81 words from a real assembler | Checked by Lean |
+| `sfi/Sfi/Word.lean`, `WordTest.lean` | The checker on real 32-bit instruction words, for a whitelist of 62 encodings: 34 of integer arithmetic, loads, stores and branches, and 28 of floating point and vectors; tested against 81 words from a real assembler | Checked by Lean |
 | `tools/sfi_mutants.py` | Drops or weakens one checker rule at a time (36 mutants) and expects the proof to fail | All 36 fail |
 | `sfi/CheckerOracle.lean` | The word-level rules compiled to a program | Built by `lake build` |
 | `checker/` | Rust checker: `accepts_word(layout, address, word)`. `no_std`, no `unsafe`. The checker allocates nothing; the gate, in the same crate, allocates one table for each sandbox, a byte for each page of its region | `cargo test` passes |
@@ -101,16 +101,16 @@ is older still and not connected to the core.
 | `refinement/Checker/` | The Rust checker translated to Lean by Aeneas. Generated and checked in | Type-checks; no axioms added |
 | `refinement/CheckerProof/` | Proof that the translated checker never panics and decides as `Sfi.acceptsWord` | Checked by Lean, no `sorry`, same three axioms |
 | `checker/src/policy.rs`, `refinement/CheckerProof/Policy.lean` | The two decisions the host layer makes for a tenant, in the proven crate: what one name of a file is (`one_name`), and where a tenant may connect (`may_connect`). Each is proven to say yes for exactly what is written down in Lean (`IsName`, `MayConnect`), and not to panic | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise); `checker/tests/policy.rs` tries the edges on the compiled code |
-| `tools/checker_mutants.py` | Puts one bug at a time into the checker, the layout constructor, `may_install`, `in_code`, the gate with its count of memory, its memory setup, the account, the check that two sandboxes lie apart and the two decisions of the host layer (174 mutants) and expects both the tests and the proof to fail | All 174 fail both |
-| `sfi-arm64/` | The checker on real instruction words (`Sfi.acceptsWord`) against the Arm64 verification engine: its decoder agrees with the engine's on all 34 whitelist entries, and accepted code stays in its sandbox on the engine's arm64 semantics, over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only (the build fails otherwise) |
+| `tools/checker_mutants.py` | Puts one bug at a time into the checker, the layout constructor, `may_install`, `in_code`, the gate with its count of memory, its memory setup, the account, the check that two sandboxes lie apart and the two decisions of the host layer (179 mutants) and expects both the tests and the proof to fail | All 179 fail both |
+| `sfi-arm64/` | The checker on real instruction words (`Sfi.acceptsWord`) against the Arm64 verification engine: its decoder agrees with the engine's on all 62 whitelist entries, for each floating-point and vector entry every step of the engine on the word leaves memory, `sp` and every general-purpose register but the one the rules know it writes as they were, and the engine executes it (`Vector.lean`), and accepted code stays in its sandbox on the engine's arm64 semantics, over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only (the build fails otherwise) |
 | `refinement/CheckerProof/Arm64.lean` | The two results joined (`rust_run_safe`): confinement on the engine's arm64 semantics for runs in which the nucleus writes a word into the code cache only after the Rust checker returned `true` for it | Checked by Lean in one session with both proofs, no `sorry`, same three axioms (the build fails otherwise) |
 | `checker/src/gate.rs` | The gate. `setup` is the only way to make one: it reserves the region and the code cache, checks where the host put them, and writes the nucleus's page of machine code (the entry code, the way out, the prologue and the start code, 45 words that are constants of this file) and the entry slot. After that the gate is the only way to write to the code cache (`install`, which asks the checker and never touches the entry slot), to the tenant's region (`read`, `write`, `output`), to give the tenant memory and take it away (`map`, `unmap`), to make memory without an address and give it addresses in the region, more than one if asked (`new_object`, `map_object`), to copy bytes of the container's image, of standard input and of the host's random numbers into the region (`read_image`, `input`, `random`), to ask for the time and to let time pass (`clock`, `wait`), to ask for the size of the terminal and for the signals that were sent to `keep` (`terminal`, `signals`), to make a call on the files of the one directory of the host a tenant may be given (`file`) or on its sockets (`net`), and to choose where sandboxed code starts and goes on (`start`, `resume`). Untrusted code holds a gate and has nothing else | `cargo test` passes |
 | `refinement/CheckerProof/Gate.lean` | Proof that whatever is called on the gate, in any order and with any arguments, the invariant of the sandbox proof holds afterwards (`calls_keep`, `start_inv`, `resume_inv`). The host layer behind the gate is an assumption (`HostOk`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
 | `refinement/CheckerProof/Setup.lean` | Proof of the memory setup (`setup_spec`): a gate from `Gate::setup` has a layout of the rules, and memory is as the run theorems assume. `page_words` proves that the 45 words of the Rust constant are the words the machine-code proofs are about. The setup changes no byte that is not one of the new sandbox. What the host layer's calls do during setup is an assumption (`SetupOk`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
 | `refinement/CheckerProof/WholeRun.lean` | One theorem about a whole run (`keep_run`), from a gate that `Gate::setup` made to the return to the host: every state of every run is in sandboxed code with the invariant, stopped there, at the handler, back in the host with its registers, or on the nucleus's page on the way to one of these. For a tenant with several sandboxes: while a run is in one of them the others stay set up, also when the handler calls their gates (`handling_keep`); when the run is back in the host every sandbox can be entered, and the next run is good again, whichever sandbox it is in (`again`); and one more sandbox can be set up between two runs (`grow`) | Checked by Lean in one session with all the proofs it joins, no `sorry`, same three axioms (the build fails otherwise) |
 | `tools/run_mutants.py` | Weakens one assumption of the whole-run theorem at a time, or lets the model of a run do more, or lets the host layer change the account of memory (74 mutants), and expects the proof to fail | All 74 fail |
-| `translator/` | Rewrites guest arm64 code, a block at a time, into code the checker accepts, and makes the stubs that move the guest's registers, stack pointer and flags to the tenant's own memory and back around each entry into the nucleus. Floating-point and SIMD instructions it sends to the supervisor. Untrusted; Rust without `unsafe` and without the standard library | `cargo test` passes: for 200k random guest blocks, and for the stubs, the checker accepts every emitted word |
-| `supervisor/` | Loads the program (ELF reader, initial stack), finds or translates the block for a guest address, emulates the guest's system calls and its floating-point and SIMD instructions, and, for a program that is a kernel of its own, further sandboxes for its applications (`platform.rs`: six calls to get a sandbox, map memory objects into it, and let a thread go on in it until the application makes a system call or faults); it runs the guest's threads one at a time on the sandbox's one host thread, with a clock of its own. Untrusted; Rust without `unsafe` and without the standard library, acts only through the gate | `cargo test` passes (the address space; floating point against the machine's own, 600k cases); also tested through `keep/` |
+| `translator/` | Rewrites guest arm64 code, a block at a time, into code the checker accepts, and makes the stubs that move the guest's registers, stack pointer and flags to the tenant's own memory and back around each entry into the nucleus. Floating-point and SIMD instructions that the checker accepts it emits as they are; loads and stores of SIMD registers, also `ld1` and `st1` of structures, go through general-purpose registers; the rest it sends to the supervisor. Untrusted; Rust without `unsafe` and without the standard library | `cargo test` passes: for 200k random guest blocks, and for the stubs, the checker accepts every emitted word |
+| `supervisor/` | Loads the program (ELF reader, initial stack), finds or translates the block for a guest address, emulates the guest's system calls and the floating-point and SIMD instructions that the checker does not accept, and, for a program that is a kernel of its own, further sandboxes for its applications (`platform.rs`: six calls to get a sandbox, map memory objects into it, and let a thread go on in it until the application makes a system call or faults); it runs the guest's threads one at a time on the sandbox's one host thread, with a clock of its own. Untrusted; Rust without `unsafe` and without the standard library, acts only through the gate | `cargo test` passes (the address space; floating point against the machine's own, 600k cases); also tested through `keep/` |
 | `keep/` | Runs a static arm64 Linux program in the sandbox on macOS on Apple Silicon. What is trusted and not proven is here: the host layer (the host's system calls for memory, output, input, time, files, sockets, the terminal and signals, as the gate asks, and the count of the memory it gave and took for itself; `host.rs`, `heap.rs`, `files.rs`, `net.rs` and `outside.rs`), the share of a processor (`limits.rs`), and outside the sandbox the way in for a second command (`control.rs`, `exec.rs`), the handler the entry code calls, the call of the prologue, and the fault handler. No machine code is written here any more | `cargo test` passes in the debug and the optimised build: twenty-four tests with guest programs pass, thirteen more start containers or gVisor's own program (`tests/containers.rs`), four give a container a directory of the host (`tests/directory.rs`), seven try the limits on memory and processor time (`tests/limits.rs`), six run second commands in containers or play a hostile container to `keep exec` (`tests/exec.rs`), two make the file calls and the socket calls at random, hundreds of thousands of them (`tests/files_random.rs`, `tests/net_random.rs`), one tries the file calls on a real directory (`tests/files.rs`) and one the socket calls on real sockets (`tests/net.rs`), five give a container a network with servers on this machine (`tests/network.rs`), four run a container at a pseudo-terminal or send `keep` signals (`tests/terminal.rs`), and the gate's setup and `install` are tried on real memory |
 | `gvisor/` | The container's kernel. A platform package for gVisor (`overlay/pkg/sentry/platform/keep`, about 250 lines of Go) that asks the supervisor for sandboxes with the six calls of `supervisor/src/platform.rs`; the start of a container (`overlay/runsc/cmd/kernel`, about 2200 lines of Go): gVisor's kernel is set up with gVisor's own network stack, the image is unpacked into a file system in memory, `/proc`, `/sys` and `/dev` are mounted, and the container's command is started as its description and its image say (command and entry point, environment, directory, user, name), with a pseudo-terminal of gVisor's kernel as its terminal if `keep` was started at one, and with a second network stack as the container's gateway, which turns every connection of the container into a socket call; one file of ours in gVisor's package for pseudo-terminals (`overlay/pkg/sentry/fsimpl/devpts/keep.go`, about 40 lines), so that the start-up program can hold a terminal's other end; a patch that gives gVisor a layout for an address space of 4 GiB; and `build.sh`, which puts these into gVisor's source at the commit pinned in `flake.nix` and compiles it. Untrusted, and only ever run inside the sandbox | Containers start from three images of Docker's registry, unchanged (`hello-world`, Alpine, busybox), and from an image of the guest programs, which print in a container what they print alone (`keep/tests/containers.rs`, thirteen tests) |
 | `sfi-arm64/SfiArm64/EntryCode.lean` | The instruction words of the nucleus's page: the entry code (10), the way out (13), the prologue (11) and the start code (8), and the word of the entry slot | Proven equal to the Rust constants the setup writes (`page_words`, `slot_word`) |
@@ -119,7 +119,7 @@ is older still and not connected to the core.
 | `sfi-arm64/SfiArm64/Setup.lean` | The memory setup on the machine's memory (`ready_of_setup`): after the reservations and the three writes, memory has the layout's permissions, an empty code cache with the entry slot, and the page as the proofs above assume it | Checked by Lean, same three axioms (the build fails otherwise) |
 | `refinement/CheckerProof/Entry.lean` | Machine code and Rust in one theorem each: an entry into the nucleus and back keeps the invariant (`gate_entry_inv`), and the start code run with the gate's `start` values reaches a state that satisfies it (`gate_start_inv`) | Checked by Lean in one session with both proofs, same three axioms |
 | `guest/` | Guest programs in arm64 assembly, in C without a C library, in C with musl (`guest/musl/`) and in Go (`guest/go/`), built as static Linux executables by `guest/build.sh` | Built by the tests of `keep/` |
-| `tools/sfi_arm64_mutants.py` | Drops or weakens one checker rule, one whitelist entry or one layout assumption at a time, lets the nucleus do more to memory, puts another instruction into the nucleus's machine code, or assumes less of the handler, the stack and the memory setup (108 mutants), and expects the proof in `sfi-arm64/` to fail | All 108 fail |
+| `tools/sfi_arm64_mutants.py` | Drops or weakens one checker rule, one whitelist entry or one layout assumption at a time, lets the nucleus do more to memory, puts another instruction into the nucleus's machine code, or assumes less of the handler, the stack and the memory setup (129 mutants), and expects the proof in `sfi-arm64/` to fail | All 129 fail |
 | `abi/abi.json` | Machine-readable contract, generated from `CALLS` and checked in | Drift-checked by a test |
 | `contract/` | Rust crate: `CALLS`, table-driven `decode`, `Call`, the `HostAbi` trait, `dispatch` | `cargo test` passes |
 | `contract/tests/isolation.rs` | Toy nucleus fuzzed with 200k random raw calls from other tenants; checks `Inv` and the victim's view after each call | Passes |
@@ -217,7 +217,7 @@ For every address and every 32-bit word, the Rust function does not panic
 and returns what the rules say. `LayoutRel` says the Rust layout has the
 same three numbers as the rules' layout and that the code cache does not
 wrap around the end of the address space. `Sfi.acceptsWord` decodes the word
-with a whitelist of 34 arm64 encodings (`sfi/Sfi/Word.lean`) and applies the
+with a whitelist of 62 arm64 encodings (`sfi/Sfi/Word.lean`) and applies the
 rules to the result.
 
 Two more Rust functions are proven with it (`refinement/CheckerProof/Layout.lean`):
@@ -515,9 +515,9 @@ The table says what the theorem rests on.
 | What counts as one name of a file is decided as it is said: 1 to 255 bytes, no `/` and no zero byte among them, and none of `.`, `..` and `..namedfork`, the last in small or capital letters | `one_name` in `checker/src/policy.rs` | Proven, of the Rust code, in both directions (`one_name_spec`): it says yes for these names and for no others, and does not panic |
 | A call on a tenant's files reaches only what is in the directory that `keep` opened for the tenant: it takes a handle and one name, asks whether it is one before it uses it, never takes a path, and follows no symbolic link, to open, to look, to rename, or to change permission bits or times. A link is read and made as the text it is | `keep/src/files.rs`, about 590 lines with `unsafe`, and macOS's `openat`, `fstatat`, `renameat`, `readlinkat`, `symlinkat`, `fchmodat` and `utimensat`, none of which follows a link as they are called | Assumed, tested (`keep/tests/files.rs`). That macOS does with one name what one expects of one name is assumed too. A tenant puts into its directory what it likes, links that point out of it too: a program of the host that follows links there, or runs files from there, does what the tenant wrote |
 | Of the host's files a tenant gets the bytes of one, its image, as copies in its region | The gate's `read_image`, and the host layer, which opens the image before the tenant starts | Proven, of the Rust code, that the copy goes into the region only (`read_image_spec`); that the host layer reads that file and no other is assumed |
-| The host layer does what the gate asks: reserved region memory cannot be accessed; reserved code memory is zero, executable, and written only through the gate; mapping changes the region only; making a memory object changes no memory that has an address; and a memory object is mapped nowhere but where the gate said | `keep/src/host.rs`, about 640 lines with `unsafe`, on macOS | Assumed (`SetupOk`, `HostOk`), tested. The example host in `refinement/CheckerProof/Example.lean` meets the assumptions, so they do not contradict each other |
+| The host layer does what the gate asks: reserved region memory cannot be accessed; reserved code memory is zero, executable, and written only through the gate, and the CPU runs a word written there no later than the next time sandboxed code runs (`code_written` flushes the instruction cache in batches; until then it may run the word that was there before, which the gate wrote too, or zero); mapping changes the region only; making a memory object changes no memory that has an address; and a memory object is mapped nowhere but where the gate said | `keep/src/host.rs`, about 640 lines with `unsafe`, on macOS | Assumed (`SetupOk`, `HostOk`), tested. The example host in `refinement/CheckerProof/Example.lean` meets the assumptions, so they do not contradict each other |
 | A store to memory that is at more than one place shows at the other places, all of them in the tenant's region | macOS's shared memory, mapped by the host layer where the gate said | Assumed (`Move.share`: while sandboxed code runs, bytes of the region may change in any way) |
-| The handler returns the address the gate's `resume` gave, or 0; keeps `sp` and `x25` to `x28` as the host's calling convention says; and changes the memory the theorem is about only through the gates of the tenant's sandboxes | About ten lines of Rust in `keep/`, compiled, and the supervisor behind them | Assumed (`Handled`; the Rust compiler) |
+| The handler returns the address the gate's `resume` gave, or 0; keeps `sp` and `x25` to `x28` as the host's calling convention says; and changes the memory the theorem is about only through the gates of the tenant's sandboxes, and by itself only bytes of their regions | About ten lines of Rust in `keep/`, compiled, the supervisor behind them, and `handler_entry`, about 40 instructions around them that move the guest's SIMD registers into the context block (in the region) and back | Assumed (`Handled`, with `Handling.region` for what the host writes by itself; the Rust compiler) |
 | The host calls the prologue with the gate's `start` values, with 176 bytes of stack below `sp` that are no byte of any sandbox of the tenant; between two runs it changes no byte that the set-up of a sandbox rests on, and sets up a new sandbox only then | A call through a function pointer in `keep/`, compiled | Assumed (the Rust compiler), tested in the debug and the optimised build |
 | A thread that stopped in sandboxed code continues, with nothing else changed, at the way out or at the address the gate's `resume` gave for the supervisor's fault stub | The fault handler in `keep/`, about 40 lines, and macOS's delivery of the fault | Assumed (`Move.fault`, `Move.refault`), tested |
 | Untrusted code can do nothing but call the gate | Rust: no `unsafe` and no standard library in translator and supervisor (so no files, network, clock or threads to call), private fields | Assumed (the Rust compiler); `tools/no_std_check.sh` builds them for a target without a standard library |
@@ -711,8 +711,9 @@ What the run does not have yet:
       timer of the system sees to it, whatever code is running. There are no limits on the number of processes
       (at most 63 at a time, a limit of the design), on open files, or
       on what is written to the directory of the host.
-  - Speed. The image is unpacked into memory at every start, and every
-    vector and floating-point instruction is emulated.
+  - Speed. The image is unpacked into memory at every start, and the
+    vector and floating-point instructions that the checker does not
+    accept are emulated.
   - Pages of 4 KiB. A container has pages of 64 KiB, because gVisor takes
     its page size from the host and does not know macOS's 16 KiB. A
     program linked for smaller pages does not load. Each process has
@@ -756,15 +757,22 @@ What the run does not have yet:
   file of the host can be reached. A program by itself has no network. Memory the guest has is readable and writable whatever
   protection it asked for; only `PROT_NONE` is kept, as address space
   without memory.
-- **Fast floating point and SIMD.** These instructions are not on the
-  whitelist. The translator sends the guest to the supervisor for each of
-  them, which emulates it on the guest's registers in the tenant's memory
-  (tested against the machine's own arithmetic). That is correct and
-  slow. An instruction that matters for speed can go onto the whitelist,
-  with its proof. Not emulated: half precision, and SIMD instructions the
-  programs so far did not use, among them those for AES and SHA and many
-  multiplications by lanes. `tools/image_code.py` and `tools/coverage`
-  list them for an image.
+- **Floating point and SIMD, as far as the model goes.** The instructions
+  that the Arm64 model of the proofs executes are on the whitelist and run
+  as they are: scalar floating point in single and double precision,
+  moves and conversions between general and SIMD registers, the integer
+  instructions on vectors, AES, SHA-1, SHA-256, SHA-512, SHA-3 and
+  polynomial multiplication. The model does not have floating point on
+  vectors (`fadd v0.4s`), multiplications by a lane, the scalar forms of
+  vector instructions, half precision, and loads and stores of two to
+  four interleaved structures; the checker refuses those, and the
+  supervisor emulates them on the guest's registers in the context block
+  (tested against the machine's own arithmetic), which is slow. Not
+  emulated either: half precision, and SIMD instructions the programs so
+  far did not use. `tools/image_code.py` and `tools/coverage` list them
+  for an image. The proofs say nothing about the values in SIMD
+  registers, and need not: these instructions write no memory and no
+  register the sandbox relies on.
 - **The newer atomic instructions and AES.** The guest is told the CPU has
   neither, so the Go runtime uses exclusive loads and stores. The guest's
   threads run one at a time, so a pair is atomic if no other thread had
@@ -872,12 +880,13 @@ first limit and the 64-bit wrap-around, for the whitelist of `Word.lean`):
   never change code. On a real host that is a memory-protection fact.
 - **One thread.** Other cores appear only as instructions being installed
   between steps.
-- **A whitelist of 34 encodings.** The integer arithmetic of arm64 in
+- **A whitelist of 62 encodings.** The integer arithmetic of arm64 in
   64-bit and 32-bit forms, loads and stores with one addressing mode,
-  branches, and the flags read into a register and written from one. No
-  floating point or SIMD, no exclusives, no other system register.
-  Pairs and the other addressing modes are not on it either: the
-  translator builds them.
+  branches, the flags read into a register and written from one, and
+  floating point and SIMD as far as the Arm64 model goes, none of which
+  touches memory. No loads or stores of SIMD registers, no exclusives, no
+  other system register. Pairs and the other addressing modes are not on
+  it either: the translator builds them.
 - **The toy has no nucleus.** Entering the nucleus, the memory setup and
   the host layer are not on the toy machine. They are in `sfi-arm64/` and
   `refinement/CheckerProof/`.
@@ -892,9 +901,18 @@ Of the sandbox proof on real arm64 semantics (`sfi-arm64/`):
   change. Only `load_in_region` speaks about reads: a load that does not
   fault reads bytes of the tenant's region. There is no theorem that the
   state after a step is independent of the nucleus's memory.
-- **The whitelist only.** 34 encodings. No SIMD or floating point, no
-  load or store of pairs, no exclusives, and of the system registers only
+- **The whitelist only.** 62 encodings. No load or store of SIMD
+  registers or of pairs, no exclusives, and of the system registers only
   the flags.
+- **Floating point and SIMD by what they change.** For these 28 encodings
+  the proof is about what a step of the engine changes: no memory, not
+  `sp`, no general-purpose register but the one the rules are told of;
+  and that the engine executes the word rather than giving up on it. It
+  does not use what the engine computes. The engine pins the
+  floating-point control register at 0 (round to nearest, no traps), and
+  so does the host: it sets it to 0 when it enters a sandbox, and the
+  guest cannot change it (the translator makes a write to it do nothing,
+  and the checker accepts none).
 - **One thread**, as on the toy. `x18` is an ordinary register of the
   engine; the host overwriting it is a move of `Run`.
 - **What the nucleus does when entered is an assumption of `run_inv`**

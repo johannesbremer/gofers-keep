@@ -38,7 +38,8 @@
   applications in the others. A run is in one of them, from the call of
   its prologue to the return to the host. The others (`World.others`) are
   set up all the while (`Setup`), and they lie apart (`Apart`). The handler
-  may call the gates of all of them (`Handling`). When a run is back in the
+  may call the gates of all of them, and change bytes of their regions by
+  itself (`Handling`). When a run is back in the
   host, every sandbox is still set up (`Good.done_setup`), and a run from
   the prologue of any of them is good again (`again`). `grow` is the step
   in between that adds a sandbox.
@@ -240,14 +241,20 @@ structure BoxOk {H : Type} (B : Box H) : Prop where
   outE : Outside B.L (BitVec.ofNat 64 (B.L.codeBase - 16384)) 180
 
 /-- What the handler may do to memory: call the gates of the tenant's
-sandboxes, each as often as it likes and in any order. Each stretch of
-calls on one gate begins with the memory the machine has and leaves the
-memory that gate's host layer then has. -/
+sandboxes, each as often as it likes and in any order, and change bytes
+of their regions by itself. Each stretch of calls on one gate begins with
+the memory the machine has and leaves the memory that gate's host layer
+then has. A change of the host's own leaves every byte outside one
+sandbox's region as it was: `keep` moves the guest's SIMD registers into
+the context block, which is in the region, before the supervisor runs. -/
 inductive Handling {H : Type} (bs : List (Box H)) : Memory → Memory → Prop where
   | refl (m : Memory) : Handling bs m m
   | calls {m m' m'' : Memory} {B : Box H} (hB : B ∈ bs) {g g' : Gate H}
       (hl : LayoutRel g.layout B.L) (hb : m = B.mem g.host) (hc : Calls B.inst g g')
       (ha : m' = B.mem g'.host) (hr : Handling bs m' m'') : Handling bs m m''
+  | region {m m' m'' : Memory} {B : Box H} (hB : B ∈ bs)
+      (hcells : ∀ a : BitVec 64, ¬ Sfi.validAddr B.L a.toNat → m'.cells a = m.cells a)
+      (hr : Handling bs m' m'') : Handling bs m m''
 
 /-! ## One sandbox -/
 
@@ -644,6 +651,18 @@ theorem handling_keep {H : Type} {W : World H} (hW : W.Ok) {m m' : Memory}
       (hset B hB).keep hJok.outE (hW.boxOk hB).placed.fits (hW.boxOk hB).below (hW.rel hB hJ)
         hcells hmem hcode hslot
     exact ⟨i1, fun a ha => by rw [i2 a ha, hcells a (ha J hJ).1 (ha J hJ).2]⟩
+  | @region m1 m2 m3 J hJ hcells _ ih =>
+    have hJok := hW.boxOk hJ
+    have hf := hJok.placed.fits
+    -- Neither the permissions nor the code cache of `J` are in its region.
+    have hmem : MemOk J.L m2 := (hset J hJ).mem.of_outside hf fun a ha =>
+      SfiArm64.perm_of_cells (hcells a ha)
+    have hcode := (hset J hJ).code.of_outside hf hcells
+    obtain ⟨i1, i2⟩ := ih fun B hB =>
+      (hset B hB).keep hJok.outE (hW.boxOk hB).placed.fits (hW.boxOk hB).below (hW.rel hB hJ)
+        (fun a _ hr => hcells a hr) hmem hcode
+        (fun i hi => hcells _ (SfiArm64.code_not_region hf (slot_inCode hf hi)))
+    exact ⟨i1, fun a ha => by rw [i2 a ha, hcells a (ha J hJ).2]⟩
 
 /-- Whatever untrusted code called on the gates, memory and `sp` are still
 as `Base` says when the handler returns. -/

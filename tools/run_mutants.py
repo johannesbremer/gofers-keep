@@ -51,6 +51,12 @@ MUTANTS = [
     ("handler: may call gates of sandboxes that are not the tenant's", RUN,
      "  | calls {m m' m'' : Memory} {B : Box H} (hB : B ∈ bs) {g g' : Gate H}",
      "  | calls {m m' m'' : Memory} {B : Box H} (hB : True) {g g' : Gate H}"),
+    ("handler: may change by itself any byte but those of the code cache", RUN,
+     "      (hcells : ∀ a : BitVec 64, ¬ Sfi.validAddr B.L a.toNat → m'.cells a = m.cells a)\n      (hr : Handling bs m' m'') : Handling bs m m''",
+     "      (hcells : ∀ a : BitVec 64, ¬ inCode B.L a.toNat → m'.cells a = m.cells a)\n      (hr : Handling bs m' m'') : Handling bs m m''"),
+    ("handler: may change by itself bytes of a region that is not the tenant's", RUN,
+     "  | region {m m' m'' : Memory} {B : Box H} (hB : B ∈ bs)",
+     "  | region {m m' m'' : Memory} {B : Box H} (hB : True)"),
     ("handler: may return an address the gate did not give", RUN,
      "(hres : Gate.resume W.inst g target = ok (some a)) (hx0 : greg r 0 = a.bv) : Move W c r",
      "(hres : Gate.resume W.inst g target = ok (some a)) (hx0 : greg r 0 = greg r 0) : "
