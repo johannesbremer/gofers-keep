@@ -272,8 +272,11 @@ fn a_run_with_threads_can_be_repeated() {
         String::from_utf8(out.stderr).unwrap()
     };
     let first = trace();
+    // How many calls there are depends on how often the threads take
+    // turns: about 850 since blocks jump to each other without the
+    // nucleus, more before.
     assert!(
-        first.lines().count() > 1000,
+        first.lines().count() > 500,
         "the trace is too short to mean much"
     );
     assert!(first.contains("syscall 220("), "no thread was started");

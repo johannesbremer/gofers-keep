@@ -9,7 +9,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use checker::gate::{Gate, Host};
 use checker::{DATA_SIZE, Layout};
-use translator::{CTX_FUEL, CTX_NEXT, Entries};
+use translator::{CTX_FUEL, CTX_NEXT, Entries, JUMP_SLOTS, JUMPS, NO_JUMP, jump_slot};
 
 /// A block of translated code.
 struct Span {
@@ -108,6 +108,9 @@ pub struct Space {
     /// The exits of blocks to guest addresses that no block is there for
     /// yet, the same way: they enter the nucleus.
     unlinked: BTreeMap<u64, Vec<(u64, u32)>>,
+    /// The table of jumps in the guest's memory has been written: every
+    /// entry is for a block that is there, or for none.
+    jumps: bool,
     /// The blocks that were asked for last, to find them without the
     /// search: a block's guest address and its address in the code cache,
     /// at a place that the guest address gives. Nothing is here that is
@@ -142,6 +145,7 @@ impl Space {
             spans: BTreeMap::new(),
             linked: BTreeMap::new(),
             unlinked: BTreeMap::new(),
+            jumps: false,
             recent: alloc::vec![NONE; RECENT],
             fault_stub: (0, 0),
             executable: None,
@@ -271,7 +275,20 @@ impl Space {
                     self.unlinked.entry(pc).or_default().push((site, before));
                 }
             }
+            // Nor does a jump through a register find it any more. If the
+            // table cannot be written, it is written anew before it is
+            // next used.
+            if self.jumps && gate.read(jump_slot(pc)) == Some(pc) {
+                self.jumps = self.no_jump(gate, jump_slot(pc));
+            }
         }
+    }
+
+    /// Make the entry at `slot` of the table of jumps one for no block: a
+    /// jump that finds it enters the nucleus. Says whether it could.
+    fn no_jump<H: Host>(&self, gate: &mut Gate<H>, slot: u64) -> bool {
+        gate.write(slot, NO_JUMP)
+            && gate.write(slot + 8, (self.entries.resolve - self.code_base) / 4)
     }
 
     /// Drop every translation, and use the code cache again from its
@@ -286,6 +303,7 @@ impl Space {
         self.spans.clear();
         self.linked.clear();
         self.unlinked.clear();
+        self.jumps = false;
         self.recent.fill(NONE);
         self.next = self.first;
     }
@@ -313,7 +331,23 @@ impl Space {
     /// Returns the code-cache address to enter the sandbox at.
     pub fn continue_at<H: Host>(&mut self, gate: &mut Gate<H>, pc: u64) -> Result<u64, Stop> {
         let at = self.block(gate, pc)?;
-        if !gate.write(CTX_NEXT, (at - self.code_base) / 4) || !gate.write(CTX_FUEL, FUEL) {
+        let index = (at - self.code_base) / 4;
+        if !gate.write(CTX_NEXT, index) || !gate.write(CTX_FUEL, FUEL) {
+            return Err(Stop::Denied);
+        }
+        // The table of jumps: empty at first, and from then on with the
+        // block that was last asked for at each place. A jump through a
+        // register to this address finds it there the next time.
+        if !self.jumps {
+            self.jumps = true;
+            for i in 0..JUMP_SLOTS {
+                if !self.no_jump(gate, JUMPS + 16 * i) {
+                    return Err(Stop::Denied);
+                }
+            }
+        }
+        let slot = jump_slot(pc);
+        if !gate.write(slot, pc) || !gate.write(slot + 8, index) {
             return Err(Stop::Denied);
         }
         Ok(self.restore)

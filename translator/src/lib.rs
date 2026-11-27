@@ -116,6 +116,29 @@ pub const CTX_EXCL: u64 = CTX + 8 * 37;
 /// and at 0 it enters the nucleus, so that no thread runs for ever while
 /// another waits. The supervisor fills it up at every entry.
 pub const CTX_FUEL: u64 = CTX + 8 * 38;
+/// Guest address of the table of jumps: for guest addresses that code
+/// jumped to through a register, where their blocks are. 512 entries of
+/// two numbers: a guest address, and its block as the index of the
+/// block's first word in the code cache. An entry is at the place that
+/// bits 2 to 10 of its guest address give ([`jump_slot`]).
+///
+/// Translated code looks here before it enters the nucleus for a jump
+/// through a register. The supervisor writes the table, on the page of
+/// the context block. Like all of that page it is the guest's own memory:
+/// what a guest writes there sends its own jumps astray, to other blocks
+/// of its own code cache, which it could reach anyway.
+pub const JUMPS: u64 = CTX + 0x2000;
+/// How many entries the table of jumps has.
+pub const JUMP_SLOTS: u64 = 512;
+/// The guest address in an entry of the table of jumps that stands for no
+/// block. No block starts at it: it is no multiple of 4.
+pub const NO_JUMP: u64 = 2;
+
+/// Guest address of the entry of the table of jumps for the guest address
+/// `pc`.
+pub const fn jump_slot(pc: u64) -> u64 {
+    JUMPS + ((pc & 0x7FC) << 2)
+}
 /// Guest address of the SIMD and floating-point registers `v0` to `v31`,
 /// 16 bytes each.
 pub const CTX_V: u64 = CTX + 0x200;
@@ -1514,6 +1537,23 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
             o.mov_imm(T0, pc.wrapping_add(4));
             o.store_ctx(T0, slot(30));
         }
+        // Where to is known only now. Look in the table of jumps: if the
+        // entry for the address is for this address, jump to its block,
+        // and enter the nucleus otherwise. No flags are touched.
+        o.load_ctx(T0, CTX_PC);
+        // and w17, w16, #0x7fc; lsl w17, w17, #2; add w17, w17, #6, lsl #12
+        o.emit(0x121E_2000 | T0 << 5 | T1);
+        o.emit(0x531E_7400 | T1 << 5 | T1);
+        o.emit(0x1140_0000 | ((JUMPS >> 12) as u32) << 10 | T1 << 5 | T1);
+        o.guard(T1);
+        // ldr x17, [x26]; eor x17, x17, x16; cbnz x17, to the nucleus
+        o.emit(0xF940_0000 | RA << 5 | T1);
+        o.emit(0xCA00_0000 | T0 << 16 | T1 << 5 | T1);
+        o.emit(0xB500_0000 | 4 << 5 | T1);
+        // ldr x17, [x26, #8]; add x24, x27, w17, uxtw #2; br x24
+        o.emit(0xF940_0400 | RA << 5 | T1);
+        o.emit(0x8B20_4800 | T1 << 16 | RC << 5 | RT);
+        o.emit(0xD61F_0000 | RT << 5);
         o.b(o.entries.resolve);
         return false;
     }
