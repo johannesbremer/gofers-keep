@@ -371,12 +371,42 @@ is the mitigation, not a proof.
   still there (tried on 2026-11-26). Asking macOS page by page what is in
   memory is exact and takes 60 ms for one memory object. So `keep` counts
   itself, at the calls that map memory: what a tenant can touch, which
-  is never less than what it uses. Decided on 2026-11-26. The count is in
-  the host layer, trusted and not proven; it could move into the gate
-  and be proven there, which needs the gate to know which pages are
-  mapped. What it costs: memory that is mapped and not touched counts,
-  so the container's kernel has to map its memory in small pieces; and
-  memory that macOS does not take back stays counted.
+  is never less than what it uses. Decided on 2026-11-26. What it costs:
+  memory that is mapped and not touched counts, so the container's
+  kernel has to map its memory in small pieces; and memory that macOS
+  does not take back stays counted.
+
+  The count was in the host layer at first, trusted and not proven. It
+  is in the gate now, in the proven crate (2026-11-26). Three things
+  were decided for that:
+  - The gate knows which pages are the tenant's own: a table in each
+    gate, a byte for each page of its region. `map`, `unmap` and
+    `map_object` take ranges of whole pages only, and write the table.
+    The host layer keeps its own two tables of what is mapped and what
+    can be written, for the calls that copy into a tenant's memory: what
+    such a call writes is the host layer's to say (`files.rs`,
+    `net.rs`), so the gate cannot ask the question for it.
+  - One account for all sandboxes of a tenant, and the host layer keeps
+    it. The other way was to pass the account into each call of the
+    gate: then the supervisor would hold it, the host layer would not be
+    trusted to keep it, and every call that maps memory in the
+    supervisor would carry it. I took the first: the host layer is
+    trusted with the memory itself already, the gate's methods are as
+    they were for the supervisor, and the theorems that a tenant stays
+    in its sandbox did not change. The assumption is named
+    (`AccountKept`) and the example host meets it.
+  - A memory object is counted up to the highest of its pages that was
+    asked to be mapped, not page by page. That is one number for each
+    object in place of a table, and never less than what a tenant can
+    touch of it. It is more where an object is mapped with holes; the
+    container's kernel maps its memory file from the start, in pieces of
+    16 MiB, so the two are close. Code memory is counted the same way,
+    up to the last page written.
+  What the gate refuses, the supervisor could pass on to the container's
+  kernel as "no memory". It does not: the host layer is told
+  (`Host::over`) and ends the container, as before, because a kernel
+  that is refused memory in the middle of its own work does not go on
+  well.
 - **Speed.** The Sentry itself runs translated. Indirect jumps need a lookup
   from guest address to code-cache address. Nothing is measured.
 - **Sizes.** The refinement proofs name the core's sizes as numbers. They

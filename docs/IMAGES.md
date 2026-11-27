@@ -7,30 +7,31 @@ Nothing in it reaches out: a container has no network, or one port of
 this machine's loopback.
 
 The times are from one run on an Apple M-series MacBook, release build,
-at the commit that added this file. A time includes starting `keep`,
-unpacking the image into memory and starting the container's kernel.
+on 2026-11-27. A time for a command includes starting `keep`, unpacking
+the image into memory and starting the container's kernel. A time for a
+server that is asked something while it runs does not.
 
 | Image | What it did | Seconds |
 |---|---|---|
-| `ubuntu:24.04` | a shell script | 1.17 |
-| `debian:bookworm-slim` | a shell script that lists the packages | 1.22 |
-| `nginx:stable` | start, until it answers on its port | 1.74 |
-| `nginx:stable` | 100 requests for its page, one after another | 0.28 |
-| `httpd:2.4` | start, until it answers on its port | 1.42 |
+| `ubuntu:24.04` | a shell script | 0.48 |
+| `debian:bookworm-slim` | a shell script that lists the packages | 0.56 |
+| `nginx:stable` | start, until it answers on its port | 1.16 |
+| `nginx:stable` | 100 requests for its page, one after another | 0.30 |
+| `httpd:2.4` | start, until it answers on its port | 0.77 |
 | `httpd:2.4` | 100 requests for its page, one after another | 0.35 |
-| `redis:7` | start, until it answers `redis-cli ping` | 1.42 |
-| `redis:7` | 100000 increments in one script | 0.64 |
-| `memcached:1.6` | start, until it answers on its port | 1.24 |
+| `redis:7` | start, until it answers `redis-cli ping` | 0.76 |
+| `redis:7` | 100000 increments in one script | 0.63 |
+| `memcached:1.6` | start, until it answers on its port | 0.59 |
 | `memcached:1.6` | 100 values stored and read back | 0.32 |
-| `postgres:16` | start, with a new database set up | 6.00 |
+| `postgres:16` | start, with a new database set up | 5.23 |
 | `postgres:16` | a table of 100000 rows made and summed | 0.63 |
-| `mariadb:11` | start, with a new database set up | 13.66 |
-| `mariadb:11` | a table of 100000 rows made and summed | 0.90 |
-| `python:3.12-slim` | `print('hello')` | 1.38 |
-| `python:3.12-slim` | sqlite, threads, json, sha256 and crc32 in one script | 1.42 |
-| `python:3.12-slim` | a loop of a million steps | 0.93 |
-| `node:22-slim` | `console.log('hello')` | 1.69 |
-| `node:22-slim` | a loop of three million steps, JSON and sha256 | 1.43 |
+| `mariadb:11` | start, with a new database set up | 14.18 |
+| `mariadb:11` | a table of 100000 rows made and summed | 0.94 |
+| `python:3.12-slim` | `print('hello')` | 0.72 |
+| `python:3.12-slim` | sqlite, threads, json, sha256 and crc32 in one script | 1.35 |
+| `python:3.12-slim` | a loop of a million steps | 0.84 |
+| `node:22-slim` | `console.log('hello')` | 1.05 |
+| `node:22-slim` | a loop of three million steps, JSON and sha256 | 1.35 |
 
 ## What does not work, or only in a way
 
@@ -51,8 +52,9 @@ unpacking the image into memory and starting the container's kernel.
   in libraries for cryptography and media (AES, SHA, multiplications by
   lanes). None of the checks above came to one. TLS will.
 - **The whole image is unpacked into memory at every start.** That is
-  most of a start: about 0.3 s for `alpine`, 1 s for an image of 100 MB.
-  It also counts against a limit on memory.
+  most of a start: `ubuntu:24.04`, 100 MB, takes half a second to run a
+  shell script, and `alpine` a third of that. It also counts against a
+  limit on memory.
 - **One thread of the host** runs all of a container, and every
   instruction of floating point or SIMD enters the nucleus. What is slow
   for that reason is still slow.
@@ -72,7 +74,7 @@ And they were slow: `python:3.12-slim` took 9.6 s to print one line. A
 profile showed 3% of the time in translated code and the rest in entering
 the nucleus for every jump from one block of code to the next. Blocks jump
 to each other now, directly or through a table, and the same line takes
-1.4 s with a network set up and 0.8 s without.
+0.7 s.
 
 No change for these images is in the proven part or in what the proofs
 assume: the fixes are in the container's kernel, the translator and the

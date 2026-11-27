@@ -523,7 +523,7 @@ Each step ends with a test in the repository, and none needs the next.
      Left as it is, and said in the README: a container reaches services
      of this machine that listen on all its addresses; what macOS keeps
      for the process is outside the limit on memory.
-     Afterwards (2026-11-27): what a container makes or writes in its
+     Afterwards (the same day): what a container makes or writes in its
      directory gets macOS's quarantine mark; and what the readers had
      called more than is needed went: two copies of the table of error
      numbers, a second way of asking whether a socket is ready, the
@@ -536,6 +536,44 @@ Each step ends with a test in the repository, and none needs the next.
      and `may_connect_spec`), tested at its edges on the compiled code,
      and 20 mutants of them fail both. That the host layer asks before
      it acts is still the host layer's.
+     The count of a tenant's memory went into the gate
+     (`checker/src/account.rs`, `checker/src/gate.rs`): the gate notes
+     which pages of a region are the tenant's own, counts memory objects
+     and code memory up to their highest page, and takes from one account
+     of the tenant, which the host layer keeps and hands to it. Proven of
+     the Rust code: what each of the five methods that count takes and
+     gives back, that the others leave the count alone, and that no
+     calls in any order pass the limit (`calls_account`). Assumed: that
+     the host layer keeps the account (`AccountKept`). The host layer
+     lost its counting, about 100 lines; it still ends the container when
+     the gate says the limit would be passed, and counts what `keep`
+     takes from the system for itself.
+   - Done: ten of Docker's official images do what they are for
+     (2026-11-27, [IMAGES.md](IMAGES.md)), and containers are several
+     times faster. Asked for on 2026-11-26: speed and the popular images,
+     with no guarantee of the proofs weakened. Nothing in the proven
+     crate, the proofs or their assumptions changed for it.
+     - The images found bugs that the three small test images had not:
+       layers that replace or remove files, standard streams of no kind,
+       files with the wrong times, many instructions that were not
+       emulated, and code that a program rewrites.
+     - A profile of a Python loop showed 3% of the time in translated
+       code: every jump from one block to another entered the nucleus,
+       and at every entry the host's clock was read with a slow call and
+       a waiting thread of the container's kernel was woken to ask the
+       host about its sockets. Now blocks jump to each other: where the
+       target is known when a block is translated, the exit is replaced
+       by a jump (and put back when the target is forgotten); for a jump
+       through a register, translated code looks in a table that the
+       supervisor fills. A block counts down before it runs, so that a
+       thread still gives up its turn. `python:3.12-slim` prints a line in
+       0.7 s where it took 9.6 s, and `keep`'s own container tests take
+       8 s where they took 40 s.
+     - What is slow still: every floating-point and SIMD instruction
+       enters the nucleus, and an image is unpacked into memory at every
+       start. The first needs these instructions on the checker's
+       whitelist, with proofs against the engine, which models them; the
+       second a file system that reads the image where it lies.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor

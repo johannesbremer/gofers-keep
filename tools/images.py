@@ -48,9 +48,10 @@ def free_port() -> int:
 
 def run(name: str, command: list[str], options: tuple[str, ...] = (), limit: int = 180):
     """A container that runs one command: what it wrote, and the seconds."""
+    file = image(name)
     start = time.monotonic()
     done = subprocess.run(
-        [str(KEEP), "run", "--kernel", KERNEL, "--network", "none", *options, image(name), *command],
+        [str(KEEP), "run", "--kernel", KERNEL, "--network", "none", *options, file, *command],
         capture_output=True, text=True, timeout=limit, stdin=subprocess.DEVNULL)
     seconds = time.monotonic() - start
     if done.returncode != 0:
@@ -64,9 +65,10 @@ class Serving:
     def __init__(self, name: str, options: tuple[str, ...] = (), command: tuple[str, ...] = ()):
         self.name = f"survey-{name}-{os.getpid()}"
         self.log = tempfile.TemporaryFile()
+        file = image(name)
         self.start = time.monotonic()
         self.process = subprocess.Popen(
-            [str(KEEP), "run", "--kernel", KERNEL, "--name", self.name, *options, image(name), *command],
+            [str(KEEP), "run", "--kernel", KERNEL, "--name", self.name, *options, file, *command],
             stdout=self.log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
 
     def said(self) -> str:
