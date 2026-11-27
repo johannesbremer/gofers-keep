@@ -212,7 +212,7 @@ func main() {
 	check("the file system", err)
 	root := mntns.Root(ctx)
 	defer root.DecRef(ctx)
-	fs := &files{ctx: ctx, vfs: vfsObj, creds: creds, root: root}
+	fs := &files{ctx: inNamespace{ctx, mntns}, vfs: vfsObj, creds: creds, root: root, dirs: map[string]int64{}}
 	file, err := os.Open("/image")
 	check("the image", err)
 	config, err := unpack(file, fs)
@@ -275,13 +275,10 @@ func main() {
 	check("the process", err)
 	fdTable := k.NewFDTable()
 	args.FDTable = fdTable
+	var pipes *streams
 	if !atTerminal {
-		for fd, flags := range []uint32{linux.O_RDONLY, linux.O_WRONLY, linux.O_WRONLY} {
-			file, err := newStream(ctx, vfsObj, fd, flags)
-			check("the descriptors", err)
-			_, err = fdTable.NewFDAt(ctx, int32(fd), file, kernel.FDFlags{})
-			check("the descriptors", err)
-		}
+		pipes, err = newStreams(ctx, k, fdTable)
+		check("the descriptors", err)
 	}
 	args.Filename, err = fsuser.ResolveExecutablePath(args.NewContext(k), &args)
 	check(argv[0], err)
@@ -295,6 +292,9 @@ func main() {
 		term.carry()
 		step("terminal")
 	}
+	if pipes != nil {
+		pipes.carry()
+	}
 	passOn(tg, term)
 	// Starting the kernel starts the processes it has.
 	check("the kernel's start", k.Start())
@@ -305,6 +305,9 @@ func main() {
 	tg.WaitExited()
 	if term != nil {
 		term.finish()
+	}
+	if pipes != nil {
+		pipes.finish()
 	}
 	if outside != nil {
 		// With its first process, the container's other processes end,

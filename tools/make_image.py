@@ -4,10 +4,17 @@ writes it, with one layer that holds the directory's files.
 
     tools/make_image.py OUT.tar DIRECTORY [--cmd ARG ...] [--env NAME=VALUE ...]
                         [--entrypoint ARG ...] [--workdir DIR] [--user USER]
+                        [--over IMAGE.tar] [--layer DIRECTORY ...]
 
 For the tests: an image with the guest programs in it. It is the format
 of images from a registry, so what reads this reads those. The result
-depends on nothing but the files: no times, no user names.
+depends on nothing but the files: no user names, and one time for all.
+
+With `--over`, the layers of that image come first, as a `FROM` line of a
+Dockerfile puts them. Each `--layer` is one more layer over the first
+directory's. A file named `.wh.NAME` in a layer takes `NAME` away from the
+layers below, and `.wh..wh..opq` takes away all that a directory held, as
+Docker writes it.
 """
 import argparse
 import hashlib
@@ -24,6 +31,10 @@ def add(tar: tarfile.TarFile, name: str, data: bytes, mode: int = 0o644) -> None
     tar.addfile(info, io.BytesIO(data))
 
 
+# When every file of a layer was last changed, in seconds since 1970.
+TIME = 1_000_000_000
+
+
 def layer_of(directory: pathlib.Path) -> bytes:
     """The directory's files as a layer: a tar archive, in sorted order."""
     out = io.BytesIO()
@@ -31,6 +42,7 @@ def layer_of(directory: pathlib.Path) -> bytes:
         for path in sorted(directory.rglob("*")):
             name = path.relative_to(directory).as_posix()
             info = tarfile.TarInfo(name)
+            info.mtime = TIME
             if path.is_symlink():
                 info.type = tarfile.SYMTYPE
                 info.linkname = str(path.readlink())
@@ -48,6 +60,13 @@ def layer_of(directory: pathlib.Path) -> bytes:
     return out.getvalue()
 
 
+def layers_of(image: str) -> list[bytes]:
+    """The layers of an image file, lowest first, each as its archive."""
+    with tarfile.open(image) as tar:
+        manifest = json.load(tar.extractfile("manifest.json"))
+        return [tar.extractfile(name).read() for name in manifest[0]["Layers"]]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("out")
@@ -57,10 +76,13 @@ def main() -> None:
     parser.add_argument("--entrypoint", nargs="*", default=[])
     parser.add_argument("--workdir", default="")
     parser.add_argument("--user", default="")
+    parser.add_argument("--over", default="")
+    parser.add_argument("--layer", action="append", default=[], type=pathlib.Path)
     args = parser.parse_args()
 
-    layer = layer_of(args.directory)
-    digest = hashlib.sha256(layer).hexdigest()
+    layers = layers_of(args.over) if args.over else []
+    layers += [layer_of(d) for d in [args.directory, *args.layer]]
+    digests = [hashlib.sha256(layer).hexdigest() for layer in layers]
     config = json.dumps({
         "architecture": "arm64",
         "os": "linux",
@@ -71,16 +93,17 @@ def main() -> None:
             "WorkingDir": args.workdir,
             "User": args.user,
         },
-        "rootfs": {"type": "layers", "diff_ids": ["sha256:" + digest]},
+        "rootfs": {"type": "layers", "diff_ids": ["sha256:" + d for d in digests]},
     }, sort_keys=True).encode()
     config_name = hashlib.sha256(config).hexdigest() + ".json"
     manifest = json.dumps([{
         "Config": config_name,
         "RepoTags": None,
-        "Layers": [digest + "/layer.tar"],
+        "Layers": [d + "/layer.tar" for d in digests],
     }]).encode()
     with tarfile.open(args.out, mode="w", format=tarfile.PAX_FORMAT) as tar:
-        add(tar, digest + "/layer.tar", layer)
+        for digest, layer in zip(digests, layers):
+            add(tar, digest + "/layer.tar", layer)
         add(tar, config_name, config)
         add(tar, "manifest.json", manifest)
 

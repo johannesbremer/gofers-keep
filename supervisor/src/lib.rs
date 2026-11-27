@@ -977,13 +977,13 @@ impl Supervisor {
             214 => {
                 let old = self.memory.brk(gate, 0);
                 let new = self.memory.brk(gate, a0);
-                self.spaces[0].forget(new.min(old), new.abs_diff(old));
+                self.spaces[0].forget(gate, new.min(old), new.abs_diff(old));
                 Outcome::Value(new)
             }
             215 => {
                 let result = self.memory.munmap(gate, a0, a1);
                 if result == 0 {
-                    self.spaces[0].forget(a0, a1);
+                    self.spaces[0].forget(gate, a0, a1);
                 }
                 Outcome::Value(result)
             }
@@ -1004,7 +1004,7 @@ impl Supervisor {
                     }
                 };
                 if at < DATA_SIZE {
-                    self.spaces[0].forget(at, a1);
+                    self.spaces[0].forget(gate, at, a1);
                 }
                 Outcome::Value(at)
             }
@@ -1016,7 +1016,7 @@ impl Supervisor {
             233 if a2 == 4 || a2 == 8 => {
                 let result = self.memory.discard(gate, a0, a1);
                 if result == 0 {
-                    self.spaces[0].forget(a0, a1);
+                    self.spaces[0].forget(gate, a0, a1);
                 }
                 Outcome::Value(result)
             }
@@ -1226,8 +1226,22 @@ impl Supervisor {
     pub(crate) fn emulated<H: Host>(
         &mut self,
         gate: &mut Gate<H>,
+        space: usize,
         w: u32,
     ) -> Result<(), emulate::Trouble> {
+        // ic ivau, xt: the program has written code in the line at the
+        // address in xt. What was translated from there is dropped.
+        if w & 0xFFFF_FFE0 == 0xD50B_7520 {
+            let at = match w & 31 {
+                31 => 0,
+                r => gate.read(slot(r)).ok_or(emulate::Trouble::Unknown)?,
+            };
+            let line = translator::CODE_LINE;
+            if let Some(space) = self.spaces.get_mut(space) {
+                space.forget(gate, at & 0xFFFF_FFFF & !(line - 1), line);
+            }
+            return Ok(());
+        }
         // mrs xt, cntpct_el0|cntvct_el0: the guest's time
         if matches!(w & 0xFFFF_FFE0, 0xD53B_E020 | 0xD53B_E040) {
             if w & 31 == 31 || gate.write(slot(w & 31), self.threads.clock) {
@@ -1251,6 +1265,11 @@ impl Supervisor {
         // both, so they can be anything.
         let kind = gate.read(CTX_KIND).ok_or(Stop::Denied)?;
         let mut pc = gate.read(CTX_PC).ok_or(Stop::Denied)?;
+        // Anything but finding the next block may need the time.
+        if kind != 1 {
+            self.threads.refresh(boxes);
+        }
+        let gate = boxes.gate(k).ok_or(Stop::Denied)?;
         // A thread in an application: its kernel serves it, not this.
         if k != 0 {
             self.entered_app(boxes, k, kind, pc)?;
@@ -1271,7 +1290,7 @@ impl Supervisor {
             3 => {
                 let word = read_u32(gate, pc);
                 let done = match word {
-                    Some(w) => match self.emulated(gate, w) {
+                    Some(w) => match self.emulated(gate, 0, w) {
                         Ok(()) => true,
                         Err(emulate::Trouble::Unknown) => false,
                         // It reached for memory that is not there, and has

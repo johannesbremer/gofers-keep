@@ -9,7 +9,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use checker::gate::{Gate, Host};
 use checker::{DATA_SIZE, Layout};
-use translator::{CTX_NEXT, Entries};
+use translator::{CTX_FUEL, CTX_NEXT, Entries};
 
 /// A block of translated code.
 struct Span {
@@ -67,6 +67,21 @@ impl Ranges {
     }
 }
 
+/// How many blocks a thread runs before it comes back to the nucleus by
+/// itself: blocks jump to each other without it.
+const FUEL: u64 = 256;
+
+/// How many blocks a sandbox remembers that were asked for last. A power
+/// of two.
+const RECENT: usize = 1 << 13;
+/// No block: no guest address is this one.
+const NONE: (u64, u64) = (u64::MAX, 0);
+
+/// Where the block at guest address `pc` is remembered.
+fn place_of(pc: u64) -> usize {
+    (pc >> 2) as usize & (RECENT - 1)
+}
+
 pub struct Space {
     code_base: u64,
     /// The stubs through which blocks leave for the nucleus.
@@ -86,6 +101,18 @@ pub struct Space {
     /// The stub a thread is sent to after a fault in translated code, and
     /// the address behind it.
     fault_stub: (u64, u64),
+    /// The exits of blocks that jump straight to the block for a guest
+    /// address, by that address: where each is in the code cache, and the
+    /// word that was there before, which enters the nucleus.
+    linked: BTreeMap<u64, Vec<(u64, u32)>>,
+    /// The exits of blocks to guest addresses that no block is there for
+    /// yet, the same way: they enter the nucleus.
+    unlinked: BTreeMap<u64, Vec<(u64, u32)>>,
+    /// The blocks that were asked for last, to find them without the
+    /// search: a block's guest address and its address in the code cache,
+    /// at a place that the guest address gives. Nothing is here that is
+    /// not in `blocks`.
+    recent: Vec<(u64, u64)>,
     /// The memory code may be translated from, if that is not all of it:
     /// the address space of an application, where the kernel in the
     /// sandbox says which pages are code.
@@ -113,6 +140,9 @@ impl Space {
             first: 0,
             blocks: BTreeMap::new(),
             spans: BTreeMap::new(),
+            linked: BTreeMap::new(),
+            unlinked: BTreeMap::new(),
+            recent: alloc::vec![NONE; RECENT],
             fault_stub: (0, 0),
             executable: None,
             free: false,
@@ -156,7 +186,7 @@ impl Space {
 
     /// Is there a translation of the block at guest address `pc`?
     pub fn translated(&self, pc: u64) -> bool {
-        self.blocks.contains_key(&pc)
+        self.recent[place_of(pc)].0 == pc || self.blocks.contains_key(&pc)
     }
 
     /// The code-cache address of the block for guest address `pc`,
@@ -165,25 +195,61 @@ impl Space {
         if pc >= DATA_SIZE || pc % 4 != 0 {
             return Err(Stop::BadJump { pc });
         }
+        let recent = self.recent[place_of(pc)];
+        if recent.0 == pc {
+            return Ok(recent.1);
+        }
         if let Some(a) = self.blocks.get(&pc) {
+            self.recent[place_of(pc)] = (pc, *a);
             return Ok(*a);
         }
-        let (words, starts) = {
+        let block = {
             let this = &*self;
             translator::translate_block(&mut |g| this.code(gate, g), pc, this.next, &this.entries)
         };
-        let at = self.place(gate, &words)?;
+        let at = self.place(gate, &block.words)?;
         self.blocks.insert(pc, at);
-        let len = words.len() as u32;
+        self.recent[place_of(pc)] = (pc, at);
+        let len = block.words.len() as u32;
+        let starts = block.starts;
         self.spans.insert(at, Span { pc, starts, len });
+        // The block's exits to addresses that are known: each jumps
+        // straight to the block for its address if there is one, and
+        // enters the nucleus until there is.
+        for (index, to) in block.exits {
+            let site = at + 4 * index as u64;
+            let before = block.words[index as usize];
+            self.unlinked.entry(to).or_default().push((site, before));
+            if let Some(target) = self.blocks.get(&to).copied() {
+                self.link(gate, to, target);
+            }
+        }
+        // And the exits that waited for this block.
+        self.link(gate, pc, at);
         Ok(at)
+    }
+
+    /// Make the exits that go on at guest address `pc` jump straight to
+    /// the block for it, at `at`. The checker has its say on each jump, as
+    /// on every word.
+    fn link<H: Host>(&mut self, gate: &mut Gate<H>, pc: u64, at: u64) {
+        let Some(exits) = self.unlinked.remove(&pc) else {
+            return;
+        };
+        let linked = self.linked.entry(pc).or_default();
+        for (site, before) in exits {
+            if gate.install(site, translator::jump(site, at)) {
+                linked.push((site, before));
+            }
+        }
     }
 
     /// Drop the translations of the guest code at `addr..addr + len`: the
     /// memory there is no longer what they were made from. No thread is in
     /// the middle of a block while the supervisor runs, so none is in use.
-    /// Their words stay in the code cache, out of reach.
-    pub fn forget(&mut self, addr: u64, len: u64) {
+    /// Their words stay in the code cache, out of reach: the exits of
+    /// other blocks that jumped straight to them enter the nucleus again.
+    pub fn forget<H: Host>(&mut self, gate: &mut Gate<H>, addr: u64, len: u64) {
         let end = addr.saturating_add(len);
         let from = addr.saturating_sub(4 * translator::MAX_BLOCK as u64);
         let stale: Vec<u64> = self
@@ -197,6 +263,14 @@ impl Space {
             .collect();
         for pc in stale {
             self.blocks.remove(&pc);
+            if self.recent[place_of(pc)].0 == pc {
+                self.recent[place_of(pc)] = NONE;
+            }
+            for (site, before) in self.linked.remove(&pc).unwrap_or_default() {
+                if gate.install(site, before) {
+                    self.unlinked.entry(pc).or_default().push((site, before));
+                }
+            }
         }
     }
 
@@ -210,6 +284,9 @@ impl Space {
     pub fn forget_all(&mut self) {
         self.blocks.clear();
         self.spans.clear();
+        self.linked.clear();
+        self.unlinked.clear();
+        self.recent.fill(NONE);
         self.next = self.first;
     }
 
@@ -236,7 +313,7 @@ impl Space {
     /// Returns the code-cache address to enter the sandbox at.
     pub fn continue_at<H: Host>(&mut self, gate: &mut Gate<H>, pc: u64) -> Result<u64, Stop> {
         let at = self.block(gate, pc)?;
-        if !gate.write(CTX_NEXT, (at - self.code_base) / 4) {
+        if !gate.write(CTX_NEXT, (at - self.code_base) / 4) || !gate.write(CTX_FUEL, FUEL) {
             return Err(Stop::Denied);
         }
         Ok(self.restore)

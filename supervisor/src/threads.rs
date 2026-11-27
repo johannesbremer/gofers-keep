@@ -131,8 +131,16 @@ const TICK: u64 = 500;
 /// After this many entries into the nucleus another thread gets its turn.
 const SLICE: u32 = 2000;
 /// How long a thread that waits for something from outside goes without
-/// looking for it while other threads run, in nanoseconds.
-const LOOK: u64 = 1_000_000;
+/// looking for it while other threads run, in nanoseconds. To look, the
+/// thread takes its turn and asks the host; a container's kernel has such
+/// a thread at all times, so this is what a busy container pays for
+/// being reachable, and how long a connection waits at most to be seen.
+const LOOK: u64 = 10_000_000;
+
+/// With the host's time: after this many entries into the nucleus that
+/// did not need the time, the host's clock is asked all the same. Most
+/// entries only find the next block, and asking costs more than that.
+const ASK: u32 = 64;
 
 const EINTR: u64 = 4;
 const ETIMEDOUT: u64 = 110;
@@ -147,6 +155,8 @@ pub struct Threads {
     pub real: Option<u64>,
     /// Entries into the nucleus since the current thread got its turn.
     slice: u32,
+    /// Entries into the nucleus since the host's clock was last asked.
+    asked: u32,
     /// What the clock said when the threads that wait for something from
     /// outside last looked for it.
     looked: u64,
@@ -174,6 +184,7 @@ impl Threads {
             clock: 0,
             real: None,
             slice: 0,
+            asked: 0,
             looked: 0,
             next_tid: 2,
         }
@@ -390,6 +401,15 @@ impl Threads {
         }
     }
 
+    /// Have the clock say what the host's says now, with real time: for
+    /// an entry into the nucleus that needs the time.
+    pub fn refresh<H: Host, S: Sandboxes<H>>(&mut self, boxes: &mut S) {
+        if self.real.is_some() {
+            self.asked = 0;
+            self.tick(boxes, 0);
+        }
+    }
+
     /// Move the clock: with real time to what the host's says, otherwise
     /// by `step`.
     fn tick<H: Host, S: Sandboxes<H>>(&mut self, boxes: &mut S, step: u64) {
@@ -424,7 +444,11 @@ impl Threads {
     /// context block. Called once for each entry into the nucleus, after
     /// the entry has been served.
     pub fn schedule<H: Host, S: Sandboxes<H>>(&mut self, boxes: &mut S) -> Result<(), Stop> {
-        self.tick(boxes, TICK);
+        self.asked += 1;
+        if self.real.is_none() || self.asked >= ASK {
+            self.asked = 0;
+            self.tick(boxes, TICK);
+        }
         self.slice += 1;
         let cur = self.current;
         let n = self.threads.len();

@@ -525,11 +525,13 @@ impl Host for HostLayer {
     }
 
     fn clock(&self, which: u32) -> u64 {
-        let id = if which == 0 {
-            libc::CLOCK_MONOTONIC
-        } else {
-            libc::CLOCK_REALTIME
-        };
+        if which == 0 {
+            // The time this machine has been up and awake: the system's
+            // quickest clock, and one that never goes back. The
+            // supervisor asks for it at every entry into the nucleus.
+            return unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) };
+        }
+        let id = libc::CLOCK_REALTIME;
         let mut t = libc::timespec {
             tv_sec: 0,
             tv_nsec: 0,
@@ -639,4 +641,6 @@ fn readable(fd: i32) -> bool {
 
 unsafe extern "C" {
     fn sys_icache_invalidate(start: *mut libc::c_void, len: usize);
+    /// What the clock `clock` says, in nanoseconds. macOS's own.
+    fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64;
 }

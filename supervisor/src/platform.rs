@@ -240,7 +240,7 @@ impl Supervisor {
         }
         // What was translated from there is not good any more.
         let space = &mut self.spaces[k];
-        space.forget(addr, len);
+        space.forget(gate, addr, len);
         if let Some(x) = &mut space.executable {
             x.remove(addr, end);
             if access & EXEC != 0 {
@@ -270,7 +270,7 @@ impl Supervisor {
             return err(EINVAL);
         }
         let space = &mut self.spaces[k];
-        space.forget(addr, len);
+        space.forget(gate, addr, len);
         if let Some(x) = &mut space.executable {
             x.remove(addr, end);
         }
@@ -404,7 +404,7 @@ impl Supervisor {
                 let Some(w) = read_u32(gate, pc) else {
                     return self.leave_app(boxes, FAULT, pc, EXEC);
                 };
-                match self.emulated(gate, w) {
+                match self.emulated(gate, k, w) {
                     Ok(()) => {
                         self.threads.current().pc = pc.wrapping_add(4);
                         Ok(())

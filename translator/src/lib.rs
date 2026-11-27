@@ -79,6 +79,12 @@ use alloc::vec::Vec;
 /// Guest address of the context block. It holds the guest registers that
 /// have no host register, and the guest address to continue at.
 pub const CTX: u64 = 0x4000;
+/// What a guest reads in the system register `ctr_el0`: lines of 16384
+/// bytes in the instruction cache and of 64 in the data cache, and no need
+/// to clean the data cache after code was written.
+pub const CTR: u64 = 0x9444_C00C;
+/// The bytes of a line of the instruction cache, as `CTR` says it.
+pub const CODE_LINE: u64 = 4 << (CTR & 15);
 /// Guest address of the slot for the guest address to continue at.
 pub const CTX_PC: u64 = CTX + 8 * 32;
 /// Guest address of the slot for the guest's stack pointer, while the guest
@@ -104,6 +110,12 @@ pub const CTX_FLAGS: u64 = CTX + 8 * 36;
 /// supervisor makes it 0 when another thread gets its turn or a signal
 /// handler is called, and the store then does not go through.
 pub const CTX_EXCL: u64 = CTX + 8 * 37;
+/// Guest address of the slot that counts down the blocks a thread runs
+/// before it comes back to the nucleus by itself. Blocks jump to each
+/// other without the nucleus; every block takes one off this count first,
+/// and at 0 it enters the nucleus, so that no thread runs for ever while
+/// another waits. The supervisor fills it up at every entry.
+pub const CTX_FUEL: u64 = CTX + 8 * 38;
 /// Guest address of the SIMD and floating-point registers `v0` to `v31`,
 /// 16 bytes each.
 pub const CTX_V: u64 = CTX + 0x200;
@@ -209,9 +221,10 @@ fn vscale(w: u32) -> u32 {
     }
 }
 
-/// The 64-bit pattern that `movi` or `mvni` with these fields puts into
-/// each half of a SIMD register, or `None` for the forms not known here.
-fn simd_imm(op: u32, cmode: u32, imm8: u64) -> Option<u64> {
+/// The 64-bit pattern that `movi`, `mvni` or `fmov` with these fields puts
+/// into each half of a SIMD register, or `None` for the forms not known
+/// here. Public for the test that compares it with the machine.
+pub fn simd_imm(op: u32, cmode: u32, imm8: u64) -> Option<u64> {
     let replicate = |v: u64, bits: u32| {
         let mut r = 0;
         let mut i = 0;
@@ -240,6 +253,18 @@ fn simd_imm(op: u32, cmode: u32, imm8: u64) -> Option<u64> {
             }
             return Some(r);
         }
+        // fmov: a floating-point number in every element, single or with
+        // op double: a sign, three bits of exponent and four of fraction
+        15 => {
+            let (sign, b6, rest) = (imm8 >> 7 & 1, imm8 >> 6 & 1, imm8 & 0x3F);
+            return Some(if op == 0 {
+                let exponent = (1 - b6) << 7 | (b6 * 0x1F) << 2 | rest >> 4;
+                replicate(sign << 31 | exponent << 23 | (rest & 15) << 19, 32)
+            } else {
+                let exponent = (1 - b6) << 10 | (b6 * 0xFF) << 2 | rest >> 4;
+                sign << 63 | exponent << 52 | (rest & 15) << 48
+            });
+        }
         _ => return None,
     };
     Some(if op == 1 { !value } else { value })
@@ -253,6 +278,10 @@ enum R31 {
 }
 
 struct Out {
+    /// Where the block jumps on to a guest address that is known when it
+    /// is translated: the index of the first word of the code that enters
+    /// the nucleus for it, and the guest address.
+    exits: Vec<(u32, u64)>,
     words: Vec<u32>,
     at: u64,
     entries: Entries,
@@ -472,10 +501,26 @@ impl Out {
 
     /// Leave the block: continue at guest address `g`.
     fn exit_to(&mut self, g: u64) {
+        self.exits.push((self.words.len() as u32, g));
+        self.leave_to(g);
+    }
+
+    /// Enter the nucleus to go on at guest address `g`, and never any
+    /// other way.
+    fn leave_to(&mut self, g: u64) {
         self.mov_imm(T0, g);
         self.store_ctx(T0, CTX_PC);
         self.b(self.entries.resolve);
     }
+}
+
+/// The instruction word at code-cache address `from` that jumps to
+/// code-cache address `to`: `b to`. The supervisor puts it in the place of
+/// the first word of an exit, once the block for the exit's guest address
+/// is there.
+pub fn jump(from: u64, to: u64) -> u32 {
+    let off = (to.wrapping_sub(from) as i64) / 4;
+    0x1400_0000 | (off as u32 & 0x03FF_FFFF)
 }
 
 /// The stub through which blocks leave for the nucleus, to be placed at
@@ -484,6 +529,7 @@ impl Out {
 /// to the nucleus's entry slot at code-cache address `slot`.
 pub fn save_stub(at: u64, kind: u64, slot: u64) -> Vec<u32> {
     let mut o = Out {
+        exits: Vec::new(),
         words: Vec::new(),
         at,
         entries: NO_ENTRIES,
@@ -509,6 +555,7 @@ pub fn save_stub(at: u64, kind: u64, slot: u64) -> Vec<u32> {
 /// anywhere.
 pub fn restore_stub() -> Vec<u32> {
     let mut o = Out {
+        exits: Vec::new(),
         words: Vec::new(),
         at: 0,
         entries: NO_ENTRIES,
@@ -537,6 +584,22 @@ const NO_ENTRIES: Entries = Entries {
     emulate: 0,
 };
 
+/// A block of guest code, translated.
+pub struct Block {
+    /// The words, to be placed where the translator was told.
+    pub words: Vec<u32>,
+    /// Where the code for each guest instruction starts: entry `i` is the
+    /// index of the first word for the instruction at `pc + 4 * i`. With
+    /// it, an address in the translated code can be traced back to the
+    /// guest instruction it belongs to.
+    pub starts: Vec<u32>,
+    /// Where the block goes on at a guest address that was known when it
+    /// was translated: the index of the first word of the code that enters
+    /// the nucleus for it, and the guest address. That word can be
+    /// replaced by a jump to the block for the address ([`jump`]).
+    pub exits: Vec<(u32, u64)>,
+}
+
 /// Translate the block of guest code that starts at guest address `pc`, to
 /// be placed at code-cache address `at`. `read` gives the guest instruction
 /// word at a guest address, or `None` where the guest has no memory.
@@ -548,26 +611,40 @@ pub fn translate(
     at: u64,
     entries: &Entries,
 ) -> Vec<u32> {
-    translate_block(read, pc, at, entries).0
+    translate_block(read, pc, at, entries).words
 }
 
-/// As [`translate`], and with the words also where the code for each guest
-/// instruction starts: entry `i` is the index of the first word for the
-/// instruction at `pc + 4 * i`. With it, an address in the translated code
-/// can be traced back to the guest instruction it belongs to.
+/// As [`translate`], with what the supervisor needs to know of the block.
+///
+/// The block starts by taking one off the count in [`CTX_FUEL`], and
+/// enters the nucleus to go on at `pc` itself if that leaves nothing.
 pub fn translate_block(
     read: &mut dyn FnMut(u64) -> Option<u32>,
     pc: u64,
     at: u64,
     entries: &Entries,
-) -> (Vec<u32>, Vec<u32>) {
+) -> Block {
     let mut o = Out {
+        exits: Vec::new(),
         words: Vec::new(),
         at,
         entries: *entries,
     };
+    // ldr x16, fuel; sub x16, x16, #1; str x16, fuel; cbnz x16, on
+    o.load_ctx(T0, CTX_FUEL);
+    o.emit(0xD100_0400 | T0 << 5 | T0);
+    o.store_ctx(T0, CTX_FUEL);
+    let branch = o.words.len();
+    o.emit(0);
+    o.leave_to(pc);
+    o.words[branch] = 0xB500_0000 | ((o.words.len() - branch) as u32) << 5 | T0;
     let mut starts = Vec::new();
     let mut pc = pc;
+    let done = |o: Out, starts: Vec<u32>| Block {
+        words: o.words,
+        starts,
+        exits: o.exits,
+    };
     for _ in 0..MAX_BLOCK {
         starts.push(o.words.len() as u32);
         let Some(w) = read(pc) else {
@@ -577,22 +654,33 @@ pub fn translate_block(
             if starts.len() == 1 {
                 unsupported(&mut o, pc);
             } else {
-                o.exit_to(pc);
+                o.leave_to(pc);
             }
-            return (o.words, starts);
+            return done(o, starts);
         };
         if !instruction(&mut o, pc, w) {
-            return (o.words, starts);
+            return done(o, starts);
         }
         pc = pc.wrapping_add(4);
     }
     o.exit_to(pc);
-    (o.words, starts)
+    done(o, starts)
 }
 
-/// Does the translator know the guest instruction word `w`? For tools that
+/// What the translator makes of one guest instruction word, for tools that
 /// look at a program before running it.
-pub fn supported(w: u32) -> bool {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Fate {
+    /// Translated: the code for it does what it does.
+    Translated,
+    /// Left to the supervisor, which emulates it or not.
+    Emulated,
+    /// Not known: a program that comes to it ends.
+    Unknown,
+}
+
+/// What the translator makes of the guest instruction word `w`.
+pub fn fate(w: u32) -> Fate {
     let entries = Entries {
         syscall: 0x1000,
         resolve: 0x1004,
@@ -600,21 +688,37 @@ pub fn supported(w: u32) -> bool {
         emulate: 0x100c,
     };
     let mut o = Out {
+        exits: Vec::new(),
         words: Vec::new(),
         at: 0x2000,
         entries,
     };
-    let goes_on = instruction(&mut o, 0x40_0000, w);
-    let to_unsupported = {
+    if instruction(&mut o, 0x40_0000, w) {
+        return Fate::Translated;
+    }
+    // The last word of what was emitted, if it is the jump to `entry`.
+    let jumps_to = |entry: u64| {
         let mut probe = Out {
+            exits: Vec::new(),
             words: Vec::new(),
             at: 0x2000 + 4 * o.words.len().saturating_sub(1) as u64,
             entries,
         };
-        probe.b(entries.unsupported);
-        probe.words[0]
+        probe.b(entry);
+        o.words.last() == Some(&probe.words[0])
     };
-    goes_on || o.words.last() != Some(&to_unsupported)
+    if jumps_to(entries.unsupported) {
+        Fate::Unknown
+    } else if jumps_to(entries.emulate) {
+        Fate::Emulated
+    } else {
+        Fate::Translated
+    }
+}
+
+/// Does the translator know the guest instruction word `w`?
+pub fn supported(w: u32) -> bool {
+    fate(w) != Fate::Unknown
 }
 
 /// Does the guest instruction word `w` store to memory? For telling what a
@@ -1314,6 +1418,33 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         o.store_ctx(T0, CTX_PC);
         o.b(o.entries.emulate);
         return false;
+    }
+    // mrs xt, ctr_el0: how the caches are laid out. What matters of it
+    // here is what a program does after it has written code: it has to
+    // say so for every line of the instruction cache (bit 29 is 0), and a
+    // line is a page of the host, so that it says so once for each page.
+    // It need not do anything for the data cache (bit 28).
+    if w & 0xFFFF_FFE0 == 0xD53B_0020 {
+        let d = o.dest(rd, R31::Zr);
+        o.mov_imm(d, CTR);
+        o.finish(rd, R31::Zr);
+        return true;
+    }
+    // ic ivau, xt: the program has written code in the line at the address
+    // in xt. The supervisor drops what was translated from there.
+    if w & 0xFFFF_FFE0 == 0xD50B_7520 {
+        o.mov_imm(T0, pc);
+        o.store_ctx(T0, CTX_PC);
+        o.b(o.entries.emulate);
+        return false;
+    }
+    // dc cvau|cvac|cvap|civac, xt: data that was written is to reach the
+    // memory. There is one memory here: nothing to do.
+    if matches!(
+        w & 0xFFFF_FFE0,
+        0xD50B_7B20 | 0xD50B_7A20 | 0xD50B_7C20 | 0xD50B_7E20
+    ) {
+        return true;
     }
     // mrs xt, dczid_el0: zeroing memory by the block is not allowed here.
     if w & 0xFFFF_FFE0 == 0xD53B_00E0 {

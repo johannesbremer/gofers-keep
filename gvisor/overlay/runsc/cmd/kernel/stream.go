@@ -17,87 +17,116 @@
 package main
 
 import (
+	"sync"
+
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/context"
-	"gvisor.dev/gvisor/pkg/errors/linuxerr"
-	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/pipefs"
+	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
-	"gvisor.dev/gvisor/pkg/usermem"
 )
-
-// stream is a file of the container that is one of the kernel's own
-// standard streams: what the container writes to it, the kernel writes on,
-// at once, and what the container reads from it, the kernel reads.
-//
-// A read waits in the kernel's own read until there is something. A signal
-// for the process does not end that wait.
-type stream struct {
-	vfsfd vfs.FileDescription
-	vfs.FileDescriptionDefaultImpl
-	vfs.DentryMetadataFileDescriptionImpl
-	vfs.NoLockFD
-
-	// The kernel's descriptor: 0, 1 or 2.
-	host int
-}
-
-var _ vfs.FileDescriptionImpl = (*stream)(nil)
-
-// newStream makes a file for the kernel's descriptor host, to read or to
-// write as flags say.
-func newStream(ctx context.Context, vfsObj *vfs.VirtualFilesystem, host int, flags uint32) (*vfs.FileDescription, error) {
-	vd := vfsObj.NewAnonVirtualDentry("[stream]")
-	defer vd.DecRef(ctx)
-	s := &stream{host: host}
-	if err := s.vfsfd.Init(s, flags, auth.CredentialsFromContext(ctx), vd.Mount(), vd.Dentry(), &vfs.FileDescriptionOptions{
-		UseDentryMetadata: true,
-		DenyPRead:         true,
-		DenyPWrite:        true,
-		DenySpliceIn:      true,
-	}); err != nil {
-		return nil, err
-	}
-	return &s.vfsfd, nil
-}
 
 // How many bytes go through at a time.
 const piece = 1 << 16
 
-// Release implements vfs.FileDescriptionImpl.Release.
-func (*stream) Release(context.Context) {}
-
-// Read implements vfs.FileDescriptionImpl.Read.
-func (s *stream) Read(ctx context.Context, dst usermem.IOSequence, opts vfs.ReadOptions) (int64, error) {
-	buf := make([]byte, min(dst.NumBytes(), piece))
-	if len(buf) == 0 {
-		return 0, nil
-	}
-	n, err := unix.Read(s.host, buf)
-	if err != nil {
-		return 0, linuxerr.EIO
-	}
-	done, err := dst.CopyOut(ctx, buf[:n])
-	return int64(done), err
+// streams are the standard streams of the container's first process when
+// it has no terminal: three pipes of the container's kernel, as Docker
+// gives a container. The process has one end of each, and this program
+// carries bytes between the other ends and its own standard streams.
+//
+// They are pipes and not this program's streams themselves because
+// programs treat them as pipes: they ask what kind of file their output
+// is, and they open /dev/stdout and /dev/stderr, which are these files
+// under other names, to write their logs.
+type streams struct {
+	ctx context.Context
+	// This program's ends: what it writes to input, the process reads;
+	// what the process writes, it reads from output and errors.
+	input, output, errors *vfs.FileDescription
+	// Closed when the process is over.
+	over chan struct{}
+	// What the process wrote is still on its way out.
+	written sync.WaitGroup
 }
 
-// Write implements vfs.FileDescriptionImpl.Write.
-func (s *stream) Write(ctx context.Context, src usermem.IOSequence, opts vfs.WriteOptions) (int64, error) {
-	var total int64
-	for src.NumBytes() > 0 {
-		buf := make([]byte, min(src.NumBytes(), piece))
-		n, err := src.CopyIn(ctx, buf)
-		for at := 0; at < n; {
-			w, werr := unix.Write(s.host, buf[at:n])
-			if werr != nil {
-				return total, linuxerr.EIO
-			}
-			at += w
-			total += int64(w)
-		}
-		if err != nil || n == 0 {
-			return total, err
-		}
-		src = src.DropFirst(n)
+// newStreams makes the pipes and gives the process its ends as the
+// descriptors 0, 1 and 2 of fdTable.
+func newStreams(ctx context.Context, k *kernel.Kernel, fdTable *kernel.FDTable) (*streams, error) {
+	s := &streams{ctx: ctx, over: make(chan struct{})}
+	var theirs [3]*vfs.FileDescription
+	var err error
+	if theirs[0], s.input, err = pipefs.NewConnectedPipeFDs(ctx, k.PipeMount(), 0); err != nil {
+		return nil, err
 	}
-	return total, nil
+	if s.output, theirs[1], err = pipefs.NewConnectedPipeFDs(ctx, k.PipeMount(), 0); err != nil {
+		return nil, err
+	}
+	if s.errors, theirs[2], err = pipefs.NewConnectedPipeFDs(ctx, k.PipeMount(), 0); err != nil {
+		return nil, err
+	}
+	for fd, end := range theirs {
+		_, err := fdTable.NewFDAt(ctx, int32(fd), end, kernel.FDFlags{})
+		end.DecRef(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+// toHost writes b to this program's descriptor fd.
+func toHost(fd int, b []byte) error {
+	for at := 0; at < len(b); {
+		w, err := unix.Write(fd, b[at:])
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		at += w
+	}
+	return nil
+}
+
+// carry starts carrying bytes: what the process writes goes out as it
+// comes, and what comes in on this program's standard input goes to the
+// process, until that input is at its end. Then the process reads the
+// end too.
+func (s *streams) carry() {
+	for _, from := range []struct {
+		end  *vfs.FileDescription
+		host int
+	}{{s.output, 1}, {s.errors, 2}} {
+		s.written.Add(1)
+		go func() {
+			defer s.written.Done()
+			readFrom(s.ctx, from.end, func(b []byte) error {
+				return toHost(from.host, b)
+			}, s.over)
+		}()
+	}
+	go func() {
+		defer s.input.DecRef(s.ctx)
+		buf := make([]byte, piece)
+		for {
+			n, err := unix.Read(0, buf)
+			if err == unix.EINTR {
+				continue
+			}
+			if n <= 0 || err != nil {
+				return
+			}
+			if !writeTo(s.ctx, s.input, buf[:n], s.over) {
+				return
+			}
+		}
+	}()
+}
+
+// finish is for when the process is over: what it wrote last still goes
+// out.
+func (s *streams) finish() {
+	close(s.over)
+	s.written.Wait()
 }

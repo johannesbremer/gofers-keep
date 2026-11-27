@@ -671,8 +671,437 @@ impl<H: Host> Cpu<'_, H> {
     }
 }
 
+/// Is the single or double with the bits `x` not a number?
+fn is_nan(x: u64, double: bool) -> bool {
+    if double {
+        f64::from_bits(x).is_nan()
+    } else {
+        f32::from_bits(x as u32).is_nan()
+    }
+}
+
+/// The bit that says of something that is not a number that it is a quiet
+/// one.
+fn quiet(double: bool) -> u64 {
+    if double { 1 << 51 } else { 1 << 22 }
+}
+
+/// What the machine gives for two operands of which one is not a number:
+/// the first signalling one, made quiet, or else the first quiet one.
+/// `None` if both are numbers.
+fn nan_of(a: u64, b: u64, double: bool) -> Option<u64> {
+    let q = quiet(double);
+    let (na, nb) = (is_nan(a, double), is_nan(b, double));
+    if na && a & q == 0 {
+        Some(a | q)
+    } else if nb && b & q == 0 {
+        Some(b | q)
+    } else if na {
+        Some(a)
+    } else if nb {
+        Some(b)
+    } else {
+        None
+    }
+}
+
+/// A lane as a double. A single is one exactly.
+fn wide(x: u64, double: bool) -> f64 {
+    if double {
+        f64::from_bits(x)
+    } else {
+        f64::from(f32::from_bits(x as u32))
+    }
+}
+
+/// A double as a lane: as it is, or as the single nearest to it.
+fn narrow(v: f64, double: bool) -> u64 {
+    if double {
+        v.to_bits()
+    } else {
+        (v as f32).to_bits() as u64
+    }
+}
+
+/// The sign of a lane.
+fn sign(double: bool) -> u64 {
+    if double { 1 << 63 } else { 1 << 31 }
+}
+
+/// Floating-point operations on two lanes that hold singles or doubles.
+#[derive(Clone, Copy, PartialEq)]
+enum Float {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Max,
+    Min,
+    MaxNumber,
+    MinNumber,
+    Difference,
+    MulExtended,
+    Equal,
+    AtLeast,
+    Greater,
+    AbsoluteAtLeast,
+    AbsoluteGreater,
+}
+
+/// One such operation on the lanes `a` and `b`.
+fn float(op: Float, a: u64, b: u64, double: bool) -> u64 {
+    // The arithmetic is the machine's own, in the lane's precision: so
+    // are its rounding and what it makes of operands that are no numbers.
+    let arith = |d: fn(f64, f64) -> f64, s: fn(f32, f32) -> f32| -> u64 {
+        if double {
+            d(f64::from_bits(a), f64::from_bits(b)).to_bits()
+        } else {
+            s(f32::from_bits(a as u32), f32::from_bits(b as u32)).to_bits() as u64
+        }
+    };
+    let (x, y) = (wide(a, double), wide(b, double));
+    let all = if double { u64::MAX } else { 0xFFFF_FFFF };
+    let mask = |holds: bool| if holds { all } else { 0 };
+    match op {
+        Float::Add => arith(|x, y| x + y, |x, y| x + y),
+        Float::Sub => arith(|x, y| x - y, |x, y| x - y),
+        Float::Mul => arith(|x, y| x * y, |x, y| x * y),
+        Float::Div => arith(|x, y| x / y, |x, y| x / y),
+        Float::Difference => arith(|x, y| x - y, |x, y| x - y) & !sign(double),
+        Float::MulExtended => {
+            if (x == 0.0 && y.is_infinite()) || (x.is_infinite() && y == 0.0) {
+                narrow(2.0, double) | ((a ^ b) & sign(double))
+            } else {
+                arith(|x, y| x * y, |x, y| x * y)
+            }
+        }
+        Float::Max | Float::Min | Float::MaxNumber | Float::MinNumber => {
+            let q = quiet(double);
+            let number = matches!(op, Float::MaxNumber | Float::MinNumber);
+            // A quiet one that is no number gives way to a number.
+            if number && is_nan(a, double) && a & q != 0 && !is_nan(b, double) {
+                b
+            } else if number && is_nan(b, double) && b & q != 0 && !is_nan(a, double) {
+                a
+            } else if let Some(n) = nan_of(a, b, double) {
+                n
+            } else if matches!(op, Float::Max | Float::MaxNumber) {
+                narrow(max(x, y), double)
+            } else {
+                narrow(min(x, y), double)
+            }
+        }
+        Float::Equal => mask(x == y),
+        Float::AtLeast => mask(x >= y),
+        Float::Greater => mask(x > y),
+        Float::AbsoluteAtLeast => mask(x.abs() >= y.abs()),
+        Float::AbsoluteGreater => mask(x.abs() > y.abs()),
+    }
+}
+
+/// `c + a * b` on lanes, with one rounding. Of operands that are no
+/// numbers the machine takes the first signalling one, made quiet, and
+/// else the first quiet one, in the order `c`, `a`, `b`; but zero times
+/// infinity with a quiet `c` gives the machine's own one.
+fn float_fused(a: u64, b: u64, c: u64, double: bool) -> u64 {
+    let q = quiet(double);
+    let nan = |x: u64| is_nan(x, double);
+    let signals = |x: u64| nan(x) && x & q == 0;
+    let (x, y) = (wide(a, double), wide(b, double));
+    let no_product = (x == 0.0 && y.is_infinite()) || (x.is_infinite() && y == 0.0);
+    if signals(c) {
+        c | q
+    } else if signals(a) {
+        a | q
+    } else if signals(b) {
+        b | q
+    } else if nan(c) {
+        if no_product {
+            if double { 0x7FF8 << 48 } else { 0x7FC0 << 16 }
+        } else {
+            c
+        }
+    } else if nan(a) {
+        a
+    } else if nan(b) {
+        b
+    } else {
+        narrow(fma(x, y, wide(c, double), !double), double)
+    }
+}
+
+/// SIMD instructions that work on singles and doubles in the lanes of
+/// registers, and their forms for the lowest lane alone. `None` for one
+/// this does not know.
+fn float_vector<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
+    let (rd, rn, rm) = (fld(w, 0, 5), fld(w, 5, 5), fld(w, 16, 5));
+    let bytes = if fld(w, 30, 1) == 1 { 16 } else { 8 };
+    let u = fld(w, 29, 1) == 1;
+    let scalar = fld(w, 28, 1) == 1;
+    let double = fld(w, 22, 1) == 1;
+    let size = if double { 8 } else { 4 };
+    // How many lanes: one in the scalar forms, which have bit 30 set too.
+    let lanes = if scalar { 1 } else { bytes / size };
+    let done = |cpu: &mut Cpu<H>, r: [u8; 16]| -> Option<()> {
+        if scalar {
+            cpu.set_vec(rd, r, size)
+        } else {
+            cpu.set_vec(rd, r, bytes)
+        }
+    };
+    // Three registers, lane by lane: 0 Q U 0 1110 a sz 1 Rm opcode 1 Rn Rd
+    // with an opcode from 11000 on, and with bit 28 for the lowest lane
+    // alone.
+    if w & 0x8F20_C400 == 0x0E20_C400 && (!scalar || fld(w, 30, 1) == 1) {
+        if !scalar && lanes == 1 {
+            return None;
+        }
+        let (a, b, d) = (cpu.vec(rn)?, cpu.vec(rm)?, cpu.vec(rd)?);
+        let second = fld(w, 23, 1) == 1;
+        let opcode = fld(w, 11, 5);
+        // Pairs of neighbours, of the first register and then of the
+        // second: faddp, fmaxp, fminp, fmaxnmp, fminnmp.
+        let pairs = match (u, second, opcode) {
+            (true, false, 0b11010) => Some(Float::Add),
+            (true, false, 0b11110) => Some(Float::Max),
+            (true, true, 0b11110) => Some(Float::Min),
+            (true, false, 0b11000) => Some(Float::MaxNumber),
+            (true, true, 0b11000) => Some(Float::MinNumber),
+            _ => None,
+        };
+        let mut r = [0u8; 16];
+        if let Some(op) = pairs {
+            if scalar {
+                return None;
+            }
+            for i in 0..lanes {
+                let from = if i < lanes / 2 { &a } else { &b };
+                let j = 2 * (i % (lanes / 2));
+                let v = float(op, lane(from, size, j), lane(from, size, j + 1), double);
+                set_lane(&mut r, size, i, v);
+            }
+            return done(cpu, r);
+        }
+        let op = match (u, second, opcode) {
+            (false, false, 0b11000) => Float::MaxNumber,
+            (false, true, 0b11000) => Float::MinNumber,
+            (false, false, 0b11010) => Float::Add,
+            (false, true, 0b11010) => Float::Sub,
+            (false, false, 0b11011) => Float::MulExtended,
+            (false, false, 0b11100) => Float::Equal,
+            (false, false, 0b11110) => Float::Max,
+            (false, true, 0b11110) => Float::Min,
+            (true, false, 0b11011) => Float::Mul,
+            (true, false, 0b11100) => Float::AtLeast,
+            (true, false, 0b11101) => Float::AbsoluteAtLeast,
+            (true, false, 0b11111) => Float::Div,
+            (true, true, 0b11010) => Float::Difference,
+            (true, true, 0b11100) => Float::Greater,
+            (true, true, 0b11101) => Float::AbsoluteGreater,
+            // fmla, fmls: the product is not rounded before the sum.
+            (false, _, 0b11001) => {
+                if scalar {
+                    return None;
+                }
+                for i in 0..lanes {
+                    let (x, y) = (lane(&a, size, i), lane(&b, size, i));
+                    let x = if second { x ^ sign(double) } else { x };
+                    set_lane(
+                        &mut r,
+                        size,
+                        i,
+                        float_fused(x, y, lane(&d, size, i), double),
+                    );
+                }
+                return done(cpu, r);
+            }
+            _ => return None,
+        };
+        // Of these the machine has for one lane alone only fmulx, the
+        // comparisons and fabd.
+        if scalar
+            && !matches!(
+                op,
+                Float::MulExtended
+                    | Float::Equal
+                    | Float::AtLeast
+                    | Float::Greater
+                    | Float::AbsoluteAtLeast
+                    | Float::AbsoluteGreater
+                    | Float::Difference
+            )
+        {
+            return None;
+        }
+        for i in 0..lanes {
+            let v = float(op, lane(&a, size, i), lane(&b, size, i), double);
+            set_lane(&mut r, size, i, v);
+        }
+        return done(cpu, r);
+    }
+    // One source, lane by lane: 0 Q U 0 1110 a sz 10000 opcode 10 Rn Rd,
+    // and with bit 28 for the lowest lane alone.
+    if w & 0x8F3E_0C00 == 0x0E20_0800 && (!scalar || fld(w, 30, 1) == 1) {
+        let second = fld(w, 23, 1) == 1;
+        let opcode = fld(w, 12, 5);
+        let a = cpu.vec(rn)?;
+        let mut r = [0u8; 16];
+        // fcvtn, fcvtn2: doubles to singles, into the lower half of the
+        // register or into the upper half, which leaves the lower one.
+        // fcvtl, fcvtl2: singles of the lower or the upper half to doubles.
+        if !u && !second && !scalar && matches!(opcode, 0b10110 | 0b10111) {
+            if !double {
+                return None;
+            }
+            let upper = bytes == 16;
+            if opcode == 0b10110 {
+                if upper {
+                    r = cpu.vec(rd)?;
+                    r[8..].fill(0);
+                }
+                for i in 0..2 {
+                    let v = f64::from_bits(lane(&a, 8, i)) as f32;
+                    set_lane(&mut r, 4, i + if upper { 2 } else { 0 }, v.to_bits() as u64);
+                }
+            } else {
+                for i in 0..2 {
+                    let x = lane(&a, 4, i + if upper { 2 } else { 0 }) as u32;
+                    set_lane(&mut r, 8, i, f64::from(f32::from_bits(x)).to_bits());
+                }
+            }
+            return cpu.set_v(rd, u128::from_le_bytes(r));
+        }
+        if !scalar && lanes == 1 {
+            return None;
+        }
+        // To an integer in the lane: how to round, and whether the
+        // integer has no sign. The forms that round towards zero are
+        // done with the conversions above.
+        let to_integer = match (second, opcode) {
+            (false, 0b11010) => Some(0),
+            (false, 0b11011) => Some(2),
+            (false, 0b11100) => Some(4),
+            (true, 0b11010) => Some(1),
+            _ => None,
+        };
+        // To a whole number that stays a floating-point number: frintn,
+        // frintm, frintp, frintz, frinta, and frintx and frinti, which
+        // round as the machine is set to: to the nearest.
+        let to_whole = match (u, second, opcode) {
+            (false, false, 0b11000) => Some(0),
+            (false, false, 0b11001) => Some(2),
+            (false, true, 0b11000) => Some(1),
+            (false, true, 0b11001) => Some(3),
+            (true, false, 0b11000) => Some(4),
+            (true, false, 0b11001) | (true, true, 0b11001) => Some(0),
+            _ => None,
+        };
+        for i in 0..lanes {
+            let x = lane(&a, size, i);
+            let f = wide(x, double);
+            let all = if double { u64::MAX } else { 0xFFFF_FFFF };
+            let mask = |holds: bool| if holds { all } else { 0 };
+            let v = if let Some(mode) = to_integer {
+                to_int(f, mode, u, double)
+            } else if let Some(mode) = to_whole {
+                if scalar {
+                    return None;
+                }
+                narrow(round(f, mode), double)
+            } else {
+                match (u, second, opcode) {
+                    (false, true, 0b01100) => mask(f > 0.0),
+                    (false, true, 0b01101) => mask(f == 0.0),
+                    (false, true, 0b01110) => mask(f < 0.0),
+                    (true, true, 0b01100) => mask(f >= 0.0),
+                    (true, true, 0b01101) => mask(f <= 0.0),
+                    // fabs, fneg, fsqrt: on whole registers only
+                    (false, true, 0b01111) if !scalar => x & !sign(double),
+                    (true, true, 0b01111) if !scalar => x ^ sign(double),
+                    (true, true, 0b11111) if !scalar => {
+                        if is_nan(x, double) {
+                            x | quiet(double)
+                        } else {
+                            narrow(sqrt(f), double)
+                        }
+                    }
+                    _ => return None,
+                }
+            };
+            set_lane(&mut r, size, i, v);
+        }
+        return done(cpu, r);
+    }
+    // With one lane of the second source for all lanes of the first:
+    // fmul, fmulx, fmla, fmls. 0 Q U 0 1111 1 sz L M Rm opcode H 0 Rn Rd,
+    // and with bit 28 for the lowest lane alone.
+    if w & 0x8F80_0400 == 0x0F80_0000 && (!scalar || fld(w, 30, 1) == 1) {
+        let opcode = fld(w, 12, 4);
+        let (l, h) = (fld(w, 21, 1), fld(w, 11, 1));
+        let fused = match (u, opcode) {
+            (false, 0b0001) => Some(false),
+            (false, 0b0101) => Some(true),
+            (false, 0b1001) | (true, 0b1001) => None,
+            // Not one of these: for the rest of the emulator.
+            _ => return None,
+        };
+        let index = if double {
+            if l != 0 {
+                return None;
+            }
+            h as usize
+        } else {
+            (h << 1 | l) as usize
+        };
+        if !scalar && lanes == 1 {
+            return None;
+        }
+        let (a, b, d) = (cpu.vec(rn)?, cpu.vec(rm)?, cpu.vec(rd)?);
+        let y = lane(&b, size, index);
+        let mut r = [0u8; 16];
+        for i in 0..lanes {
+            let x = lane(&a, size, i);
+            let v = match fused {
+                Some(negated) => {
+                    let x = if negated { x ^ sign(double) } else { x };
+                    float_fused(x, y, lane(&d, size, i), double)
+                }
+                None if u => float(Float::MulExtended, x, y, double),
+                None => float(Float::Mul, x, y, double),
+            };
+            set_lane(&mut r, size, i, v);
+        }
+        return done(cpu, r);
+    }
+    // The two lanes of a register into one number: faddp, fmaxp, fminp,
+    // fmaxnmp, fminnmp. 01 1 11110 a sz 11000 opcode 10 Rn Rd
+    if w & 0xFF3E_0C00 == 0x7E30_0800 {
+        let op = match (fld(w, 23, 1) == 1, fld(w, 12, 5)) {
+            (false, 0b01101) => Float::Add,
+            (false, 0b01111) => Float::Max,
+            (true, 0b01111) => Float::Min,
+            (false, 0b01100) => Float::MaxNumber,
+            (true, 0b01100) => Float::MinNumber,
+            _ => return None,
+        };
+        let a = cpu.vec(rn)?;
+        let mut r = [0u8; 16];
+        set_lane(
+            &mut r,
+            size,
+            0,
+            float(op, lane(&a, size, 0), lane(&a, size, 1), double),
+        );
+        return cpu.set_vec(rd, r, size);
+    }
+    None
+}
+
 /// SIMD instructions on whole registers. `None` for one this does not know.
 fn vector<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
+    if let Some(()) = float_vector(cpu, w) {
+        return Some(());
+    }
     let (rd, rn, rm) = (fld(w, 0, 5), fld(w, 5, 5), fld(w, 16, 5));
     // The register's width in bytes, and whether the instruction is the
     // unsigned one of a pair.
@@ -804,6 +1233,21 @@ fn vector<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
             x.wrapping_add(y)
         };
         return cpu.set_v(rd, v as u128);
+    }
+    // shll, shll2: each lane of the lower or the upper half, twice as
+    // wide and shifted up by its own width
+    if w & 0xBF3F_FC00 == 0x2E21_3800 {
+        let size = 1usize << fld(w, 22, 2);
+        if size == 8 {
+            return None;
+        }
+        let a = cpu.vec(rn)?;
+        let from = if bytes == 16 { 8 / size } else { 0 };
+        let mut r = [0u8; 16];
+        for i in 0..8 / size {
+            set_lane(&mut r, 2 * size, i, lane(&a, size, from + i) << (8 * size));
+        }
+        return cpu.set_v(rd, u128::from_le_bytes(r));
     }
     // One source, lane by lane: cnt, not, rev16, rev32, rev64
     if w & 0x9F3E_0C00 == 0x0E20_0800 {
@@ -1188,12 +1632,16 @@ fn structure<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
     let size = fld(w, 10, 2);
     let total: usize;
     if fld(w, 24, 1) == 0 {
-        // ld1, st1 of one to four whole registers
-        let count = match fld(w, 12, 4) {
-            0b0111 => 1,
-            0b1010 => 2,
-            0b0110 => 3,
-            0b0010 => 4,
+        // ld1, st1 of one to four whole registers, and ld2 to ld4, st2 to
+        // st4: two to four registers whose elements lie in turn in memory
+        let (count, in_turn) = match fld(w, 12, 4) {
+            0b0111 => (1, false),
+            0b1010 => (2, false),
+            0b0110 => (3, false),
+            0b0010 => (4, false),
+            0b1000 => (2, true),
+            0b0100 => (3, true),
+            0b0000 => (4, true),
             _ => return None,
         };
         if fld(w, 21, 1) != 0 {
@@ -1206,7 +1654,37 @@ fn structure<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
         if is_load {
             cpu.load(base, &mut all[..total])?;
         }
-        for k in 0..count {
+        if in_turn {
+            let esize = 1usize << size;
+            if esize > bytes {
+                return None;
+            }
+            let (count, per) = (count as usize, bytes / esize);
+            let mut v = [[0u8; 16]; 4];
+            if !is_load {
+                for (k, reg) in v.iter_mut().enumerate().take(count) {
+                    *reg = cpu.vec((rt + k as u32) % 32)?;
+                }
+            }
+            for e in 0..per {
+                for (k, reg) in v.iter_mut().enumerate().take(count) {
+                    let (at, lane) = ((e * count + k) * esize, e * esize);
+                    if is_load {
+                        reg[lane..lane + esize].copy_from_slice(&all[at..at + esize]);
+                    } else {
+                        all[at..at + esize].copy_from_slice(&reg[lane..lane + esize]);
+                    }
+                }
+            }
+            if is_load {
+                for (k, reg) in v.iter().enumerate().take(count) {
+                    cpu.set_vec((rt + k as u32) % 32, *reg, bytes)?;
+                }
+            } else {
+                cpu.store(base, &all[..total])?;
+            }
+        }
+        for k in 0..if in_turn { 0 } else { count } {
             let (r, at) = ((rt + k) % 32, k as usize * bytes);
             if is_load {
                 let mut v = [0u8; 16];

@@ -1,0 +1,10 @@
+[package]
+name = "coverage"
+version = "0.1.0"
+edition = "2024"
+description = "Which instructions of a program the translator and the emulator do not know"
+
+[dependencies]
+checker = { path = "../../checker" }
+translator = { path = "../../translator" }
+supervisor = { path = "../../supervisor" }

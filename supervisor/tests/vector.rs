@@ -11,12 +11,13 @@ use checker::gate::{Gate, Host, PAGE_SIZE};
 use core::arch::aarch64::uint8x16_t;
 use core::arch::asm;
 use supervisor::emulate::emulate;
-use translator::{CTX, vslot};
+use translator::{CTX, slot, vslot};
 
 const BASE: u64 = 1 << 36;
 const CODE: u64 = 1 << 40;
 
-/// A host layer with one page of guest memory at the context block.
+/// A host layer with one page of guest memory at the context block, read
+/// and written eight bytes at a time at any address.
 struct Page(Vec<u64>, Account);
 
 impl Host for Page {
@@ -30,20 +31,29 @@ impl Host for Page {
     fn write_addr(&mut self, _addr: u64, _value: u64) {}
     fn write_code(&mut self, _addr: u64, _word: u32) {}
     fn read(&self, addr: u64) -> Option<u64> {
-        let at = addr.checked_sub(BASE + CTX)?;
-        (at % 8 == 0).then(|| self.0.get((at / 8) as usize).copied())?
+        let at = addr.checked_sub(BASE + CTX)? as usize;
+        let mut bytes = [0u8; 8];
+        for (i, b) in bytes.iter_mut().enumerate() {
+            let word = self.0.get((at + i) / 8)?;
+            *b = word.to_le_bytes()[(at + i) % 8];
+        }
+        Some(u64::from_le_bytes(bytes))
     }
     fn write(&mut self, addr: u64, value: u64) -> bool {
         let Some(at) = addr.checked_sub(BASE + CTX) else {
             return false;
         };
-        match self.0.get_mut((at / 8) as usize) {
-            Some(w) if at % 8 == 0 => {
-                *w = value;
-                true
-            }
-            _ => false,
+        let at = at as usize;
+        if (at + 7) / 8 >= self.0.len() {
+            return false;
         }
+        for (i, b) in value.to_le_bytes().iter().enumerate() {
+            let word = &mut self.0[(at + i) / 8];
+            let mut bytes = word.to_le_bytes();
+            bytes[(at + i) % 8] = *b;
+            *word = u64::from_le_bytes(bytes);
+        }
+        true
     }
     fn output(&mut self, _fd: u32, _addr: u64, _len: u64) -> u64 {
         0
@@ -868,6 +878,257 @@ const INSTRUCTIONS: &[(&str, u32, Native)] = &[
     native!("cvtf vector, unsigned 1, double 0, q 1", 0x6e21d820),
     native!("cvtf scalar, unsigned 1, double 1", 0x7e61d820),
     native!("cvtf vector, unsigned 1, double 1, q 1", 0x6e61d820),
+    native!("shll size 0 q 0", 0x2e213820),
+    native!("shll size 0 q 1", 0x6e213820),
+    native!("shll size 1 q 0", 0x2e613820),
+    native!("shll size 1 q 1", 0x6e613820),
+    native!("shll size 2 q 0", 0x2ea13820),
+    native!("shll size 2 q 1", 0x6ea13820),
+    native!("fmaxnm double 0 q 0", 0x0e22c420),
+    native!("fmaxnm double 0 q 1", 0x4e22c420),
+    native!("fmaxnm double 1 q 1", 0x4e62c420),
+    native!("fminnm double 0 q 0", 0x0ea2c420),
+    native!("fminnm double 0 q 1", 0x4ea2c420),
+    native!("fminnm double 1 q 1", 0x4ee2c420),
+    native!("fmla double 0 q 0", 0x0e22cc20),
+    native!("fmla double 0 q 1", 0x4e22cc20),
+    native!("fmla double 1 q 1", 0x4e62cc20),
+    native!("fmls double 0 q 0", 0x0ea2cc20),
+    native!("fmls double 0 q 1", 0x4ea2cc20),
+    native!("fmls double 1 q 1", 0x4ee2cc20),
+    native!("fadd double 0 q 0", 0x0e22d420),
+    native!("fadd double 0 q 1", 0x4e22d420),
+    native!("fadd double 1 q 1", 0x4e62d420),
+    native!("fsub double 0 q 0", 0x0ea2d420),
+    native!("fsub double 0 q 1", 0x4ea2d420),
+    native!("fsub double 1 q 1", 0x4ee2d420),
+    native!("fmulx double 0 q 0", 0x0e22dc20),
+    native!("fmulx double 0 q 1", 0x4e22dc20),
+    native!("fmulx of one lane, double 0", 0x5e22dc20),
+    native!("fmulx double 1 q 1", 0x4e62dc20),
+    native!("fmulx of one lane, double 1", 0x5e62dc20),
+    native!("fcmeq double 0 q 0", 0x0e22e420),
+    native!("fcmeq double 0 q 1", 0x4e22e420),
+    native!("fcmeq of one lane, double 0", 0x5e22e420),
+    native!("fcmeq double 1 q 1", 0x4e62e420),
+    native!("fcmeq of one lane, double 1", 0x5e62e420),
+    native!("fmax double 0 q 0", 0x0e22f420),
+    native!("fmax double 0 q 1", 0x4e22f420),
+    native!("fmax double 1 q 1", 0x4e62f420),
+    native!("fmin double 0 q 0", 0x0ea2f420),
+    native!("fmin double 0 q 1", 0x4ea2f420),
+    native!("fmin double 1 q 1", 0x4ee2f420),
+    native!("fmaxnmp double 0 q 0", 0x2e22c420),
+    native!("fmaxnmp double 0 q 1", 0x6e22c420),
+    native!("fmaxnmp double 1 q 1", 0x6e62c420),
+    native!("fminnmp double 0 q 0", 0x2ea2c420),
+    native!("fminnmp double 0 q 1", 0x6ea2c420),
+    native!("fminnmp double 1 q 1", 0x6ee2c420),
+    native!("faddp double 0 q 0", 0x2e22d420),
+    native!("faddp double 0 q 1", 0x6e22d420),
+    native!("faddp double 1 q 1", 0x6e62d420),
+    native!("fabd double 0 q 0", 0x2ea2d420),
+    native!("fabd double 0 q 1", 0x6ea2d420),
+    native!("fabd of one lane, double 0", 0x7ea2d420),
+    native!("fabd double 1 q 1", 0x6ee2d420),
+    native!("fabd of one lane, double 1", 0x7ee2d420),
+    native!("fmul double 0 q 0", 0x2e22dc20),
+    native!("fmul double 0 q 1", 0x6e22dc20),
+    native!("fmul double 1 q 1", 0x6e62dc20),
+    native!("fcmge double 0 q 0", 0x2e22e420),
+    native!("fcmge double 0 q 1", 0x6e22e420),
+    native!("fcmge of one lane, double 0", 0x7e22e420),
+    native!("fcmge double 1 q 1", 0x6e62e420),
+    native!("fcmge of one lane, double 1", 0x7e62e420),
+    native!("fcmgt double 0 q 0", 0x2ea2e420),
+    native!("fcmgt double 0 q 1", 0x6ea2e420),
+    native!("fcmgt of one lane, double 0", 0x7ea2e420),
+    native!("fcmgt double 1 q 1", 0x6ee2e420),
+    native!("fcmgt of one lane, double 1", 0x7ee2e420),
+    native!("facge double 0 q 0", 0x2e22ec20),
+    native!("facge double 0 q 1", 0x6e22ec20),
+    native!("facge of one lane, double 0", 0x7e22ec20),
+    native!("facge double 1 q 1", 0x6e62ec20),
+    native!("facge of one lane, double 1", 0x7e62ec20),
+    native!("facgt double 0 q 0", 0x2ea2ec20),
+    native!("facgt double 0 q 1", 0x6ea2ec20),
+    native!("facgt of one lane, double 0", 0x7ea2ec20),
+    native!("facgt double 1 q 1", 0x6ee2ec20),
+    native!("facgt of one lane, double 1", 0x7ee2ec20),
+    native!("fmaxp double 0 q 0", 0x2e22f420),
+    native!("fmaxp double 0 q 1", 0x6e22f420),
+    native!("fmaxp double 1 q 1", 0x6e62f420),
+    native!("fminp double 0 q 0", 0x2ea2f420),
+    native!("fminp double 0 q 1", 0x6ea2f420),
+    native!("fminp double 1 q 1", 0x6ee2f420),
+    native!("fdiv double 0 q 0", 0x2e22fc20),
+    native!("fdiv double 0 q 1", 0x6e22fc20),
+    native!("fdiv double 1 q 1", 0x6e62fc20),
+    native!("frintn double 0 q 0", 0x0e218820),
+    native!("frintn double 0 q 1", 0x4e218820),
+    native!("frintn double 1 q 1", 0x4e618820),
+    native!("frintm double 0 q 0", 0x0e219820),
+    native!("frintm double 0 q 1", 0x4e219820),
+    native!("frintm double 1 q 1", 0x4e619820),
+    native!("frintp double 0 q 0", 0x0ea18820),
+    native!("frintp double 0 q 1", 0x4ea18820),
+    native!("frintp double 1 q 1", 0x4ee18820),
+    native!("frintz double 0 q 0", 0x0ea19820),
+    native!("frintz double 0 q 1", 0x4ea19820),
+    native!("frintz double 1 q 1", 0x4ee19820),
+    native!("frinta double 0 q 0", 0x2e218820),
+    native!("frinta double 0 q 1", 0x6e218820),
+    native!("frinta double 1 q 1", 0x6e618820),
+    native!("frintx double 0 q 0", 0x2e219820),
+    native!("frintx double 0 q 1", 0x6e219820),
+    native!("frintx double 1 q 1", 0x6e619820),
+    native!("frinti double 0 q 0", 0x2ea19820),
+    native!("frinti double 0 q 1", 0x6ea19820),
+    native!("frinti double 1 q 1", 0x6ee19820),
+    native!("fcvtns double 0 q 0", 0x0e21a820),
+    native!("fcvtns double 0 q 1", 0x4e21a820),
+    native!("fcvtns of one lane, double 0", 0x5e21a820),
+    native!("fcvtns double 1 q 1", 0x4e61a820),
+    native!("fcvtns of one lane, double 1", 0x5e61a820),
+    native!("fcvtms double 0 q 0", 0x0e21b820),
+    native!("fcvtms double 0 q 1", 0x4e21b820),
+    native!("fcvtms of one lane, double 0", 0x5e21b820),
+    native!("fcvtms double 1 q 1", 0x4e61b820),
+    native!("fcvtms of one lane, double 1", 0x5e61b820),
+    native!("fcvtas double 0 q 0", 0x0e21c820),
+    native!("fcvtas double 0 q 1", 0x4e21c820),
+    native!("fcvtas of one lane, double 0", 0x5e21c820),
+    native!("fcvtas double 1 q 1", 0x4e61c820),
+    native!("fcvtas of one lane, double 1", 0x5e61c820),
+    native!("fcvtps double 0 q 0", 0x0ea1a820),
+    native!("fcvtps double 0 q 1", 0x4ea1a820),
+    native!("fcvtps of one lane, double 0", 0x5ea1a820),
+    native!("fcvtps double 1 q 1", 0x4ee1a820),
+    native!("fcvtps of one lane, double 1", 0x5ee1a820),
+    native!("fcvtnu double 0 q 0", 0x2e21a820),
+    native!("fcvtnu double 0 q 1", 0x6e21a820),
+    native!("fcvtnu of one lane, double 0", 0x7e21a820),
+    native!("fcvtnu double 1 q 1", 0x6e61a820),
+    native!("fcvtnu of one lane, double 1", 0x7e61a820),
+    native!("fcvtmu double 0 q 0", 0x2e21b820),
+    native!("fcvtmu double 0 q 1", 0x6e21b820),
+    native!("fcvtmu of one lane, double 0", 0x7e21b820),
+    native!("fcvtmu double 1 q 1", 0x6e61b820),
+    native!("fcvtmu of one lane, double 1", 0x7e61b820),
+    native!("fcvtau double 0 q 0", 0x2e21c820),
+    native!("fcvtau double 0 q 1", 0x6e21c820),
+    native!("fcvtau of one lane, double 0", 0x7e21c820),
+    native!("fcvtau double 1 q 1", 0x6e61c820),
+    native!("fcvtau of one lane, double 1", 0x7e61c820),
+    native!("fcvtpu double 0 q 0", 0x2ea1a820),
+    native!("fcvtpu double 0 q 1", 0x6ea1a820),
+    native!("fcvtpu of one lane, double 0", 0x7ea1a820),
+    native!("fcvtpu double 1 q 1", 0x6ee1a820),
+    native!("fcvtpu of one lane, double 1", 0x7ee1a820),
+    native!("fcmgt zero double 0 q 0", 0x0ea0c820),
+    native!("fcmgt zero double 0 q 1", 0x4ea0c820),
+    native!("fcmgt zero of one lane, double 0", 0x5ea0c820),
+    native!("fcmgt zero double 1 q 1", 0x4ee0c820),
+    native!("fcmgt zero of one lane, double 1", 0x5ee0c820),
+    native!("fcmeq zero double 0 q 0", 0x0ea0d820),
+    native!("fcmeq zero double 0 q 1", 0x4ea0d820),
+    native!("fcmeq zero of one lane, double 0", 0x5ea0d820),
+    native!("fcmeq zero double 1 q 1", 0x4ee0d820),
+    native!("fcmeq zero of one lane, double 1", 0x5ee0d820),
+    native!("fcmlt zero double 0 q 0", 0x0ea0e820),
+    native!("fcmlt zero double 0 q 1", 0x4ea0e820),
+    native!("fcmlt zero of one lane, double 0", 0x5ea0e820),
+    native!("fcmlt zero double 1 q 1", 0x4ee0e820),
+    native!("fcmlt zero of one lane, double 1", 0x5ee0e820),
+    native!("fcmge zero double 0 q 0", 0x2ea0c820),
+    native!("fcmge zero double 0 q 1", 0x6ea0c820),
+    native!("fcmge zero of one lane, double 0", 0x7ea0c820),
+    native!("fcmge zero double 1 q 1", 0x6ee0c820),
+    native!("fcmge zero of one lane, double 1", 0x7ee0c820),
+    native!("fcmle zero double 0 q 0", 0x2ea0d820),
+    native!("fcmle zero double 0 q 1", 0x6ea0d820),
+    native!("fcmle zero of one lane, double 0", 0x7ea0d820),
+    native!("fcmle zero double 1 q 1", 0x6ee0d820),
+    native!("fcmle zero of one lane, double 1", 0x7ee0d820),
+    native!("fabs double 0 q 0", 0x0ea0f820),
+    native!("fabs double 0 q 1", 0x4ea0f820),
+    native!("fabs double 1 q 1", 0x4ee0f820),
+    native!("fneg double 0 q 0", 0x2ea0f820),
+    native!("fneg double 0 q 1", 0x6ea0f820),
+    native!("fneg double 1 q 1", 0x6ee0f820),
+    native!("fsqrt double 0 q 0", 0x2ea1f820),
+    native!("fsqrt double 0 q 1", 0x6ea1f820),
+    native!("fsqrt double 1 q 1", 0x6ee1f820),
+    native!("fcvtn q 0", 0x0e616820),
+    native!("fcvtl q 0", 0x0e617820),
+    native!("fcvtn q 1", 0x4e616820),
+    native!("fcvtl q 1", 0x4e617820),
+    native!("fmla by lane 0, double 0 q 0", 0x0f821020),
+    native!("fmla by lane 1, double 0 q 0", 0x0fa21020),
+    native!("fmla by lane 2, double 0 q 0", 0x0f821820),
+    native!("fmla by lane 3, double 0 q 0", 0x0fa21820),
+    native!("fmla by lane 0, double 0 q 1", 0x4f821020),
+    native!("fmla by lane 1, double 0 q 1", 0x4fa21020),
+    native!("fmla by lane 2, double 0 q 1", 0x4f821820),
+    native!("fmla by lane 3, double 0 q 1", 0x4fa21820),
+    native!("fmla of one lane by lane 0, double 0", 0x5f821020),
+    native!("fmla of one lane by lane 3, double 0", 0x5fa21820),
+    native!("fmla by lane 0, double 1 q 1", 0x4fc21020),
+    native!("fmla by lane 1, double 1 q 1", 0x4fc21820),
+    native!("fmla of one lane by lane 0, double 1", 0x5fc21020),
+    native!("fmla of one lane by lane 1, double 1", 0x5fc21820),
+    native!("fmls by lane 0, double 0 q 0", 0x0f825020),
+    native!("fmls by lane 1, double 0 q 0", 0x0fa25020),
+    native!("fmls by lane 2, double 0 q 0", 0x0f825820),
+    native!("fmls by lane 3, double 0 q 0", 0x0fa25820),
+    native!("fmls by lane 0, double 0 q 1", 0x4f825020),
+    native!("fmls by lane 1, double 0 q 1", 0x4fa25020),
+    native!("fmls by lane 2, double 0 q 1", 0x4f825820),
+    native!("fmls by lane 3, double 0 q 1", 0x4fa25820),
+    native!("fmls of one lane by lane 0, double 0", 0x5f825020),
+    native!("fmls of one lane by lane 3, double 0", 0x5fa25820),
+    native!("fmls by lane 0, double 1 q 1", 0x4fc25020),
+    native!("fmls by lane 1, double 1 q 1", 0x4fc25820),
+    native!("fmls of one lane by lane 0, double 1", 0x5fc25020),
+    native!("fmls of one lane by lane 1, double 1", 0x5fc25820),
+    native!("fmul by lane 0, double 0 q 0", 0x0f829020),
+    native!("fmul by lane 1, double 0 q 0", 0x0fa29020),
+    native!("fmul by lane 2, double 0 q 0", 0x0f829820),
+    native!("fmul by lane 3, double 0 q 0", 0x0fa29820),
+    native!("fmul by lane 0, double 0 q 1", 0x4f829020),
+    native!("fmul by lane 1, double 0 q 1", 0x4fa29020),
+    native!("fmul by lane 2, double 0 q 1", 0x4f829820),
+    native!("fmul by lane 3, double 0 q 1", 0x4fa29820),
+    native!("fmul of one lane by lane 0, double 0", 0x5f829020),
+    native!("fmul of one lane by lane 3, double 0", 0x5fa29820),
+    native!("fmul by lane 0, double 1 q 1", 0x4fc29020),
+    native!("fmul by lane 1, double 1 q 1", 0x4fc29820),
+    native!("fmul of one lane by lane 0, double 1", 0x5fc29020),
+    native!("fmul of one lane by lane 1, double 1", 0x5fc29820),
+    native!("fmulx by lane 0, double 0 q 0", 0x2f829020),
+    native!("fmulx by lane 1, double 0 q 0", 0x2fa29020),
+    native!("fmulx by lane 2, double 0 q 0", 0x2f829820),
+    native!("fmulx by lane 3, double 0 q 0", 0x2fa29820),
+    native!("fmulx by lane 0, double 0 q 1", 0x6f829020),
+    native!("fmulx by lane 1, double 0 q 1", 0x6fa29020),
+    native!("fmulx by lane 2, double 0 q 1", 0x6f829820),
+    native!("fmulx by lane 3, double 0 q 1", 0x6fa29820),
+    native!("fmulx of one lane by lane 0, double 0", 0x7f829020),
+    native!("fmulx of one lane by lane 3, double 0", 0x7fa29820),
+    native!("fmulx by lane 0, double 1 q 1", 0x6fc29020),
+    native!("fmulx by lane 1, double 1 q 1", 0x6fc29820),
+    native!("fmulx of one lane by lane 0, double 1", 0x7fc29020),
+    native!("fmulx of one lane by lane 1, double 1", 0x7fc29820),
+    native!("faddp of the two lanes, double 0", 0x7e30d820),
+    native!("faddp of the two lanes, double 1", 0x7e70d820),
+    native!("fmaxp of the two lanes, double 0", 0x7e30f820),
+    native!("fmaxp of the two lanes, double 1", 0x7e70f820),
+    native!("fminp of the two lanes, double 0", 0x7eb0f820),
+    native!("fminp of the two lanes, double 1", 0x7ef0f820),
+    native!("fmaxnmp of the two lanes, double 0", 0x7e30c820),
+    native!("fmaxnmp of the two lanes, double 1", 0x7e70c820),
+    native!("fminnmp of the two lanes, double 0", 0x7eb0c820),
+    native!("fminnmp of the two lanes, double 1", 0x7ef0c820),
 ];
 
 #[test]
@@ -898,6 +1159,363 @@ fn vector_instructions_are_the_machines() {
                 v[0],
                 v[1],
                 v[2]
+            );
+        }
+    }
+}
+
+/// What the machine makes of `v0` to `v3`, of the memory `x1` points to
+/// and of `x1` itself, with `x2` as it is in the test, with one
+/// instruction: how far `x1` moved.
+type InMemory = fn(&mut [u128; 4], &mut [u8; 64]) -> u64;
+
+/// What `x2` holds in these tests: a step for the address.
+const STEP: u64 = 24;
+
+/// The instruction word `$w` as a function that runs it on the machine.
+macro_rules! in_memory {
+    ($name:literal, $w:literal) => {
+        ($name, $w, {
+            fn run(v: &mut [u128; 4], memory: &mut [u8; 64]) -> u64 {
+                unsafe {
+                    let mut v0: uint8x16_t = core::mem::transmute(v[0]);
+                    let mut v1: uint8x16_t = core::mem::transmute(v[1]);
+                    let mut v2: uint8x16_t = core::mem::transmute(v[2]);
+                    let mut v3: uint8x16_t = core::mem::transmute(v[3]);
+                    let start = memory.as_mut_ptr() as u64;
+                    let mut x1 = start;
+                    asm!(
+                        concat!(".inst ", stringify!($w)),
+                        inout("v0") v0,
+                        inout("v1") v1,
+                        inout("v2") v2,
+                        inout("v3") v3,
+                        inout("x1") x1,
+                        in("x2") STEP,
+                        options(nostack),
+                    );
+                    *v = [
+                        core::mem::transmute(v0),
+                        core::mem::transmute(v1),
+                        core::mem::transmute(v2),
+                        core::mem::transmute(v3),
+                    ];
+                    x1 - start
+                }
+            }
+            run as InMemory
+        })
+    };
+}
+
+/// Loads and stores of two to four registers whose elements lie in turn
+/// in memory.
+const IN_MEMORY: &[(&str, u32, InMemory)] = &[
+    in_memory!("ld2 size 0 q 0", 0x0c408020),
+    in_memory!("ld2 size 0 q 0, address written back", 0x0cdf8020),
+    in_memory!(
+        "ld2 size 0 q 0, address written back by a register",
+        0x0cc28020
+    ),
+    in_memory!("ld2 size 1 q 0", 0x0c408420),
+    in_memory!("ld2 size 1 q 0, address written back", 0x0cdf8420),
+    in_memory!(
+        "ld2 size 1 q 0, address written back by a register",
+        0x0cc28420
+    ),
+    in_memory!("ld2 size 2 q 0", 0x0c408820),
+    in_memory!("ld2 size 2 q 0, address written back", 0x0cdf8820),
+    in_memory!(
+        "ld2 size 2 q 0, address written back by a register",
+        0x0cc28820
+    ),
+    in_memory!("ld2 size 0 q 1", 0x4c408020),
+    in_memory!("ld2 size 0 q 1, address written back", 0x4cdf8020),
+    in_memory!(
+        "ld2 size 0 q 1, address written back by a register",
+        0x4cc28020
+    ),
+    in_memory!("ld2 size 1 q 1", 0x4c408420),
+    in_memory!("ld2 size 1 q 1, address written back", 0x4cdf8420),
+    in_memory!(
+        "ld2 size 1 q 1, address written back by a register",
+        0x4cc28420
+    ),
+    in_memory!("ld2 size 2 q 1", 0x4c408820),
+    in_memory!("ld2 size 2 q 1, address written back", 0x4cdf8820),
+    in_memory!(
+        "ld2 size 2 q 1, address written back by a register",
+        0x4cc28820
+    ),
+    in_memory!("ld2 size 3 q 1", 0x4c408c20),
+    in_memory!("ld2 size 3 q 1, address written back", 0x4cdf8c20),
+    in_memory!(
+        "ld2 size 3 q 1, address written back by a register",
+        0x4cc28c20
+    ),
+    in_memory!("ld3 size 0 q 0", 0x0c404020),
+    in_memory!("ld3 size 0 q 0, address written back", 0x0cdf4020),
+    in_memory!(
+        "ld3 size 0 q 0, address written back by a register",
+        0x0cc24020
+    ),
+    in_memory!("ld3 size 1 q 0", 0x0c404420),
+    in_memory!("ld3 size 1 q 0, address written back", 0x0cdf4420),
+    in_memory!(
+        "ld3 size 1 q 0, address written back by a register",
+        0x0cc24420
+    ),
+    in_memory!("ld3 size 2 q 0", 0x0c404820),
+    in_memory!("ld3 size 2 q 0, address written back", 0x0cdf4820),
+    in_memory!(
+        "ld3 size 2 q 0, address written back by a register",
+        0x0cc24820
+    ),
+    in_memory!("ld3 size 0 q 1", 0x4c404020),
+    in_memory!("ld3 size 0 q 1, address written back", 0x4cdf4020),
+    in_memory!(
+        "ld3 size 0 q 1, address written back by a register",
+        0x4cc24020
+    ),
+    in_memory!("ld3 size 1 q 1", 0x4c404420),
+    in_memory!("ld3 size 1 q 1, address written back", 0x4cdf4420),
+    in_memory!(
+        "ld3 size 1 q 1, address written back by a register",
+        0x4cc24420
+    ),
+    in_memory!("ld3 size 2 q 1", 0x4c404820),
+    in_memory!("ld3 size 2 q 1, address written back", 0x4cdf4820),
+    in_memory!(
+        "ld3 size 2 q 1, address written back by a register",
+        0x4cc24820
+    ),
+    in_memory!("ld3 size 3 q 1", 0x4c404c20),
+    in_memory!("ld3 size 3 q 1, address written back", 0x4cdf4c20),
+    in_memory!(
+        "ld3 size 3 q 1, address written back by a register",
+        0x4cc24c20
+    ),
+    in_memory!("ld4 size 0 q 0", 0x0c400020),
+    in_memory!("ld4 size 0 q 0, address written back", 0x0cdf0020),
+    in_memory!(
+        "ld4 size 0 q 0, address written back by a register",
+        0x0cc20020
+    ),
+    in_memory!("ld4 size 1 q 0", 0x0c400420),
+    in_memory!("ld4 size 1 q 0, address written back", 0x0cdf0420),
+    in_memory!(
+        "ld4 size 1 q 0, address written back by a register",
+        0x0cc20420
+    ),
+    in_memory!("ld4 size 2 q 0", 0x0c400820),
+    in_memory!("ld4 size 2 q 0, address written back", 0x0cdf0820),
+    in_memory!(
+        "ld4 size 2 q 0, address written back by a register",
+        0x0cc20820
+    ),
+    in_memory!("ld4 size 0 q 1", 0x4c400020),
+    in_memory!("ld4 size 0 q 1, address written back", 0x4cdf0020),
+    in_memory!(
+        "ld4 size 0 q 1, address written back by a register",
+        0x4cc20020
+    ),
+    in_memory!("ld4 size 1 q 1", 0x4c400420),
+    in_memory!("ld4 size 1 q 1, address written back", 0x4cdf0420),
+    in_memory!(
+        "ld4 size 1 q 1, address written back by a register",
+        0x4cc20420
+    ),
+    in_memory!("ld4 size 2 q 1", 0x4c400820),
+    in_memory!("ld4 size 2 q 1, address written back", 0x4cdf0820),
+    in_memory!(
+        "ld4 size 2 q 1, address written back by a register",
+        0x4cc20820
+    ),
+    in_memory!("ld4 size 3 q 1", 0x4c400c20),
+    in_memory!("ld4 size 3 q 1, address written back", 0x4cdf0c20),
+    in_memory!(
+        "ld4 size 3 q 1, address written back by a register",
+        0x4cc20c20
+    ),
+    in_memory!("st2 size 0 q 0", 0x0c008020),
+    in_memory!("st2 size 0 q 0, address written back", 0x0c9f8020),
+    in_memory!(
+        "st2 size 0 q 0, address written back by a register",
+        0x0c828020
+    ),
+    in_memory!("st2 size 1 q 0", 0x0c008420),
+    in_memory!("st2 size 1 q 0, address written back", 0x0c9f8420),
+    in_memory!(
+        "st2 size 1 q 0, address written back by a register",
+        0x0c828420
+    ),
+    in_memory!("st2 size 2 q 0", 0x0c008820),
+    in_memory!("st2 size 2 q 0, address written back", 0x0c9f8820),
+    in_memory!(
+        "st2 size 2 q 0, address written back by a register",
+        0x0c828820
+    ),
+    in_memory!("st2 size 0 q 1", 0x4c008020),
+    in_memory!("st2 size 0 q 1, address written back", 0x4c9f8020),
+    in_memory!(
+        "st2 size 0 q 1, address written back by a register",
+        0x4c828020
+    ),
+    in_memory!("st2 size 1 q 1", 0x4c008420),
+    in_memory!("st2 size 1 q 1, address written back", 0x4c9f8420),
+    in_memory!(
+        "st2 size 1 q 1, address written back by a register",
+        0x4c828420
+    ),
+    in_memory!("st2 size 2 q 1", 0x4c008820),
+    in_memory!("st2 size 2 q 1, address written back", 0x4c9f8820),
+    in_memory!(
+        "st2 size 2 q 1, address written back by a register",
+        0x4c828820
+    ),
+    in_memory!("st2 size 3 q 1", 0x4c008c20),
+    in_memory!("st2 size 3 q 1, address written back", 0x4c9f8c20),
+    in_memory!(
+        "st2 size 3 q 1, address written back by a register",
+        0x4c828c20
+    ),
+    in_memory!("st3 size 0 q 0", 0x0c004020),
+    in_memory!("st3 size 0 q 0, address written back", 0x0c9f4020),
+    in_memory!(
+        "st3 size 0 q 0, address written back by a register",
+        0x0c824020
+    ),
+    in_memory!("st3 size 1 q 0", 0x0c004420),
+    in_memory!("st3 size 1 q 0, address written back", 0x0c9f4420),
+    in_memory!(
+        "st3 size 1 q 0, address written back by a register",
+        0x0c824420
+    ),
+    in_memory!("st3 size 2 q 0", 0x0c004820),
+    in_memory!("st3 size 2 q 0, address written back", 0x0c9f4820),
+    in_memory!(
+        "st3 size 2 q 0, address written back by a register",
+        0x0c824820
+    ),
+    in_memory!("st3 size 0 q 1", 0x4c004020),
+    in_memory!("st3 size 0 q 1, address written back", 0x4c9f4020),
+    in_memory!(
+        "st3 size 0 q 1, address written back by a register",
+        0x4c824020
+    ),
+    in_memory!("st3 size 1 q 1", 0x4c004420),
+    in_memory!("st3 size 1 q 1, address written back", 0x4c9f4420),
+    in_memory!(
+        "st3 size 1 q 1, address written back by a register",
+        0x4c824420
+    ),
+    in_memory!("st3 size 2 q 1", 0x4c004820),
+    in_memory!("st3 size 2 q 1, address written back", 0x4c9f4820),
+    in_memory!(
+        "st3 size 2 q 1, address written back by a register",
+        0x4c824820
+    ),
+    in_memory!("st3 size 3 q 1", 0x4c004c20),
+    in_memory!("st3 size 3 q 1, address written back", 0x4c9f4c20),
+    in_memory!(
+        "st3 size 3 q 1, address written back by a register",
+        0x4c824c20
+    ),
+    in_memory!("st4 size 0 q 0", 0x0c000020),
+    in_memory!("st4 size 0 q 0, address written back", 0x0c9f0020),
+    in_memory!(
+        "st4 size 0 q 0, address written back by a register",
+        0x0c820020
+    ),
+    in_memory!("st4 size 1 q 0", 0x0c000420),
+    in_memory!("st4 size 1 q 0, address written back", 0x0c9f0420),
+    in_memory!(
+        "st4 size 1 q 0, address written back by a register",
+        0x0c820420
+    ),
+    in_memory!("st4 size 2 q 0", 0x0c000820),
+    in_memory!("st4 size 2 q 0, address written back", 0x0c9f0820),
+    in_memory!(
+        "st4 size 2 q 0, address written back by a register",
+        0x0c820820
+    ),
+    in_memory!("st4 size 0 q 1", 0x4c000020),
+    in_memory!("st4 size 0 q 1, address written back", 0x4c9f0020),
+    in_memory!(
+        "st4 size 0 q 1, address written back by a register",
+        0x4c820020
+    ),
+    in_memory!("st4 size 1 q 1", 0x4c000420),
+    in_memory!("st4 size 1 q 1, address written back", 0x4c9f0420),
+    in_memory!(
+        "st4 size 1 q 1, address written back by a register",
+        0x4c820420
+    ),
+    in_memory!("st4 size 2 q 1", 0x4c000820),
+    in_memory!("st4 size 2 q 1, address written back", 0x4c9f0820),
+    in_memory!(
+        "st4 size 2 q 1, address written back by a register",
+        0x4c820820
+    ),
+    in_memory!("st4 size 3 q 1", 0x4c000c20),
+    in_memory!("st4 size 3 q 1, address written back", 0x4c9f0c20),
+    in_memory!(
+        "st4 size 3 q 1, address written back by a register",
+        0x4c820c20
+    ),
+];
+
+#[test]
+fn registers_in_turn_in_memory_are_the_machines() {
+    let mut g = Gate::setup(Page(vec![0; 2048], Account::new(u64::MAX)), 0).unwrap();
+    let mut rng = XorShift(0x1319_8A2E_0370_7344);
+    // Where the memory of these instructions lies in the guest.
+    let at = CTX + 0x2000;
+    for (name, w, native) in IN_MEMORY {
+        for _ in 0..50 {
+            let mut v = [
+                rng.register(),
+                rng.register(),
+                rng.register(),
+                rng.register(),
+            ];
+            let mut memory = [0u8; 64];
+            for chunk in memory.chunks_mut(16) {
+                chunk.copy_from_slice(&rng.register().to_le_bytes());
+            }
+            for (i, x) in v.iter().enumerate() {
+                assert!(g.write(vslot(i as u32), *x as u64));
+                assert!(g.write(vslot(i as u32) + 8, (*x >> 64) as u64));
+            }
+            for (i, chunk) in memory.chunks(8).enumerate() {
+                let word = u64::from_le_bytes(chunk.try_into().unwrap());
+                assert!(g.write(at + 8 * i as u64, word));
+            }
+            assert!(g.write(slot(1), at));
+            assert!(g.write(slot(2), STEP));
+            assert!(
+                emulate(&mut g, *w).is_ok(),
+                "{name} ({w:#010x}) is not emulated"
+            );
+            let moved = native(&mut v, &mut memory);
+            for (i, x) in v.iter().enumerate() {
+                let lo = g.read(vslot(i as u32)).unwrap() as u128;
+                let hi = g.read(vslot(i as u32) + 8).unwrap() as u128;
+                assert_eq!(hi << 64 | lo, *x, "{name} ({w:#010x}): v{i}");
+            }
+            for (i, chunk) in memory.chunks(8).enumerate() {
+                let word = u64::from_le_bytes(chunk.try_into().unwrap());
+                assert_eq!(
+                    g.read(at + 8 * i as u64),
+                    Some(word),
+                    "{name} ({w:#010x}): memory at {}",
+                    8 * i
+                );
+            }
+            assert_eq!(
+                g.read(slot(1)),
+                Some(at + moved),
+                "{name} ({w:#010x}): the address"
             );
         }
     }

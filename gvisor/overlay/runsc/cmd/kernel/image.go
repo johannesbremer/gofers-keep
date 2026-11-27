@@ -123,7 +123,32 @@ func unpack(image *os.File, fs *files) (*config, error) {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 	}
+	// The directories' times, now that nothing more is put into them. One
+	// that a later layer took away is not there.
+	for name, ns := range fs.dirs {
+		if err := fs.setTime(name, ns); err != nil && !linuxerr.Equals(linuxerr.ENOENT, err) && !linuxerr.Equals(linuxerr.ENOTDIR, err) {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+	}
 	return &described.Config, nil
+}
+
+// inNamespace is a context of the kernel that also says which mount
+// namespace it is in. The file system asks for that when a file is taken
+// away, which a later layer of an image does to a file of an earlier one.
+type inNamespace struct {
+	context.Context
+	mntns *vfs.MountNamespace
+}
+
+// Value gives the mount namespace with a reference, as whoever asks for
+// it gives one back, and everything else as the context has it.
+func (c inNamespace) Value(key any) any {
+	if key == vfs.CtxMountNamespace {
+		c.mntns.IncRef()
+		return c.mntns
+	}
+	return c.Context.Value(key)
 }
 
 // files is the container's file system while it is filled.
@@ -135,6 +160,8 @@ type files struct {
 	// How many files of kinds that are not unpacked there were: devices
 	// and pipes.
 	skipped int
+	// The directories the layers name, with the times they are to have.
+	dirs map[string]int64
 }
 
 func (f *files) at(name string) *vfs.PathOperation {
@@ -156,6 +183,18 @@ func (n *names) Handle(d vfs.Dirent) error {
 		*n = append(*n, d.Name)
 	}
 	return nil
+}
+
+// setTime makes ns, in nanoseconds since 1970, the time at which name was
+// last changed and last read. A link is not followed.
+func (f *files) setTime(name string, ns int64) error {
+	at := linux.StatxTimestamp{Sec: ns / 1e9, Nsec: uint32(ns % 1e9)}
+	if ns < 0 {
+		at = linux.StatxTimestamp{}
+	}
+	return f.vfs.SetStatAt(f.ctx, f.creds, f.at(name), &vfs.SetStatOptions{
+		Stat: linux.Statx{Mask: linux.STATX_MTIME | linux.STATX_ATIME, Mtime: at, Atime: at},
+	})
 }
 
 // clear removes what is in the directory name.
@@ -251,9 +290,25 @@ func (f *files) layer(layer *tar.Reader) error {
 		case tar.TypeDir:
 			err = f.vfs.MkdirAt(f.ctx, f.creds, f.at(name), &vfs.MkdirOptions{Mode: mode})
 			if linuxerr.Equals(linuxerr.EEXIST, err) {
-				err = f.vfs.SetStatAt(f.ctx, f.creds, f.at(name), &vfs.SetStatOptions{
-					Stat: linux.Statx{Mask: linux.STATX_MODE, Mode: uint16(mode)},
-				})
+				// A directory of a layer below stays, with what is in
+				// it. Anything else there makes way: a file, or a link,
+				// which is not followed.
+				var stat linux.Statx
+				stat, err = f.vfs.StatAt(f.ctx, f.creds, f.at(name), &vfs.StatOptions{Mask: linux.STATX_TYPE})
+				if err == nil && stat.Mode&linux.S_IFMT != linux.S_IFDIR {
+					if err = f.remove(name); err == nil {
+						err = f.vfs.MkdirAt(f.ctx, f.creds, f.at(name), &vfs.MkdirOptions{Mode: mode})
+					}
+				} else if err == nil {
+					err = f.vfs.SetStatAt(f.ctx, f.creds, f.at(name), &vfs.SetStatOptions{
+						Stat: linux.Statx{Mask: linux.STATX_MODE, Mode: uint16(mode)},
+					})
+				}
+			}
+			if err == nil {
+				// Its time is set when all is unpacked: what is put
+				// into it changes it.
+				f.dirs[name] = h.ModTime.UnixNano()
 			}
 		case tar.TypeReg:
 			if err = f.remove(name); err != nil {
@@ -298,6 +353,11 @@ func (f *files) layer(layer *tar.Reader) error {
 			err = f.vfs.SetStatAt(f.ctx, f.creds, f.at(name), &vfs.SetStatOptions{
 				Stat: linux.Statx{Mask: linux.STATX_UID | linux.STATX_GID, UID: uint32(h.Uid), GID: uint32(h.Gid)},
 			})
+		}
+		// A file is as old as the image says: programs compare the
+		// times of files, of a source and what was made from it.
+		if err == nil && (h.Typeflag == tar.TypeReg || h.Typeflag == tar.TypeSymlink) {
+			err = f.setTime(name, h.ModTime.UnixNano())
 		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)

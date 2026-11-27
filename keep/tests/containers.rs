@@ -84,6 +84,62 @@ fn shell(image: &str, script: &str) -> String {
     out
 }
 
+/// An image of several layers: a layer changes what the layers below it
+/// hold. It puts a file in the place of a file, of a directory and of a
+/// link, a directory in the place of a file, takes a file and a directory
+/// away, and empties a directory before it puts something into it. And
+/// the files are as old as the image says.
+#[test]
+fn a_later_layer_changes_what_is_below() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("layers");
+    let _ = std::fs::remove_dir_all(&dir);
+    let put = |name: &str, text: &str| {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    put("a/data/a.txt", "first\n");
+    put("a/data/b.txt", "to go\n");
+    put("a/data/dir/x", "x\n");
+    put("a/data/dir/sub/y", "y\n");
+    put("a/data/was-file", "a file\n");
+    put("a/data/was-dir/z", "z\n");
+    put("a/data/opq/old", "old\n");
+    put("a/data/stays/k", "kept\n");
+    std::os::unix::fs::symlink("a.txt", dir.join("a/data/link")).unwrap();
+    put("b/data/a.txt", "second\n");
+    put("b/data/.wh.b.txt", "");
+    put("b/data/.wh.dir", "");
+    put("b/data/was-file/inside", "inside\n");
+    put("b/data/was-dir", "a file now\n");
+    put("b/data/opq/.wh..wh..opq", "");
+    put("b/data/opq/new", "new\n");
+    put("b/data/link", "no link now\n");
+    let image = dir.join("layers.tar");
+    let status = Command::new(root().join("tools/make_image.py"))
+        .arg(&image)
+        .arg(dir.join("a"))
+        .arg("--layer")
+        .arg(dir.join("b"))
+        .args(["--over", &pinned("IMAGE_BUSYBOX")])
+        .args(["--env", "PATH=/bin"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let out = shell(
+        image.to_str().unwrap(),
+        "cd /data && ls && cat a.txt was-file/inside was-dir opq/* stays/k link && \
+         test ! -L link && stat -c '%Y %n' a.txt stays stays/k was-file opq/new",
+    );
+    assert_eq!(
+        out,
+        "a.txt\nlink\nopq\nstays\nwas-dir\nwas-file\n\
+         second\ninside\na file now\nnew\nkept\nno link now\n\
+         1000000000 a.txt\n1000000000 stays\n1000000000 stays/k\n\
+         1000000000 was-file\n1000000000 opq/new\n"
+    );
+}
+
 /// Docker's own first image, unchanged, says what it says under Docker.
 #[test]
 fn dockers_hello_world() {
