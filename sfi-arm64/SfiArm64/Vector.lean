@@ -268,6 +268,10 @@ set_option synthInstance.maxSize 4096
 section
 variable (prog : Program) (s : State)
 
+theorem crc_frame (c : Bool) (sz : Arm64.MemWidth) (rd : BitVec 5) (rn rm : Arm64.Reg) :
+    VecFrame (zr rd) s (prog.evalInst (.crc32 c sz (Arm64.Reg.fromZRBits rd) rn rm) s) := by
+  frame_simp
+
 theorem aes_frame (op : Arm64.AesOp) (rd rn : BitVec 5) :
     VecFrame XZR s (prog.evalInst (.aes op rd rn) s) := by
   frame_simp

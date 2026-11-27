@@ -315,6 +315,12 @@ def decodeRest (w : Word) : Option Instr :=
     if fld w 10 6 ≤ 2 ∨ (fld w 10 6 = 3 ∧ fld w 31 1 = 1) ∨ fld w 10 6 = 4 ∨ fld w 10 6 = 5 then
       some (.alu w.toNat (regZr w 0) (regZr w 5) (regZr w 5))
     else none
+  -- crc32b/h/w/x, crc32cb/ch/cw/cx wd, wn, wm|xm: a checksum into a
+  -- general-purpose register. 64 bits of data exactly in the 64-bit form.
+  else if w &&& 0x7FE0E000#32 = 0x1AC04000#32 then
+    if ((fld w 31 1 == 1) == (fld w 10 2 == 3)) = true then
+      some (.alu w.toNat (regZr w 0) (regZr w 5) (regZr w 16))
+    else none
   -- udiv/sdiv/lslv/lsrv/asrv/rorv xd, xn, xm
   else if w &&& 0x7FE00000#32 = 0x1AC00000#32 then
     if fld w 10 6 = 2 ∨ fld w 10 6 = 3 ∨ (8 ≤ fld w 10 6 ∧ fld w 10 6 ≤ 11) then

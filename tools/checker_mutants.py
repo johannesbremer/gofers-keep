@@ -464,6 +464,8 @@ MUTANTS = [
      "vector_if(!((op == 4) | ((size == 3) & (q == 0))), w)"),
     ("vector: the size of an element from the wrong bit",
      "    if imm5 % 2 == 1 {\n        8", "    if imm5 % 2 == 0 {\n        8"),
+    ("checksum: 64 bits of data in the 32-bit form",
+     "        if (fld(w, 31, 1) == 1) == (fld(w, 10, 2) == 3) {", "        if true {"),
     ("fp: an opcode of two sources no form has",
      "vector_if((ftype < 2) & (fld(w, 12, 4) <= 8), w)", "vector_if((ftype < 2) & (fld(w, 12, 4) <= 9), w)"),
 ]

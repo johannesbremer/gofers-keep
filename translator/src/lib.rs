@@ -1422,14 +1422,13 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         o.b(o.entries.resolve);
         return false;
     }
-    // crc32b to crc32x, crc32cb to crc32cx: checksums in general registers.
-    // The checker has no rule for them, so they do not run in the sandbox:
-    // the supervisor works them out.
-    if w & 0x7FE0_E000 == 0x1AC0_4000 {
-        o.mov_imm(T0, pc);
-        o.store_ctx(T0, CTX_PC);
-        o.b(o.entries.emulate);
-        return false;
+    // crc32b to crc32x, crc32cb to crc32cx: checksums in general registers,
+    // as they are.
+    if w & 0x7FE0_E000 == 0x1AC0_4000
+        && (fld(w, 31, 1) == 1) == (fld(w, 10, 2) == 3)
+        && arith(o, w, &[5, 16], R31::Zr)
+    {
+        return true;
     }
     // svc
     if w & 0xFFE0_001F == 0xD400_0001 {

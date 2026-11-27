@@ -185,8 +185,8 @@ MUTANTS = [
      "    else if fld w 31 1 = 0 ∧ 32 ≤ fld w 10 6 then none\n    else some (.alu w.toNat (regZr w 0) (regZr w 5) (regZr w 16))\n  -- rbit",
      "    else if fld w 31 1 = 0 ∧ 64 ≤ fld w 10 6 then none\n    else some (.alu w.toNat (regZr w 0) (regZr w 5) (regZr w 16))\n  -- rbit"),
     ("whitelist: conditional compare writes a register",
-     "    some (.alu w.toNat XZR (regZr w 5) (regZr w 5))",
-     "    some (.alu w.toNat (regZr w 0) (regZr w 5) (regZr w 5))"),
+     "0x3A400000#32 then\n    some (.alu w.toNat XZR (regZr w 5) (regZr w 5))",
+     "0x3A400000#32 then\n    some (.alu w.toNat (regZr w 0) (regZr w 5) (regZr w 5))"),
     ("whitelist: tbz with the offset of cbz",
      "    some (.bcond w.toNat (brOff w 5 14))", "    some (.bcond w.toNat (brOff w 5 19))"),
     # What the proof assumes about the layout on the real machine.
@@ -354,6 +354,8 @@ MUTANTS = [
     ("fp: fmadd of half precision",
      "  else if w &&& 0xFF000000#32 = 0x1F000000#32 then\n    if fld w 22 2 < 2 then",
      "  else if w &&& 0xFF000000#32 = 0x1F000000#32 then\n    if fld w 22 2 < 4 then"),
+    ("checksum: 64 bits of data in the 32-bit form", "    if ((fld w 31 1 == 1) == (fld w 10 2 == 3)) = true then",
+     "    if True then"),
     ("fp: fixed point of 32 bits with a scale no form has", "  !(sf == 0 && scale < 32) && ftype < 2 &&",
      "  ftype < 2 &&"),
 ]

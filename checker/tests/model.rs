@@ -27,7 +27,7 @@ impl XorShift {
 }
 
 /// (name, mask, value) of each whitelist case, as in `decode`.
-const PATTERNS: [(&str, u32, u32); 63] = [
+const PATTERNS: [(&str, u32, u32); 64] = [
     ("add uxtw", 0xFFE0E000, 0x8B204000),
     ("ldr/str imm", 0x3F000000, 0x39000000),
     ("ldr/str uxtw", 0x3F20FC00, 0x38204800),
@@ -64,6 +64,7 @@ const PATTERNS: [(&str, u32, u32); 63] = [
     // The flags and the fifteen system registers next to them, read or
     // written: only the flags are accepted.
     ("system registers", 0xFFDFF0E0, 0xD51B4000),
+    ("checksum", 0x7FE0E000, 0x1AC04000),
     ("fp one source", 0xFF207C00, 0x1E204000),
     ("fp two sources", 0xFF200C00, 0x1E200800),
     ("fp compare", 0xFF203C00, 0x1E202000),

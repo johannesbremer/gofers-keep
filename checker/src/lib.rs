@@ -578,6 +578,19 @@ fn decode_rest(w: u32) -> Option<Instr> {
         } else {
             None
         }
+    // crc32b/h/w/x, crc32cb/ch/cw/cx wd, wn, wm|xm: a checksum into a
+    // general-purpose register. 64 bits of data exactly in the 64-bit form.
+    } else if w & 0x7FE0E000 == 0x1AC04000 {
+        if (fld(w, 31, 1) == 1) == (fld(w, 10, 2) == 3) {
+            Some(Instr::Alu {
+                op: w,
+                d: reg_zr(w, 0),
+                a: reg_zr(w, 5),
+                b: reg_zr(w, 16),
+            })
+        } else {
+            None
+        }
     // udiv/sdiv/lslv/lsrv/asrv/rorv xd, xn, xm
     } else if w & 0x7FE00000 == 0x1AC00000 {
         if fld(w, 10, 6) == 2 || fld(w, 10, 6) == 3 || (fld(w, 10, 6) >= 8 && fld(w, 10, 6) <= 11) {

@@ -152,8 +152,10 @@ example : decode 0x9ace2a30#32 = some (.alu 0x9ace2a30 16 17 14) := by decide
 example : decode 0xcb2063ff#32 = none := by decide
 -- Refused: an add with an extended register shifted by 5, which no CPU has
 example : decode 0x8b21d440#32 = none := by decide
--- Refused: crc32b w0, w1, w2
-example : decode 0x1ac24020#32 = none := by decide
+-- crc32b w0, w1, w2
+example : decode 0x1ac24020#32 = some (.alu 0x1ac24020 0 1 2) := by decide
+-- Refused: crc32x with 32 bits of data, which no CPU has
+example : decode 0x1ac24c20#32 = none := by decide
 -- Refused: a 32-bit `rev` of 64 bits, which no CPU has
 example : decode 0x5ac00c20#32 = none := by decide
 -- Refused: an `extr` whose two width bits disagree

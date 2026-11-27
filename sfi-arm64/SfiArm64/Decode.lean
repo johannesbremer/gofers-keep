@@ -722,6 +722,21 @@ variable {w : Word}
 
 set_option maxHeartbeats 1000000
 
+theorem decode_crc (h : w &&& 0x7FE0E000#32 = 0x1AC04000#32)
+    (hs : ((fld w 31 1 == 1) == (fld w 10 2 == 3)) = true) :
+    Arm64.decode w = some (.crc32 (w.getLsbD 12) (Arm64.MemWidth.ofBits (w.extractLsb' 10 2))
+      (xreg (regZr w 0)) (xreg (regZr w 5)) (xreg (regZr w 16))) := by
+  decode_branch h
+  have hb : w.getLsbD 31 = (w.extractLsb' 10 2 == 3#2) := by
+    rw [fld_bit w 31]
+    have l31 : fld w 31 1 < 2 := BitVec.isLt _
+    unfold fld at hs l31 ⊢
+    generalize (w.extractLsb' 31 1).toNat = b at hs l31 ⊢
+    generalize w.extractLsb' 10 2 = z at hs ⊢
+    have : b = 0 ∨ b = 1 := by omega
+    rcases this with rfl | rfl <;> revert hs <;> revert z <;> decide
+  simpa using hb
+
 theorem decode_aes (h : w &&& 0xFFFFCC00#32 = 0x4E284800#32) :
     Arm64.decode w = some (.aes (Arm64.AesOp.ofBits (w.extractLsb' 12 2)) (w.extractLsb' 0 5)
       (w.extractLsb' 5 5)) := by
@@ -1370,6 +1385,17 @@ theorem decode_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decode w = some i) :
       exact Or.inr ⟨_, hj, .dataProc1 ..⟩
     · cases h
   simp only [h30, ↓reduceIte] at h
+  by_cases hcrc : w &&& 0x7FE0E000#32 = 0x1AC04000#32
+  · simp only [hcrc, ↓reduceIte] at h
+    split at h
+    · next hs =>
+      simp only [Option.some.injEq] at h
+      subst h
+      have hj := decode_crc hcrc hs
+      rw [← fromZR_eq w 0] at hj
+      exact Or.inr ⟨_, hj, .vec _ _ _ _ _ fun prog s => crc_frame prog s _ _ _ _ _⟩
+    · cases h
+  simp only [hcrc, ↓reduceIte] at h
   by_cases h31 : w &&& 0x7FE00000#32 = 0x1AC00000#32
   · simp only [h31, ↓reduceIte] at h
     split at h
