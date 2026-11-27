@@ -142,6 +142,48 @@
           digest = "sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb";
           hash = "sha256-b7zU1nc3ct8sVx9bk5eVbzTfgt/cZ/I91ak2rFqVOng=";
         };
+        perl = {
+          name = "perl";
+          tag = "5.40-slim";
+          digest = "sha256:6de6c5ca04dd4a5abcc444eca75a7ad2ecfdf751b0fbb0e15282db85f41cfddc";
+          hash = "sha256-yzXqPQK6TXN7Sw0zGdnSAxbQ9ApMI9xbVP/nqWZIMZQ=";
+        };
+        ruby = {
+          name = "ruby";
+          tag = "3.3-slim";
+          digest = "sha256:97fde153c07a5106a684cedebb49732fc14872c6b15c56d7c97752ee0a07e2b3";
+          hash = "sha256-BvwFW/hhkZg013r2kNmQEGvMMZzhayYzV05mba05LT8=";
+        };
+        php = {
+          name = "php";
+          tag = "8.3-cli";
+          digest = "sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a";
+          hash = "sha256-8yGwBS6zcy39TfYNATgakTvY0APhHPDH94O2cfeIKQ0=";
+        };
+        java = {
+          name = "eclipse-temurin";
+          tag = "21-jre";
+          digest = "sha256:d77e090ae1f6970c047b443c6f0a6c1358b0426d44432bb5a7753408cd43de0d";
+          hash = "sha256-PpZSNCBX21LD4T+6A7vsN3Bn3rQyD19ggADBJ93tJMA=";
+        };
+        golang = {
+          name = "golang";
+          tag = "1.23-alpine";
+          digest = "sha256:383395b794dffa5b53012a212365d40c8e37109a626ca30d6151c8348d380b5f";
+          hash = "sha256-qBqmaXcKOgByquz5wNTt2Gl5Oys4OfDaE27/8a0lkCU=";
+        };
+        caddy = {
+          name = "caddy";
+          tag = "2";
+          digest = "sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b";
+          hash = "sha256-zQPVFviYh+oqh6FCZ+2Frl3cdDApn5hhTtQ408HU4nA=";
+        };
+        registry = {
+          name = "registry";
+          tag = "2";
+          digest = "sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373";
+          hash = "sha256-n4MV33oOCMHgtDqqc5PiV/HNGY1Wc1aUgW0gvWynzFA=";
+        };
       };
     in
     {

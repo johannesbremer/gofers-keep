@@ -15,6 +15,7 @@ machine's loopback, which is asked from here. What is printed is a table
 for docs/IMAGES.md. The exit status is 0 if every check held.
 """
 import contextlib
+import hashlib
 import os
 import pathlib
 import signal
@@ -23,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -249,7 +251,86 @@ def mariadb():
         yield "a table of 100000 rows made and summed", s
 
 
-CHECKS = [ubuntu, debian, nginx, httpd, redis, memcached, postgres, mariadb, python, node]
+def perl():
+    out, s = run("perl", ["perl", "-e",
+                          "my %h; $h{$_ % 97} += $_ for 1..200000; my $s = 0; $s += $h{$_} for keys %h; "
+                          "printf qq(%d %.4f %s\\n), $s, sqrt(2), join(q(,), sort { $a <=> $b } (5, 3, 9, 1));"])
+    expect(out, "20000100000 1.4142 1,3,5,9")
+    yield "a hash of 200000 sums, sqrt and sort", s
+
+
+def ruby():
+    out, s = run("ruby", ["ruby", "-e",
+                          "h = Hash.new(0); (1..200000).each { |i| h[i % 97] += i }; "
+                          "puts [h.values.sum, Math.sqrt(2).round(4), [5, 3, 9, 1].sort].inspect"])
+    expect(out, "[20000100000, 1.4142, [1, 3, 5, 9]]")
+    yield "a hash of 200000 sums, sqrt and sort", s
+
+
+def php():
+    out, s = run("php", ["php", "-r",
+                         "$a = []; for ($i = 0; $i < 200000; $i++) { $a[$i % 97] = ($a[$i % 97] ?? 0) + $i; } "
+                         "echo array_sum($a), ' ', round(sqrt(2), 4), ' ', json_encode(['k' => [1, 2, 3]]), ' ', "
+                         "substr(hash('sha256', 'x'), 0, 16), PHP_EOL;"])
+    expect(out, '19999900000 1.4142 {"k":[1,2,3]} 2d711642b726b044')
+    yield "an array of 200000 sums, json and sha256", s
+
+
+def java():
+    # The JVM puts the classes' data at addresses it can reach with 32-bit
+    # offsets, and finds no room for it within the 4 GiB of a process:
+    # without compressed class pointers it needs none.
+    options = ("--env", "JAVA_TOOL_OPTIONS=-XX:-UseCompressedClassPointers")
+    out, s = run("java", ["java", "-version"], options)
+    yield "`java -version`", s
+    out, s = run("java", ["sh", "-c",
+                          "keytool -genkeypair -alias a -keyalg EC -groupname secp256r1 -dname CN=box "
+                          "-validity 30 -keystore /tmp/k.p12 -storepass secret12 -keypass secret12 2>&1 && "
+                          "keytool -list -keystore /tmp/k.p12 -storepass secret12 2>&1"], options)
+    expect(out, "PrivateKeyEntry")
+    yield "a key pair of elliptic curves and its certificate, made and listed", s
+
+
+GO = 'package main\nimport ("crypto/sha256"; "fmt"; "sort")\nfunc main() { s := []int{5, 3, 9, 1}; ' \
+     'sort.Ints(s); fmt.Println(6*7, s, fmt.Sprintf("%%x", sha256.Sum256([]byte("x")))[:16]) }\n'
+
+
+def golang():
+    out, s = run("golang", ["sh", "-c", f"cd /tmp && printf '{GO}' > m.go && go run m.go"])
+    expect(out, "42 [1 3 5 9] 2d711642b726b044")
+    yield "a program compiled with its libraries, from nothing, and run", s
+
+
+def caddy():
+    yield from web("caddy", "Caddy works!")
+
+
+def registry():
+    port = free_port()
+    blob = bytes(range(256)) * 64
+    digest = "sha256:" + hashlib.sha256(blob).hexdigest()
+
+    def ask(method: str, path: str, body: bytes | None = None):
+        # The registry wants a length for every body, and a type for a blob.
+        headers = {"Content-Type": "application/octet-stream"} if body else {}
+        request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=body,
+                                         method=method, headers=headers)
+        with urllib.request.urlopen(request, timeout=5) as answer:
+            return answer.status, answer.headers, answer.read()
+
+    with Serving("registry", ("--publish", f"{port}:5000")) as server:
+        yield "start, until it answers on its port", server.wait_for(lambda: ask("GET", "/v2/")[0] == 200)
+        start = time.monotonic()
+        status, headers, _ = ask("POST", "/v2/survey/blobs/uploads/", b"")
+        location = urllib.parse.urlsplit(headers["Location"])
+        upload = f"{location.path}?{location.query}&digest={digest}"
+        if ask("PUT", upload, blob)[0] != 201 or ask("GET", f"/v2/survey/blobs/{digest}")[2] != blob:
+            raise RuntimeError("the blob did not come back as it was stored")
+        yield "a blob of 16 KiB stored and read back", time.monotonic() - start
+
+
+CHECKS = [ubuntu, debian, nginx, httpd, redis, memcached, postgres, mariadb, python, node,
+          perl, ruby, php, java, golang, caddy, registry]
 
 
 def main() -> int:
