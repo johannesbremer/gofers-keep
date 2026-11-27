@@ -628,6 +628,12 @@ Each step ends with a test in the repository, and none needs the next.
        unpacked. Elasticsearch found that the code cache outgrew the
        reach of `b`; it now starts again from its front before that.
        `KERNEL_STRACE=1` shows the applications' system calls.
+     - The image is read where it lies (`overlay/pkg/sentry/fsimpl/imagefs`):
+       the container's kernel makes the tree of the layers' files from
+       their tar headers, reads a file's bytes from the image when they
+       are asked for, and copies a file into memory only when it is
+       mapped; gVisor's overlay has what the container writes in memory
+       above it. `gcc` and `ghost` run now; all thirty-seven images do.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor

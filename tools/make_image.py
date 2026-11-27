@@ -36,8 +36,11 @@ TIME = 1_000_000_000
 
 
 def layer_of(directory: pathlib.Path) -> bytes:
-    """The directory's files as a layer: a tar archive, in sorted order."""
+    """The directory's files as a layer: a tar archive, in sorted order. A
+    file with several names is stored once, and its other names are hard
+    links to the first."""
     out = io.BytesIO()
+    first: dict[tuple[int, int], str] = {}
     with tarfile.open(fileobj=out, mode="w", format=tarfile.PAX_FORMAT) as tar:
         for path in sorted(directory.rglob("*")):
             name = path.relative_to(directory).as_posix()
@@ -52,7 +55,14 @@ def layer_of(directory: pathlib.Path) -> bytes:
                 info.type = tarfile.DIRTYPE
                 info.mode = 0o755
                 tar.addfile(info)
+            elif path.is_file() and path.stat().st_nlink > 1 and \
+                    (path.stat().st_dev, path.stat().st_ino) in first:
+                info.type = tarfile.LNKTYPE
+                info.linkname = first[(path.stat().st_dev, path.stat().st_ino)]
+                info.mode = 0o644
+                tar.addfile(info)
             elif path.is_file():
+                first[(path.stat().st_dev, path.stat().st_ino)] = name
                 data = path.read_bytes()
                 info.size = len(data)
                 info.mode = 0o755 if path.stat().st_mode & 0o111 else 0o644

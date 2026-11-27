@@ -86,6 +86,8 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/dev"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/devpts"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/devtmpfs"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/imagefs"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/overlay"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/proc"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/sys"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
@@ -217,16 +219,48 @@ func main() {
 		AllowUserMount: true,
 		AllowUserList:  true,
 	})
-	mntns, err := vfsObj.NewMountNamespace(ctx, creds, "", tmpfs.Name, &vfs.MountOptions{}, k)
-	check("the file system", err)
+	file, err := os.Open("/image")
+	check("the image", err)
+	config, all, compressed, err := layers(file)
+	check("the image", err)
+	// The image's files are read where they lie, and what the container
+	// writes goes into memory above them. Layers that are compressed are
+	// unpacked into memory instead, as `KERNEL_UNPACK=1` has every image.
+	unpacked := compressed || os.Getenv("KERNEL_UNPACK") != ""
+	var mntns *vfs.MountNamespace
+	if unpacked {
+		mntns, err = vfsObj.NewMountNamespace(ctx, creds, "", tmpfs.Name, &vfs.MountOptions{}, k)
+		check("the file system", err)
+	} else {
+		tree, err := index(all)
+		check("the image", err)
+		lower, err := imagefs.New(ctx, vfsObj, tree, file)
+		check("the image", err)
+		upper, err := vfsObj.MountDisconnected(ctx, creds, "", tmpfs.Name, &vfs.MountOptions{})
+		check("the file system", err)
+		upperRoot := vfs.MakeVirtualDentry(upper, upper.Root())
+		// The root has the owner and the mode the image gives it.
+		check("the file system", vfsObj.SetStatAt(ctx, creds, &vfs.PathOperation{Root: upperRoot, Start: upperRoot},
+			&vfs.SetStatOptions{Stat: linux.Statx{
+				Mask: linux.STATX_UID | linux.STATX_GID | linux.STATX_MODE,
+				UID:  tree.UID, GID: tree.GID, Mode: uint16(tree.Mode),
+			}}))
+		vfsObj.MustRegisterFilesystemType(overlay.Name, &overlay.FilesystemType{}, &vfs.RegisterFilesystemTypeOptions{})
+		mntns, err = vfsObj.NewMountNamespace(ctx, creds, "", overlay.Name, &vfs.MountOptions{
+			GetFilesystemOptions: vfs.GetFilesystemOptions{InternalData: overlay.FilesystemOptions{
+				UpperRoot:  upperRoot,
+				LowerRoots: []vfs.VirtualDentry{lower},
+			}},
+		}, k)
+		check("the file system", err)
+	}
 	root := mntns.Root(ctx)
 	defer root.DecRef(ctx)
 	fs := &files{ctx: inNamespace{ctx, mntns}, vfs: vfsObj, creds: creds, root: root, dirs: map[string]int64{}}
-	file, err := os.Open("/image")
-	check("the image", err)
-	config, err := unpack(file, fs)
-	check("the image", err)
-	file.Close()
+	if unpacked {
+		check("the image", unpack(all, fs))
+		file.Close()
+	}
 	step("image")
 
 	// What every container has beside its image: the kernel's own file

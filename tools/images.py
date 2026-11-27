@@ -594,7 +594,7 @@ def rust():
 
 
 C = '#include <stdio.h>\n#include <math.h>\nint main(void) { double s = 0; for (int i = 1; i <= 100000; i++) ' \
-    's += 1.0 / ((double)i * i); printf("%%d %%.6f\\n", 6 * 7, sqrt(6 * s)); return 0; }\n'
+    's += 1.0 / ((double)i * i); printf("%%d %%.6f\\\\n", 6 * 7, sqrt(6 * s)); return 0; }\n'
 
 
 def gcc():

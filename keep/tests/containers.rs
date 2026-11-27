@@ -101,7 +101,8 @@ fn a_process_that_writes_code_anew_runs_the_new_code() {
 /// hold. It puts a file in the place of a file, of a directory and of a
 /// link, a directory in the place of a file, takes a file and a directory
 /// away, and empties a directory before it puts something into it. And
-/// the files are as old as the image says.
+/// the files are as old as the image says, and a file with two names is
+/// one file.
 #[test]
 fn a_later_layer_changes_what_is_below() {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("layers");
@@ -120,6 +121,7 @@ fn a_later_layer_changes_what_is_below() {
     put("a/data/opq/old", "old\n");
     put("a/data/stays/k", "kept\n");
     std::os::unix::fs::symlink("a.txt", dir.join("a/data/link")).unwrap();
+    std::fs::hard_link(dir.join("a/data/stays/k"), dir.join("a/data/stays/k2")).unwrap();
     put("b/data/a.txt", "second\n");
     put("b/data/.wh.b.txt", "");
     put("b/data/.wh.dir", "");
@@ -142,14 +144,15 @@ fn a_later_layer_changes_what_is_below() {
     let out = shell(
         image.to_str().unwrap(),
         "cd /data && ls && cat a.txt was-file/inside was-dir opq/* stays/k link && \
-         test ! -L link && stat -c '%Y %n' a.txt stays stays/k was-file opq/new",
+         test ! -L link && stat -c '%Y %n' a.txt stays stays/k was-file opq/new && \
+         cat stays/k2 && stat -c '%h %i' stays/k stays/k2 | uniq | wc -l && stat -c %h stays/k",
     );
     assert_eq!(
         out,
         "a.txt\nlink\nopq\nstays\nwas-dir\nwas-file\n\
          second\ninside\na file now\nnew\nkept\nno link now\n\
          1000000000 a.txt\n1000000000 stays\n1000000000 stays/k\n\
-         1000000000 was-file\n1000000000 opq/new\n"
+         1000000000 was-file\n1000000000 opq/new\nkept\n1\n2\n"
     );
 }
 
@@ -190,7 +193,7 @@ fn an_alpine_container() {
             &alpine,
             "head -1 /proc/self/status; echo to nowhere > /dev/null; mount | head -3; uname -sm"
         ),
-        "Name:\thead\nnone on / type tmpfs (rw)\n\
+        "Name:\thead\nnone on / type overlay (rw)\n\
          none on /proc type proc (rw,dentry_cache_limit=1000)\n\
          none on /sys type sysfs (rw,dentry_cache_limit=1000)\nLinux aarch64\n"
     );

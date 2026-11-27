@@ -7,9 +7,9 @@ Nothing in it reaches out: a container has no network, or one port of
 this machine's loopback.
 
 The times are from one run on an Apple M-series MacBook, release build,
-on 2026-11-27, after floating point and SIMD went onto the whitelist,
-with a suite of mutants running beside it; the rows from `influxdb:2` on
-are from single runs of their checks the same evening. A time for a command includes starting `keep`, unpacking
+on 2026-11-27, after the image came to be read where it lies, with a
+suite of mutants running beside it; the row for `gcc:14` is from a run
+of its check alone, after its program was quoted right. A time for a command includes starting `keep`, unpacking
 the image into memory and starting the container's kernel. A time for a
 server that is asked something while it runs does not.
 
@@ -17,64 +17,64 @@ server that is asked something while it runs does not.
 |---|---|---|
 | `ubuntu:24.04` | a shell script | 0.25 |
 | `debian:bookworm-slim` | a shell script that lists the packages | 0.27 |
-| `nginx:stable` | start, until it answers on its port | 0.57 |
-| `nginx:stable` | 100 requests for its page, one after another | 0.23 |
+| `nginx:stable` | start, until it answers on its port | 0.60 |
+| `nginx:stable` | 100 requests for its page, one after another | 0.24 |
 | `httpd:2.4` | start, until it answers on its port | 0.42 |
 | `httpd:2.4` | 100 requests for its page, one after another | 0.27 |
-| `redis:7` | start, until it answers `redis-cli ping` | 0.39 |
+| `redis:7` | start, until it answers `redis-cli ping` | 0.40 |
 | `redis:7` | 100000 increments in one script | 0.42 |
 | `memcached:1.6` | start, until it answers on its port | 0.26 |
 | `memcached:1.6` | 100 values stored and read back | 0.23 |
-| `postgres:16` | start, with a new database set up | 2.77 |
-| `postgres:16` | a table of 100000 rows made and summed | 0.33 |
-| `mariadb:11` | start, with a new database set up | 10.50 |
-| `mariadb:11` | a table of 100000 rows made and summed | 0.66 |
-| `python:3.12-slim` | `print('hello')` | 0.36 |
-| `python:3.12-slim` | sqlite, threads, json, sha256 and crc32 in one script | 0.62 |
-| `python:3.12-slim` | a loop of a million steps | 0.48 |
-| `node:22-slim` | `console.log('hello')` | 0.52 |
-| `node:22-slim` | a loop of three million steps, JSON and sha256 | 0.62 |
-| `perl:5.40-slim` | a hash of 200000 sums, sqrt and sort | 0.43 |
-| `ruby:3.3-slim` | a hash of 200000 sums, sqrt and sort | 0.67 |
-| `php:8.3-cli` | an array of 200000 sums, json and sha256 | 0.62 |
-| `eclipse-temurin:21-jre` | `java -version` | 0.78 |
-| `eclipse-temurin:21-jre` | a key pair of elliptic curves and its certificate, made and listed | 4.75 |
-| `golang:1.23-alpine` | a program compiled with its libraries, from nothing, and run | 29.80 |
-| `caddy:2` | start, until it answers on its port | 0.40 |
-| `caddy:2` | 100 requests for its page, one after another | 0.27 |
-| `registry:2` | start, until it answers on its port | 0.25 |
-| `registry:2` | a blob of 16 KiB stored and read back | 0.03 |
-| `mongo:7` | start, until it answers `mongosh` | 3.23 |
-| `mongo:7` | 100000 documents stored and summed | 3.46 |
-| `haproxy:3.0` | start, until it answers on its port | 0.38 |
+| `postgres:16` | start, with a new database set up | 2.83 |
+| `postgres:16` | a table of 100000 rows made and summed | 0.28 |
+| `mariadb:11` | start, with a new database set up | 9.26 |
+| `mariadb:11` | a table of 100000 rows made and summed | 0.50 |
+| `python:3.12-slim` | `print('hello')` | 0.51 |
+| `python:3.12-slim` | sqlite, threads, json, sha256 and crc32 in one script | 0.55 |
+| `python:3.12-slim` | a loop of a million steps | 0.39 |
+| `node:22-slim` | `console.log('hello')` | 0.70 |
+| `node:22-slim` | a loop of three million steps, JSON and sha256 | 0.55 |
+| `perl:5.40-slim` | a hash of 200000 sums, sqrt and sort | 0.47 |
+| `ruby:3.3-slim` | a hash of 200000 sums, sqrt and sort | 0.65 |
+| `php:8.3-cli` | an array of 200000 sums, json and sha256 | 0.57 |
+| `eclipse-temurin:21-jre` | `java -version` | 0.76 |
+| `eclipse-temurin:21-jre` | a key pair of elliptic curves and its certificate, made and listed | 4.80 |
+| `golang:1.23-alpine` | a program compiled with its libraries, from nothing, and run | 27.35 |
+| `caddy:2` | start, until it answers on its port | 0.30 |
+| `caddy:2` | 100 requests for its page, one after another | 0.29 |
+| `registry:2` | start, until it answers on its port | 0.24 |
+| `registry:2` | a blob of 16 KiB stored and read back | 0.04 |
+| `mongo:7` | start, until it answers `mongosh` | 3.76 |
+| `mongo:7` | 100000 documents stored and summed | 3.49 |
+| `haproxy:3.0` | start, until it answers on its port | 0.54 |
 | `haproxy:3.0` | 100 requests, one after another | 0.22 |
 | `eclipse-mosquitto:2` | start, until it answers on its port | 0.22 |
-| `eclipse-mosquitto:2` | a message published and received | 1.05 |
-| `nats:2` | start, until it answers on its port | 0.25 |
-| `nats:2` | 100 connections, each with a message to itself | 0.27 |
-| `traefik:3` | start, until it answers on its port | 1.40 |
-| `tomcat:10-jre21` | start, until it answers on its port | 6.33 |
-| `tomcat:10-jre21` | 100 requests for its page, one after another | 0.58 |
-| `rabbitmq:3` | start, until it answers `rabbitmq-diagnostics ping` | 8.17 |
-| `influxdb:2` | start, until it answers on its port | 1.42 |
-| `couchdb:3` | start, until the admin can log in | 3.20 |
-| `couchdb:3` | 100 documents stored, one read back | 0.91 |
-| `zookeeper:3.9` | start, until it answers `ruok` | 3.87 |
-| `zookeeper:3.9` | a node made and read with `zkCli.sh`, twice started | 4.55 |
-| `solr:9` | start, until it answers on its port | 19.86 |
-| `neo4j:5` | start, until it answers on its port | 37.19 |
-| `neo4j:5` | 1000 nodes made and summed in Cypher | 9.92 |
-| `varnish:stable` | start, until it answers on its port | 3.43 |
-| `varnish:stable` | 100 requests, one after another | 0.34 |
-| `wordpress:6` | start, until it answers on its port | 2.80 |
-| `cassandra:5` | start, until it listens for CQL | 81.01 |
-| `cassandra:5` | a query with `cqlsh` | 2.63 |
-| `elasticsearch:8.15.3` | start, until it answers on its port | 79.43 |
-| `elasticsearch:8.15.3` | 100 documents indexed and summed | 15.08 |
-| `ghost:5` | **failed**: the image did not fit into memory while it was unpacked | |
-| `adminer:4` | start, until it answers on its port | 0.35 |
-| `rust:1-slim` | a program compiled with optimisations and run | 1.88 |
-| `gcc:14` | **failed**: the image did not fit into memory while it was unpacked | |
+| `eclipse-mosquitto:2` | a message published and received | 1.08 |
+| `nats:2` | start, until it answers on its port | 0.16 |
+| `nats:2` | 100 connections, each with a message to itself | 0.43 |
+| `traefik:3` | start, until it answers on its port | 1.00 |
+| `tomcat:10-jre21` | start, until it answers on its port | 7.28 |
+| `tomcat:10-jre21` | 100 requests for its page, one after another | 0.85 |
+| `rabbitmq:3` | start, until it answers `rabbitmq-diagnostics ping` | 12.17 |
+| `influxdb:2` | start, until it answers on its port | 1.35 |
+| `couchdb:3` | start, until the admin can log in | 2.96 |
+| `couchdb:3` | 100 documents stored, one read back | 0.82 |
+| `zookeeper:3.9` | start, until it answers `ruok` | 3.94 |
+| `zookeeper:3.9` | a node made and read with `zkCli.sh`, twice started | 4.85 |
+| `solr:9` | start, until it answers on its port | 21.85 |
+| `neo4j:5` | start, until it answers on its port | 35.38 |
+| `neo4j:5` | 1000 nodes made and summed in Cypher | 8.60 |
+| `varnish:stable` | start, until it answers on its port | 2.01 |
+| `varnish:stable` | 100 requests, one after another | 0.26 |
+| `wordpress:6` | start, until it answers on its port | 3.43 |
+| `cassandra:5` | start, until it listens for CQL | 81.13 |
+| `cassandra:5` | a query with `cqlsh` | 2.67 |
+| `elasticsearch:8.15.3` | start, until it answers on its port | 76.35 |
+| `elasticsearch:8.15.3` | 100 documents indexed and summed | 15.06 |
+| `ghost:5` | start, until it answers on its port | 19.54 |
+| `adminer:4` | start, until it answers on its port | 0.37 |
+| `rust:1-slim` | a program compiled with optimisations and run | 1.64 |
+| `gcc:14` | a program compiled with optimisations and run | 1.61 |
 
 The same checks earlier the same day, when every floating-point and SIMD
 instruction was emulated and code was written to the code cache a word at
@@ -120,16 +120,15 @@ Node's, 5.23 s and 14.18 s for setting up Postgres and MariaDB.
   eight times what it takes natively: two thirds of it in translated code, a
   third in entering the nucleus. The Java check spends its time in the
   JIT's code, which is translated anew whenever the JIT writes it.
-- **The whole image is unpacked into memory at every start.** That is
-  most of a start: `ubuntu:24.04`, 100 MB, takes half a second to run a
-  shell script, and `alpine` a third of that. It also counts against a
-  limit on memory: `mongo` needs more than `--memory 2g`. And it is where
-  the largest images end: the container's kernel maps all of a
-  container's memory into its own region of 4 GiB, and has room for about
-  2.6 GB of it. `gcc:14` (1.5 GB) does not fit, nor `ghost:5` (800 MB),
-  whose tens of thousands of small files each take a page of 64 KiB at
-  least. A file system that reads the image where it lies would take
-  memory only for what is written or mapped.
+- **A large image is read anew at every start.** The container's kernel
+  reads the index of the image's layers when it starts (`gcc:14`,
+  1.5 GB, takes a second to compile and run a program), and each file's
+  bytes when they are asked for. What the container writes is in memory,
+  and counts against a limit on memory; what it only reads does not,
+  except for files that are mapped into memory, which are copied there
+  whole when they are first mapped. Images with compressed layers are
+  unpacked into memory as before (`KERNEL_UNPACK=1` has any image
+  unpacked).
 - **One thread of the host** runs all of a container. What is slow for
   that reason is still slow.
 
@@ -190,3 +189,17 @@ wrapped around to memory with nothing in it. The code cache is now used
 again from its start before it grows that far. The checker accepts any
 jump within the code region, so the wrong jump stayed in the sandbox and
 stopped there. The others needed no change, only the options above.
+
+Two of those did not fit into memory while they were unpacked: `gcc:14`
+(1.5 GB) and `ghost:5` (800 MB, whose tens of thousands of small files
+each took a page of 64 KiB at least). The container's kernel maps all of
+a container's memory into its own region of 4 GiB, and had room for
+about 2.6 GB of it. Since then the image is read where it lies: a file
+system of the kernel's (`gvisor/overlay/pkg/sentry/fsimpl/imagefs`) has
+the tree of the layers, with each file's bytes where they lie in the
+image, and gVisor's overlay puts what the container writes into memory
+above it. Python's line takes 167 MB of memory in all, where it took
+557 MB, and starts as fast or faster. `cat` found that a file has to say
+that it has ended as gVisor's own files do (`sendfile` waited forever),
+and the test of an image of several layers now has a file with two
+names too.

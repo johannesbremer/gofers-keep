@@ -371,8 +371,10 @@ fn main() {
             }
         }
         // The kernel's own log, for whoever asks for it (`KERNEL_LOG=1`),
-        // and in it the applications' system calls (`KERNEL_STRACE=1`).
-        for name in ["KERNEL_LOG", "KERNEL_STRACE"] {
+        // and in it the applications' system calls (`KERNEL_STRACE=1`);
+        // and the image unpacked into memory (`KERNEL_UNPACK=1`), where it
+        // is otherwise read where it lies.
+        for name in ["KERNEL_LOG", "KERNEL_STRACE", "KERNEL_UNPACK"] {
             if let Ok(value) = std::env::var(name) {
                 env.push(format!("{name}={value}"));
             }
