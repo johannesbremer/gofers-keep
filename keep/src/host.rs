@@ -177,17 +177,73 @@ fn mmap(addr: u64, len: u64, prot: i32, flags: i32) -> Option<u64> {
     (p != libc::MAP_FAILED).then_some(p as u64)
 }
 
+/// Code that this thread wrote and that the CPU is not made to see yet:
+/// the ranges of byte addresses, and whether the thread is switched to
+/// writing code memory (the switch is the thread's own). `write_jit` adds
+/// to it, `code_written` empties it.
+struct Pending {
+    ranges: [(u64, u64); PENDING_RANGES],
+    count: usize,
+    writing: bool,
+}
+
+/// How many ranges of written code are noted before they are flushed. A
+/// translated block is one range; the jumps of earlier blocks that are
+/// pointed at it are one each.
+const PENDING_RANGES: usize = 64;
+
+thread_local! {
+    static PENDING: core::cell::RefCell<Pending> = const {
+        core::cell::RefCell::new(Pending {
+            ranges: [(0, 0); PENDING_RANGES],
+            count: 0,
+            writing: false,
+        })
+    };
+}
+
 /// Write bytes at `addr`, which the caller knows to be code memory of
-/// this process, and make the CPU see them. The memory is `MAP_JIT`: a
-/// thread can write it only after switching itself to writing, and no
-/// accepted instruction does that.
+/// this process. The memory is `MAP_JIT`: a thread can write it only
+/// after switching itself to writing, and no accepted instruction does
+/// that; while switched to writing it cannot run code there. The thread
+/// stays switched, and the CPU does not see the bytes, until
+/// [`code_written`], which has to come before code memory runs again.
 unsafe fn write_jit(addr: u64, bytes: &[u8]) {
-    unsafe {
-        libc::pthread_jit_write_protect_np(0);
-        core::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len());
-        libc::pthread_jit_write_protect_np(1);
-        sys_icache_invalidate(addr as *mut libc::c_void, bytes.len());
+    let full = PENDING.with_borrow_mut(|p| {
+        if !p.writing {
+            unsafe { libc::pthread_jit_write_protect_np(0) };
+            p.writing = true;
+        }
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len()) };
+        let end = addr + bytes.len() as u64;
+        match p.count.checked_sub(1).map(|i| &mut p.ranges[i]) {
+            // Most writes continue the one before.
+            Some(last) if last.1 == addr => last.1 = end,
+            _ => {
+                p.ranges[p.count] = (addr, end);
+                p.count += 1;
+            }
+        }
+        p.count == PENDING_RANGES
+    });
+    if full {
+        code_written();
     }
+}
+
+/// Make the CPU see the code that this thread wrote, and switch the thread
+/// back to running code. Called before sandboxed code runs again.
+pub fn code_written() {
+    PENDING.with_borrow_mut(|p| {
+        if p.writing {
+            unsafe { libc::pthread_jit_write_protect_np(1) };
+            p.writing = false;
+        }
+        for &(lo, hi) in &p.ranges[..p.count] {
+            unsafe { sys_icache_invalidate(lo as *mut libc::c_void, (hi - lo) as usize) };
+        }
+        p.count = 0;
+    });
 }
 
 /// The host layer behind the gate.

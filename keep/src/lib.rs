@@ -322,6 +322,7 @@ impl Keep {
                 VREGS.store(gate.layout().base + translator::CTX_V, Ordering::SeqCst);
                 (keep.page() + ENTER_OFFSET, regs)
             };
+            host::code_written();
             unsafe { enter(prologue, regs) };
             match unsafe { (*this).next.take() } {
                 Some(next) => go = next,
@@ -474,17 +475,24 @@ extern "C" fn handler() -> u64 {
     let stop = match entered {
         Ok(go) if go.sandbox == keep.current && !keep.boxes.want => {
             match keep.boxes.gates[keep.current].resume(go.target) {
-                Some(addr) => return addr,
+                Some(addr) => {
+                    // The code written while the handler ran is seen
+                    // before it runs.
+                    host::code_written();
+                    return addr;
+                }
                 None => Stop::Denied,
             }
         }
         Ok(go) => {
             keep.next = Some(go);
+            host::code_written();
             return 0;
         }
         Err(stop) => stop,
     };
     keep.stop = Some(stop);
+    host::code_written();
     0
 }
 

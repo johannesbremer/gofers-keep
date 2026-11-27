@@ -118,7 +118,8 @@ fn a_limit_has_to_be_one() {
 /// this machine does, so the test does not depend on how fast it is.
 #[test]
 fn a_program_has_no_more_of_a_processor_than_its_share() {
-    let program = guests().join("gotest");
+    // About half a second of work for a whole processor.
+    let program = guests().join("spins");
     let used = |share: Option<&str>| {
         let mut before: libc::rusage = unsafe { core::mem::zeroed() };
         let mut after = before;
@@ -128,7 +129,7 @@ fn a_program_has_no_more_of_a_processor_than_its_share() {
         if let Some(share) = share {
             command.args(["--cpus", share]);
         }
-        let out = command.arg(&program).output().unwrap();
+        let out = command.arg(&program).arg("600").output().unwrap();
         assert!(out.status.success());
         unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, &mut after) };
         let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
