@@ -6,6 +6,4 @@ description = "Rewrites guest arm64 code into code the checker accepts. Untruste
 publish = false
 
 [dependencies]
-
-[dev-dependencies]
 checker = { path = "../checker" }

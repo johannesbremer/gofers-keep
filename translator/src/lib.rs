@@ -185,6 +185,16 @@ fn in_host(r: u32) -> bool {
 pub const MAX_BLOCK: usize = 32;
 
 // Host registers with a fixed role.
+/// `fmov dV, xN`: the low half of a SIMD register from a general one, and
+/// zeros in the upper half.
+const FMOV_TO_D: u32 = 0x9E67_0000;
+/// `fmov vV.d[1], xN`: the upper half of a SIMD register.
+const FMOV_TO_HIGH: u32 = 0x9EAF_0000;
+/// `fmov xD, dV`: the low half of a SIMD register into a general one.
+const FMOV_FROM_D: u32 = 0x9E66_0000;
+/// `fmov xD, vV.d[1]`: the upper half.
+const FMOV_FROM_HIGH: u32 = 0x9EAE_0000;
+
 const T0: u32 = 16; // scratch
 const T1: u32 = 17; // scratch
 const RT: u32 = 24; // code target
@@ -467,28 +477,26 @@ impl Out {
         }
     }
 
-    /// A load or store of `1 << scale` bytes (1 to 16) between SIMD register
-    /// `v` and the memory at `[x26, #off]`. A load clears the rest of the
-    /// register. The SIMD registers live in the context block, so this is a
-    /// copy through `x16`.
+    /// Load or store SIMD register `v` (`1 << scale` bytes, `scale` up to 4)
+    /// at `[x26, #off]`, through x16: the SIMD registers are the machine's
+    /// while translated code runs. A load writes the whole register, with
+    /// zeros above what it loads.
     fn vaccess(&mut self, is_load: bool, scale: u32, v: u32, off: u32) {
         let size = scale.min(3);
         let word = 0x3900_0000 | size << 30 | RA << 5 | T0;
         let at = |off: u32| (off >> size) << 10;
         if is_load {
             self.emit(word | 1 << 22 | at(off));
-            self.store_ctx(T0, vslot(v));
+            self.emit(FMOV_TO_D | T0 << 5 | v);
             if scale == 4 {
                 self.emit(word | 1 << 22 | at(off + 8));
-                self.store_ctx(T0, vslot(v) + 8);
-            } else {
-                self.store_ctx(31, vslot(v) + 8);
+                self.emit(FMOV_TO_HIGH | T0 << 5 | v);
             }
         } else {
-            self.load_ctx(T0, vslot(v));
+            self.emit(FMOV_FROM_D | v << 5 | T0);
             self.emit(word | at(off));
             if scale == 4 {
-                self.load_ctx(T0, vslot(v) + 8);
+                self.emit(FMOV_FROM_HIGH | v << 5 | T0);
                 self.emit(word | at(off + 8));
             }
         }
@@ -508,18 +516,6 @@ impl Out {
     /// `off`.
     fn vprobe(&mut self, scale: u32, off: u32) {
         self.probe(scale.min(3), if scale == 4 { off + 8 } else { off });
-    }
-
-    /// Give SIMD register `v` the 128-bit value `hi:lo`.
-    fn vset(&mut self, v: u32, lo: u64, hi: u64) {
-        for (half, value) in [(0, lo), (8, hi)] {
-            if value == 0 {
-                self.store_ctx(31, vslot(v) + half);
-            } else {
-                self.mov_imm(T0, value);
-                self.store_ctx(T0, vslot(v) + half);
-            }
-        }
     }
 
     /// Leave the block: continue at guest address `g`.
@@ -1071,8 +1067,9 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         o.access(k, size, rd, RA, 0);
         return true;
     }
-    // The SIMD and floating-point registers live in the context block. The
-    // instructions that only move them are emulated with copies.
+    // The SIMD and floating-point registers are the machine's while
+    // translated code runs; the host moves them to the context block and
+    // back whenever the nucleus is entered.
     //
     // Loads and stores of one SIMD register, of 1 to 16 bytes:
     // vt, [xn, #off] with an unsigned offset
@@ -1172,141 +1169,25 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         o.vaccess(true, 2 + fld(w, 30, 2), rd, 0);
         return true;
     }
-    // movi, mvni vd, #imm: a constant in every element
-    if w & 0x9FF8_0C00 == 0x0F00_0400 {
-        let imm8 = fld(w, 16, 3) << 5 | fld(w, 5, 5);
-        if let Some(lo) = simd_imm(fld(w, 29, 1), fld(w, 12, 4), imm8 as u64) {
-            let hi = if fld(w, 30, 1) == 1 { lo } else { 0 };
-            o.vset(rd, lo, hi);
+    // Floating-point and vector instructions that the checker accepts run
+    // as they are. Some read a general-purpose register in the field at
+    // bit 5 or write one in the field at bit 0, which the checker says:
+    // those that live in the context block go through x16.
+    if w & 0x0E00_0000 == 0x0E00_0000 {
+        if let Some(checker::Instr::Alu { d, a, .. }) = checker::decode(w) {
+            let mut word = w;
+            if a != checker::XZR {
+                word = with_fld(word, 5, 5, o.read31(rn, R31::Zr, T0));
+            }
+            if d != checker::XZR {
+                let to = o.dest(rd, R31::Zr);
+                o.emit(with_fld(word, 0, 5, to));
+                o.finish(rd, R31::Zr);
+            } else {
+                o.emit(word);
+            }
             return true;
         }
-    }
-    // and, bic, orr, orn, eor vd, vn, vm, which includes mov vd, vn
-    if w & 0x9F20_FC00 == 0x0E20_1C00 && !(fld(w, 29, 1) == 1 && fld(w, 22, 2) != 0) {
-        let whole = fld(w, 30, 1) == 1;
-        // The 64-bit operation on general-purpose registers with the same
-        // meaning: and, bic, orr, orn, eor x16, x16, x17.
-        let op: u32 = match (fld(w, 29, 1), fld(w, 22, 2)) {
-            (0, 0) => 0x8A00_0000,
-            (0, 1) => 0x8A20_0000,
-            (0, 2) => 0xAA00_0000,
-            (0, _) => 0xAA20_0000,
-            _ => 0xCA00_0000,
-        };
-        for half in [0, 8] {
-            if half == 8 && !whole {
-                o.store_ctx(31, vslot(rd) + 8);
-            } else {
-                o.load_ctx(T0, vslot(rn) + half);
-                o.load_ctx(T1, vslot(rm) + half);
-                o.emit(op | T1 << 16 | T0 << 5 | T0);
-                o.store_ctx(T0, vslot(rd) + half);
-            }
-        }
-        return true;
-    }
-    // dup vd, wn|xn: a general-purpose register in every element
-    if w & 0xBFE0_FC00 == 0x0E00_0C00 && fld(w, 16, 4) != 0 {
-        let scale = fld(w, 16, 4).trailing_zeros();
-        let n = o.read31(rn, R31::Zr, T0);
-        if scale < 3 {
-            // and x16, xn, #(element mask), then multiply by 0x0101..01
-            let bits = 8 << scale;
-            o.emit(0x9240_0000 | (bits - 1) << 10 | n << 5 | T0);
-            let ones = u64::MAX / ((1u64 << bits) - 1);
-            o.mov_imm(T1, ones);
-            // mul x16, x16, x17
-            o.emit(0x9B00_7C00 | T1 << 16 | T0 << 5 | T0);
-        } else if n != T0 {
-            // mov x16, xn
-            o.emit(0xAA00_03E0 | n << 16 | T0);
-        }
-        o.store_ctx(T0, vslot(rd));
-        if fld(w, 30, 1) == 1 {
-            o.store_ctx(T0, vslot(rd) + 8);
-        } else {
-            o.store_ctx(31, vslot(rd) + 8);
-        }
-        return true;
-    }
-    // umov wd|xd, vn.T[i] (mov): one element to a general-purpose register
-    if w & 0xBFE0_FC00 == 0x0E00_3C00 && fld(w, 16, 4) != 0 {
-        let scale = fld(w, 16, 5).trailing_zeros();
-        let index = fld(w, 16, 5) >> (scale + 1);
-        // The element lies in one of the two halves of the register.
-        let byte = index << scale;
-        let (half, lsb, width) = ((byte / 8) as u64, (byte % 8) * 8, 8 << scale);
-        let d = o.dest(rd, R31::Zr);
-        if width == 64 {
-            o.load_ctx(d, vslot(rn) + 8 * half);
-        } else {
-            o.load_ctx(T0, vslot(rn) + 8 * half);
-            // ubfx xd, x16, #lsb, #width
-            o.emit(0xD340_0000 | lsb << 16 | (lsb + width - 1) << 10 | T0 << 5 | d);
-        }
-        o.finish(rd, R31::Zr);
-        return true;
-    }
-    // ins vd.T[i], wn|xn (mov): a general-purpose register to one element
-    if w & 0xFFE0_FC00 == 0x4E00_1C00 && fld(w, 16, 4) != 0 {
-        let scale = fld(w, 16, 5).trailing_zeros();
-        let index = fld(w, 16, 5) >> (scale + 1);
-        let byte = index << scale;
-        let (half, lsb, width) = ((byte / 8) as u64, (byte % 8) * 8, 8 << scale);
-        let n = o.read31(rn, R31::Zr, T1);
-        if width == 64 {
-            o.store_ctx(n, vslot(rd) + 8 * half);
-        } else {
-            o.load_ctx(T0, vslot(rd) + 8 * half);
-            // bfi x16, xn, #lsb, #width
-            o.emit(0xB340_0000 | ((64 - lsb) % 64) << 16 | (width - 1) << 10 | n << 5 | T0);
-            o.store_ctx(T0, vslot(rd) + 8 * half);
-        }
-        return true;
-    }
-    // fmov dd|sd, #imm: a floating-point constant
-    if w & 0xFF20_1FE0 == 0x1E20_1000 && fld(w, 22, 2) <= 1 {
-        let imm8 = fld(w, 13, 8) as u64;
-        let sign = imm8 >> 7;
-        let b6 = (imm8 >> 6) & 1;
-        let low = imm8 & 0x3F;
-        let bits = if fld(w, 22, 2) == 1 {
-            // double: sign, not(b6), b6 eight times, the low six bits
-            sign << 63 | (b6 ^ 1) << 62 | (if b6 == 1 { 0xFF } else { 0 }) << 54 | low << 48
-        } else {
-            // single: sign, not(b6), b6 five times, the low six bits
-            sign << 31 | (b6 ^ 1) << 30 | (if b6 == 1 { 0x1F } else { 0 }) << 25 | low << 19
-        };
-        o.vset(rd, bits, 0);
-        return true;
-    }
-    // fmov between a general-purpose and a floating-point register, 64-bit
-    // or 32-bit: fmov xd, dn; fmov dd, xn; fmov wd, sn; fmov sd, wn
-    if w & 0x7F3E_FC00 == 0x1E26_0000 && (fld(w, 31, 1) == fld(w, 22, 1)) && fld(w, 23, 1) == 0 {
-        let is64 = fld(w, 31, 1) == 1;
-        if fld(w, 16, 1) == 0 {
-            // to the general-purpose register
-            let d = o.dest(rd, R31::Zr);
-            if is64 {
-                o.load_ctx(d, vslot(rn));
-            } else {
-                o.load_ctx(T0, vslot(rn));
-                // mov wd, w16 clears the upper half
-                o.emit(0x2A00_03E0 | T0 << 16 | d);
-            }
-            o.finish(rd, R31::Zr);
-        } else {
-            let n = o.read31(rn, R31::Zr, T0);
-            if is64 {
-                o.store_ctx(n, vslot(rd));
-            } else {
-                // mov w16, wn clears the upper half
-                o.emit(0x2A00_03E0 | n << 16 | T0);
-                o.store_ctx(T0, vslot(rd));
-            }
-            o.store_ctx(31, vslot(rd) + 8);
-        }
-        return true;
     }
     // Exclusive loads and stores. The guest's threads run one at a time,
     // so the pair is atomic if no other thread got its turn in between,
@@ -1573,9 +1454,9 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         o.b(o.entries.syscall);
         return false;
     }
-    // Floating-point and SIMD arithmetic, and the SIMD loads and stores
-    // that are not translated above: the supervisor emulates them on the
-    // registers in the context block.
+    // Floating-point and SIMD arithmetic that the checker does not accept,
+    // and the SIMD loads and stores that are not translated above: the
+    // supervisor emulates them on the registers in the context block.
     if (w >> 25) & 7 == 7 || w & 0xBE00_0000 == 0x0C00_0000 {
         o.mov_imm(T0, pc);
         o.store_ctx(T0, CTX_PC);

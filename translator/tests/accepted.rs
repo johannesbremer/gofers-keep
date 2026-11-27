@@ -17,7 +17,25 @@ impl XorShift {
 }
 
 /// Encodings the translator handles: (bits that are fixed, their values).
-const PATTERNS: [(u32, u32); 58] = [
+const PATTERNS: [(u32, u32); 76] = [
+    (0x9F20_0400, 0x0E20_0400), // vector, three registers of the same arrangement
+    (0x9F3E_0C00, 0x0E20_0800), // vector, two registers
+    (0x9F3E_0C00, 0x0E30_0800), // vector, across the lanes
+    (0xBF20_8C00, 0x0E00_0800), // uzp, zip, trn
+    (0xBFE0_8400, 0x2E00_0000), // ext
+    (0xBFE0_8C00, 0x0E00_0000), // tbl, tbx
+    (0x9FE0_8400, 0x0E00_0400), // dup, ins, umov, smov
+    (0x9F80_0400, 0x0F00_0400), // vector immediates and shifts
+    (0xBF20_FC00, 0x0E20_E000), // pmull
+    (0x9F20_0C00, 0x0E20_0000), // vector, three registers of other sizes
+    (0xFFFF_CC00, 0x4E28_4800), // aes
+    (0xFFE0_8C00, 0x5E00_0000), // sha1, sha256 with three registers
+    (0xFFFE_0C00, 0x5E28_0800), // sha1, sha256 with two registers
+    (0xFF20_7C00, 0x1E20_4000), // floating point with one source
+    (0xFF00_0000, 0x1F00_0000), // floating point with three sources
+    (0xFF20_3C00, 0x1E20_2000), // fcmp
+    (0xFF20_0C00, 0x1E20_0C00), // fcsel
+    (0x7F20_0000, 0x1E00_0000), // conversions with a fixed point
     (0xFFC0_0000, 0x6940_0000), // ldpsw
     (0xFFDF_FFE0, 0xD51B_4200), // mrs, msr of the flags
     (0x5F20_0C00, 0x1E20_0800), // floating-point arithmetic with two sources

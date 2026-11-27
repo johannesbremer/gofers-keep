@@ -117,6 +117,9 @@ pub struct Supervisor {
     /// tells the application; this is for whoever looks after the
     /// translator.
     pub untranslated: alloc::vec::Vec<(u64, Option<u32>)>,
+    /// How often each instruction word was emulated, if that is to be
+    /// counted: for whoever looks after the translator.
+    pub emulated_counts: Option<alloc::collections::BTreeMap<u32, u64>>,
     /// The guest's threads, and its time.
     threads: Threads,
     /// What the guest asked to be done on each signal: handler, flags,
@@ -244,6 +247,7 @@ impl Supervisor {
             trace: None,
             missing: alloc::vec::Vec::new(),
             untranslated: alloc::vec::Vec::new(),
+            emulated_counts: None,
             threads: Threads::new(),
             actions: alloc::vec![[0; 4]; 65],
             random: 0x9E37_79B9_7F4A_7C15,
@@ -1229,6 +1233,9 @@ impl Supervisor {
         space: usize,
         w: u32,
     ) -> Result<(), emulate::Trouble> {
+        if let Some(counts) = &mut self.emulated_counts {
+            *counts.entry(w).or_insert(0) += 1;
+        }
         // ic ivau, xt: the program has written code in the line at the
         // address in xt. What was translated from there is dropped.
         if w & 0xFFFF_FFE0 == 0xD50B_7520 {

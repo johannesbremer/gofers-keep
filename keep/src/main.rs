@@ -422,6 +422,14 @@ fn main() {
     } else if trace {
         keep.trace();
     }
+    // `KEEP_EMULATED=N` lists the N instruction words that were emulated
+    // most often, when the program has stopped.
+    let emulated: Option<usize> = std::env::var("KEEP_EMULATED")
+        .ok()
+        .and_then(|v| v.parse().ok());
+    if emulated.is_some() {
+        keep.count_emulated();
+    }
     // A container that is started at a terminal has it for its own.
     if container {
         keep::outside::take_terminal();
@@ -447,6 +455,11 @@ fn main() {
              {objects} in memory objects, {code} of translated code, {kept} of keep's own",
             keep::host::memory_used()
         );
+    }
+    if let Some(n) = emulated {
+        for (w, count) in keep.emulated().into_iter().take(n) {
+            eprintln!("keep: emulated {w:#010x} {count} times");
+        }
     }
     for (pc, word) in keep.untranslated() {
         match word {

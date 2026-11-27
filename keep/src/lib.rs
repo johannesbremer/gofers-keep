@@ -48,7 +48,7 @@ pub mod outside;
 use checker::DATA_SIZE;
 use checker::gate::{ENTER_OFFSET, EXIT_OFFSET, GUARD, Gate, PAGE_SIZE, Start, apart};
 use host::{HostLayer, PAGE};
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 
 /// What `keep` takes from the system's allocator is counted (`heap.rs`).
 #[global_allocator]
@@ -96,7 +96,7 @@ impl Boxes {
             self.full = true;
             return;
         }
-        match Gate::setup(HostLayer::new(), handler as *const () as u64) {
+        match Gate::setup(HostLayer::new(), handler_entry as *const () as u64) {
             // Only a sandbox that shares no memory with the others, which
             // the proven `apart` decides.
             Some(gate)
@@ -145,6 +145,13 @@ pub struct Keep {
 // tenant per process.
 static RUNNING: AtomicPtr<Keep> = AtomicPtr::new(core::ptr::null_mut());
 
+// The host address of the SIMD and floating-point registers in the context
+// block of the sandbox whose code runs (`translator::CTX_V`). While
+// sandboxed code runs, the guest's SIMD and floating-point registers are
+// the machine's; while the handler runs, and whenever no sandboxed code
+// runs, they are there.
+static VREGS: AtomicU64 = AtomicU64::new(0);
+
 // Whether this process has its tenant already. The handlers find the
 // tenant in `RUNNING`, and the host layer counts memory for the process:
 // there is one.
@@ -160,7 +167,7 @@ impl Keep {
         }
         // The gate reserves and checks the memory and writes the nucleus's
         // machine code. Everything after this line acts through the gate.
-        let mut gate = Gate::setup(HostLayer::new(), handler as *const () as u64).ok_or(
+        let mut gate = Gate::setup(HostLayer::new(), handler_entry as *const () as u64).ok_or(
             "the host has no memory for the sandbox, or put it where no layout is possible",
         )?;
         let layout = gate.layout();
@@ -220,6 +227,24 @@ impl Keep {
 
     /// The instructions of applications that are not translated, as far
     /// as applications came to them: address and word.
+    /// Count how often each instruction word is emulated.
+    pub fn count_emulated(&mut self) {
+        self.supervisor.emulated_counts = Some(Default::default());
+    }
+
+    /// The instruction words that were emulated, the most frequent first,
+    /// if they were counted.
+    pub fn emulated(&self) -> Vec<(u32, u64)> {
+        let mut v: Vec<(u32, u64)> = self
+            .supervisor
+            .emulated_counts
+            .iter()
+            .flat_map(|m| m.iter().map(|(&w, &n)| (w, n)))
+            .collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        v
+    }
+
     pub fn untranslated(&self) -> &[(u64, Option<u32>)] {
         &self.supervisor.untranslated
     }
@@ -294,6 +319,7 @@ impl Keep {
                     keep.stop = Some(Stop::Denied);
                     break;
                 };
+                VREGS.store(gate.layout().base + translator::CTX_V, Ordering::SeqCst);
                 (keep.page() + ENTER_OFFSET, regs)
             };
             unsafe { enter(prologue, regs) };
@@ -320,10 +346,107 @@ impl Keep {
 /// the arguments into `x24` to `x28` and `x30`, and jumps to the first. It
 /// returns, through the way out, when the handler returns 0 or the fault
 /// handler sends the thread there.
+///
+/// The guest's SIMD and floating-point registers are loaded from the
+/// context block first, and floating point is set to its defaults (FPCR 0:
+/// rounding to nearest, no flushing to zero, no traps), which is what the
+/// guest gets: it cannot change them. The prologue keeps `d8` to `d15` for
+/// the host, which now hold the guest's values; the host's own are kept
+/// here.
 unsafe fn enter(prologue: u64, r: Start) {
-    let f: extern "C" fn(u64, u64, u64, u64, u64) =
-        unsafe { core::mem::transmute(prologue as usize) };
-    f(r.rt, r.rs, r.ra, r.rc, r.rb)
+    let v = VREGS.load(Ordering::SeqCst);
+    unsafe {
+        core::arch::asm!(
+            "ldp q0, q1, [{v}, #0]",
+            "ldp q2, q3, [{v}, #32]",
+            "ldp q4, q5, [{v}, #64]",
+            "ldp q6, q7, [{v}, #96]",
+            "ldp q8, q9, [{v}, #128]",
+            "ldp q10, q11, [{v}, #160]",
+            "ldp q12, q13, [{v}, #192]",
+            "ldp q14, q15, [{v}, #224]",
+            "ldp q16, q17, [{v}, #256]",
+            "ldp q18, q19, [{v}, #288]",
+            "ldp q20, q21, [{v}, #320]",
+            "ldp q22, q23, [{v}, #352]",
+            "ldp q24, q25, [{v}, #384]",
+            "ldp q26, q27, [{v}, #416]",
+            "ldp q28, q29, [{v}, #448]",
+            "ldp q30, q31, [{v}, #480]",
+            "msr fpcr, xzr",
+            "blr {f}",
+            v = in(reg) v,
+            f = in(reg) prologue,
+            in("x0") r.rt,
+            in("x1") r.rs,
+            in("x2") r.ra,
+            in("x3") r.rc,
+            in("x4") r.rb,
+            clobber_abi("C"),
+            out("v8") _,
+            out("v9") _,
+            out("v10") _,
+            out("v11") _,
+            out("v12") _,
+            out("v13") _,
+            out("v14") _,
+            out("v15") _,
+        );
+    }
+}
+
+/// What the entry code calls: the handler, with the guest's SIMD and
+/// floating-point registers moved to the context block before it runs and
+/// back after, since the handler and the supervisor use the machine's.
+/// The supervisor reads and changes them there. x16 and x17 are free to
+/// use at a call.
+#[unsafe(naked)]
+extern "C" fn handler_entry() -> u64 {
+    core::arch::naked_asm!(
+        "adrp x16, {vregs}@PAGE",
+        "ldr x16, [x16, {vregs}@PAGEOFF]",
+        "stp q0, q1, [x16, #0]",
+        "stp q2, q3, [x16, #32]",
+        "stp q4, q5, [x16, #64]",
+        "stp q6, q7, [x16, #96]",
+        "stp q8, q9, [x16, #128]",
+        "stp q10, q11, [x16, #160]",
+        "stp q12, q13, [x16, #192]",
+        "stp q14, q15, [x16, #224]",
+        "stp q16, q17, [x16, #256]",
+        "stp q18, q19, [x16, #288]",
+        "stp q20, q21, [x16, #320]",
+        "stp q22, q23, [x16, #352]",
+        "stp q24, q25, [x16, #384]",
+        "stp q26, q27, [x16, #416]",
+        "stp q28, q29, [x16, #448]",
+        "stp q30, q31, [x16, #480]",
+        "stp x29, x30, [sp, #-16]!",
+        "mov x29, sp",
+        "bl {handler}",
+        "ldp x29, x30, [sp], #16",
+        "adrp x16, {vregs}@PAGE",
+        "ldr x16, [x16, {vregs}@PAGEOFF]",
+        "ldp q0, q1, [x16, #0]",
+        "ldp q2, q3, [x16, #32]",
+        "ldp q4, q5, [x16, #64]",
+        "ldp q6, q7, [x16, #96]",
+        "ldp q8, q9, [x16, #128]",
+        "ldp q10, q11, [x16, #160]",
+        "ldp q12, q13, [x16, #192]",
+        "ldp q14, q15, [x16, #224]",
+        "ldp q16, q17, [x16, #256]",
+        "ldp q18, q19, [x16, #288]",
+        "ldp q20, q21, [x16, #320]",
+        "ldp q22, q23, [x16, #352]",
+        "ldp q24, q25, [x16, #384]",
+        "ldp q26, q27, [x16, #416]",
+        "ldp q28, q29, [x16, #448]",
+        "ldp q30, q31, [x16, #480]",
+        "ret",
+        vregs = sym VREGS,
+        handler = sym handler,
+    )
 }
 
 /// Called by the entry code, on the nucleus's stack. The supervisor

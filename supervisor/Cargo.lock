@@ -17,3 +17,6 @@ dependencies = [
 [[package]]
 name = "translator"
 version = "0.1.0"
+dependencies = [
+ "checker",
+]
