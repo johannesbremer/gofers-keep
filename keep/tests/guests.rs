@@ -65,7 +65,7 @@ fn vector_instructions_compute_what_they_should() {
         run("vectors"),
         (
             Some(0),
-            "vectors: 12 of 12 checks held\n".into(),
+            "vectors: 21 of 21 checks held\n".into(),
             String::new()
         )
     );

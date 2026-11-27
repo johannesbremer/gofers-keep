@@ -1349,7 +1349,8 @@ impl Supervisor {
                 // In an application. Its kernel wants the thread back, or
                 // the thread has a signal to take.
                 let context = t.inside.as_ref().map(|i| i.context);
-                let wanted = context.is_some_and(|c| self.interrupts.remove(&c));
+                let wanted = !self.interrupts.is_empty()
+                    && context.is_some_and(|c| self.interrupts.remove(&c));
                 if wanted || t.pending & !t.sigmask != 0 {
                     self.leave_app(boxes, platform::INTERRUPTED, 0, 0)?;
                     continue;

@@ -1111,6 +1111,74 @@ fn vector<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
     let bytes = if fld(w, 30, 1) == 1 { 16 } else { 8 };
     let u = fld(w, 29, 1) == 1;
 
+    // Integer multiplications with one lane of the second source for all
+    // lanes of the first: mul, mla, mls, and the long ones smull, umull,
+    // smlal, umlal, smlsl, umlsl (the upper half of the first source if
+    // Q is 1). 0 Q U 01111 size L M Rm opcode H 0 Rn Rd, lanes of 16 or
+    // 32 bits.
+    if w & 0x9F00_0400 == 0x0F00_0000 && matches!(fld(w, 22, 2), 1 | 2) {
+        let opcode = fld(w, 12, 4);
+        // (long, accumulate: +1 adds, -1 subtracts, 0 neither)
+        let what = match (u, opcode) {
+            (false, 0b1000) => Some((false, 0)),
+            (true, 0b0000) => Some((false, 1)),
+            (true, 0b0100) => Some((false, -1)),
+            (_, 0b1010) => Some((true, 0)),
+            (_, 0b0010) => Some((true, 1)),
+            (_, 0b0110) => Some((true, -1)),
+            _ => None,
+        };
+        if let Some((long, acc)) = what {
+            let half = fld(w, 22, 2) == 1;
+            let size = if half { 2 } else { 4 };
+            let (l, m, h) = (fld(w, 21, 1), fld(w, 20, 1), fld(w, 11, 1));
+            let (index, rm) = if half {
+                ((h << 2 | l << 1 | m) as usize, fld(w, 16, 4))
+            } else {
+                ((h << 1 | l) as usize, m << 4 | fld(w, 16, 4))
+            };
+            let (a, b, d) = (cpu.vec(rn)?, cpu.vec(rm)?, cpu.vec(rd)?);
+            let bits = 8 * size as u32;
+            // A lane as a number: signed for the signed long forms.
+            let value = |x: u64| -> i128 {
+                if long && !u {
+                    ((x << (64 - bits)) as i64 >> (64 - bits)) as i128
+                } else {
+                    x as i128
+                }
+            };
+            let y = value(lane(&b, size, index));
+            let mut r = [0u8; 16];
+            if long {
+                // Four or two lanes of twice the size, from the lower or the
+                // upper half of the first source.
+                let (wide, first) = (2 * size, if bytes == 16 { 16 / size / 2 } else { 0 });
+                for i in 0..8 / size {
+                    let p = value(lane(&a, size, first + i)) * y;
+                    let old = lane(&d, wide, i) as i128;
+                    let v = match acc {
+                        1 => old + p,
+                        -1 => old - p,
+                        _ => p,
+                    };
+                    set_lane(&mut r, wide, i, v as u64);
+                }
+                return cpu.set_vec(rd, r, 16);
+            }
+            for i in 0..bytes / size {
+                let p = (lane(&a, size, i) as i128).wrapping_mul(y);
+                let old = lane(&d, size, i) as i128;
+                let v = match acc {
+                    1 => old + p,
+                    -1 => old - p,
+                    _ => p,
+                };
+                set_lane(&mut r, size, i, v as u64);
+            }
+            return cpu.set_vec(rd, r, bytes);
+        }
+    }
+
     // fcvtzs, fcvtzu, scvtf, ucvtf with the integer in a vector register
     // too: lane by lane, or the lowest lane alone in the scalar forms.
     // Lanes of 32 or 64 bits.

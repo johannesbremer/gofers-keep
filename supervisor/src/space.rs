@@ -73,7 +73,7 @@ const FUEL: u64 = 256;
 
 /// How many blocks a sandbox remembers that were asked for last. A power
 /// of two.
-const RECENT: usize = 1 << 13;
+const RECENT: usize = 1 << 16;
 /// No block: no guest address is this one.
 const NONE: (u64, u64) = (u64::MAX, 0);
 

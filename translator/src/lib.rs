@@ -120,6 +120,9 @@ pub const CTX_FUEL: u64 = CTX + 8 * 38;
 /// count reads (`mrs xt, cntvct_el0`). The supervisor writes it at every
 /// entry, so it goes on whenever the nucleus is entered.
 pub const CTX_CLOCK: u64 = CTX + 8 * 39;
+/// Guest address of 16 bytes where translated code keeps a SIMD register
+/// that it borrows within one guest instruction.
+pub const CTX_SPILL: u64 = CTX + 8 * 40;
 /// Guest address of the table of jumps: for guest addresses that code
 /// jumped to through a register, where their blocks are. 512 entries of
 /// two numbers: a guest address, and its block as the index of the
@@ -1368,11 +1371,23 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
     ) {
         return true;
     }
-    // mrs xt, dczid_el0: zeroing memory by the block is not allowed here.
+    // mrs xt, dczid_el0: memory is zeroed by blocks of 64 bytes (`dc zva`).
     if w & 0xFFFF_FFE0 == 0xD53B_00E0 {
         let d = o.dest(rd, R31::Zr);
-        o.mov_imm(d, 0x10);
+        o.mov_imm(d, 4);
         o.finish(rd, R31::Zr);
+        return true;
+    }
+    // dc zva, xt: zero the 64 bytes of the block xt is in, with eight stores.
+    if w & 0xFFFF_FFE0 == 0xD50B_7420 {
+        let t = o.read31(rd, R31::Zr, T1);
+        // and x17, xt, #~63
+        o.emit(0x927A_E400 | t << 5 | T1);
+        o.guard(T1);
+        for i in 0..8 {
+            // str xzr, [x26, #8i]
+            o.emit(0xF900_0000 | i << 10 | RA << 5 | 31);
+        }
         return true;
     }
     // adr, adrp xd, label
@@ -1472,6 +1487,109 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         o.b(o.entries.syscall);
         return false;
     }
+    // Scalar forms of vector instructions, which the checker does not
+    // accept: the same through general-purpose registers.
+    //
+    // scvtf, ucvtf sd|dd, sn|dn: an integer in a SIMD register to floating
+    // point. fmov w16|x16, sn|dn; scvtf|ucvtf sd|dd, w16|x16
+    if w & 0xDFBF_FC00 == 0x5E21_D800 {
+        let (double, unsigned) = (fld(w, 22, 1), fld(w, 29, 1));
+        o.emit(
+            if double == 1 {
+                FMOV_FROM_D
+            } else {
+                0x1E26_0000
+            } | rn << 5
+                | T0,
+        );
+        o.emit(0x1E22_0000 | double << 31 | double << 22 | unsigned << 16 | T0 << 5 | rd);
+        return true;
+    }
+    // fcvtzs, fcvtzu sd|dd, sn|dn: floating point to an integer in a SIMD
+    // register. fcvtzs|fcvtzu w16|x16, sn|dn; fmov sd|dd, w16|x16
+    if w & 0xDFBF_FC00 == 0x5EA1_B800 {
+        let (double, unsigned) = (fld(w, 22, 1), fld(w, 29, 1));
+        o.emit(0x1E38_0000 | double << 31 | double << 22 | unsigned << 16 | rn << 5 | T0);
+        o.emit(if double == 1 { FMOV_TO_D } else { 0x1E27_0000 } | T0 << 5 | rd);
+        return true;
+    }
+    // add, sub dd, dn, dm. fmov x16, dn; fmov x17, dm; add|sub x16, x16,
+    // x17; fmov dd, x16
+    if w & 0xDFE0_FC00 == 0x5EE0_8400 {
+        o.emit(FMOV_FROM_D | rn << 5 | T0);
+        o.emit(FMOV_FROM_D | rm << 5 | T1);
+        o.emit(0x8B00_0000 | fld(w, 29, 1) << 30 | T1 << 16 | T0 << 5 | T0);
+        o.emit(FMOV_TO_D | T0 << 5 | rd);
+        return true;
+    }
+    // shl, ushr, sshr dd, dn, #shift. fmov x16, dn; lsl|lsr|asr x16, x16,
+    // #shift; fmov dd, x16
+    let shl = w & 0xFFC0_FC00 == 0x5F40_5400;
+    let ushr = w & 0xFFC0_FC00 == 0x7F40_0400;
+    let sshr = w & 0xFFC0_FC00 == 0x5F40_0400;
+    if shl || ushr || sshr {
+        let f = fld(w, 16, 6);
+        o.emit(FMOV_FROM_D | rn << 5 | T0);
+        if shl {
+            // lsl x16, x16, #f: ubfm x16, x16, #(-f mod 64), #(63 - f)
+            o.emit(0xD340_0000 | ((64 - f) % 64) << 16 | (63 - f) << 10 | T0 << 5 | T0);
+        } else {
+            // A shift right by 64 - f, from 1 to 64; by 64 is by 63 for
+            // the signed one and gives 0 for the other.
+            let by = 64 - f;
+            if ushr && by == 64 {
+                o.emit(0xD280_0000 | T0);
+            } else {
+                // lsr: ubfm x16, x16, #by, #63; asr: sbfm x16, x16, #by, #63
+                let op = if ushr { 0xD340_0000 } else { 0x9340_0000 };
+                o.emit(op | by.min(63) << 16 | 63 << 10 | T0 << 5 | T0);
+            }
+        }
+        o.emit(FMOV_TO_D | T0 << 5 | rd);
+        return true;
+    }
+    // mul, mla, mls, smull, umull, smlal, umlal, smlsl, umlsl with one lane
+    // of the second source, of 16 or 32 bits: with a register that is none
+    // of the three, kept in the context block meanwhile, the lane in all
+    // its lanes (dup), and the instruction on whole registers.
+    if w & 0x9F00_0400 == 0x0F00_0000 && matches!(fld(w, 22, 2), 1 | 2) {
+        let (q, u, size, opcode) = (fld(w, 30, 1), fld(w, 29, 1), fld(w, 22, 2), fld(w, 12, 4));
+        // The instruction on whole registers, without its registers.
+        let whole: Option<u32> = match (u, opcode) {
+            (0, 0b1000) => Some(0x0E20_9C00),
+            (1, 0b0000) => Some(0x0E20_9400),
+            (1, 0b0100) => Some(0x2E20_9400),
+            (_, 0b1010) => Some(0x0E20_C000 | u << 29),
+            (_, 0b0010) => Some(0x0E20_8000 | u << 29),
+            (_, 0b0110) => Some(0x0E20_A000 | u << 29),
+            _ => None,
+        };
+        if let Some(whole) = whole {
+            let (l, m, h) = (fld(w, 21, 1), fld(w, 20, 1), fld(w, 11, 1));
+            let (index, vm) = if size == 1 {
+                (h << 2 | l << 1 | m, fld(w, 16, 4))
+            } else {
+                (h << 1 | l, m << 4 | fld(w, 16, 4))
+            };
+            let t = (0..32)
+                .rev()
+                .find(|&t| t != rd && t != rn && t != vm)
+                .unwrap_or(0);
+            o.emit(FMOV_FROM_D | t << 5 | T0);
+            o.store_ctx(T0, CTX_SPILL);
+            o.emit(FMOV_FROM_HIGH | t << 5 | T0);
+            o.store_ctx(T0, CTX_SPILL + 8);
+            // dup vt.T, vm.T[index], all of the register
+            let imm5 = index << (size + 1) | 1 << size;
+            o.emit(0x4E00_0400 | imm5 << 16 | vm << 5 | t);
+            o.emit(whole | q << 30 | size << 22 | t << 16 | rn << 5 | rd);
+            o.load_ctx(T0, CTX_SPILL);
+            o.emit(FMOV_TO_D | T0 << 5 | t);
+            o.load_ctx(T0, CTX_SPILL + 8);
+            o.emit(FMOV_TO_HIGH | T0 << 5 | t);
+            return true;
+        }
+    }
     // ld1, st1 {vt, ...}, [xn] and [xn], #imm|xm: one to four registers,
     // whose bytes lie one after the other in memory, whatever the size of
     // their elements.
@@ -1493,6 +1611,42 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
             }
             for i in 0..regs {
                 o.vaccess(is_load, scale, (rd + i) % 32, i * each);
+            }
+            if fld(w, 23, 1) == 1 {
+                o.post_index(rn, rm, regs * each);
+            }
+            return true;
+        }
+    }
+    // ld2r, ld3r, ld4r {vt.T, ...}, [xn] and [xn], #imm|xm: as many elements
+    // one after the other, each into every lane of one register. Through
+    // x16 and dup, or fmov for 1d. The last element is tried first, so that
+    // a fault comes before a register has changed.
+    if w & 0xBFDF_C000 == 0x0D40_C000 || w & 0xBFC0_C000 == 0x0DC0_C000 {
+        let (q, r, opc, s, size) = (
+            fld(w, 30, 1),
+            fld(w, 21, 1),
+            fld(w, 13, 3),
+            fld(w, 12, 1),
+            fld(w, 10, 2),
+        );
+        let regs = (opc & 1) << 1 | r;
+        // opcode 110 with R = 0 is ld1r, below.
+        if (opc == 6 || opc == 7) && s == 0 && regs > 0 {
+            let regs = regs + 1;
+            let each = 1 << size;
+            let b = o.base(rn, T1);
+            o.guard(b);
+            let word = 0x3940_0000 | size << 30 | RA << 5 | T0;
+            o.emit(word | ((regs - 1) * each >> size) << 10);
+            for i in 0..regs {
+                let t = (rd + i) % 32;
+                o.emit(word | (i * each >> size) << 10);
+                if size == 3 && q == 0 {
+                    o.emit(FMOV_TO_D | T0 << 5 | t);
+                } else {
+                    o.emit(0x0E00_0C00 | q << 30 | (1 << size) << 16 | T0 << 5 | t);
+                }
             }
             if fld(w, 23, 1) == 1 {
                 o.post_index(rn, rm, regs * each);
