@@ -244,7 +244,11 @@ fn a_container_needs_room_for_its_kernel() {
 }
 
 /// The memory `keep` counts for a container, as `KEEP_MEMORY=1` reports it:
-/// all of it, and the part that is translated code.
+/// all of it but the memory objects, and the part that is translated code.
+/// The memory objects are the container's kernel's memory, counted up to
+/// the highest page it ever mapped, in its steps of 16 MiB: how high that
+/// went depends on when the kernel came to use again what its processes
+/// gave back, and is not counted here.
 fn counted(script: &str) -> (u64, u64) {
     let _alone = ALONE.lock().unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_keep"))
@@ -270,7 +274,7 @@ fn counted(script: &str) -> (u64, u64) {
         .split(|c: char| !c.is_ascii_digit())
         .filter_map(|n| n.parse().ok())
         .collect();
-    (numbers[0], numbers[3])
+    (numbers[1] + numbers[3] + numbers[4], numbers[3])
 }
 
 /// A container that starts and ends processes one after another does not

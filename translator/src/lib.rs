@@ -124,19 +124,24 @@ pub const CTX_CLOCK: u64 = CTX + 8 * 39;
 /// that it borrows within one guest instruction.
 pub const CTX_SPILL: u64 = CTX + 8 * 40;
 /// Guest address of the table of jumps: for guest addresses that code
-/// jumped to through a register, where their blocks are. 512 entries of
+/// jumped to through a register, where their blocks are. 2048 entries of
 /// two numbers: a guest address, and its block as the index of the
 /// block's first word in the code cache. An entry is at the place that
-/// bits 2 to 10 of its guest address give ([`jump_slot`]).
+/// bits 2 to 12 of its guest address give ([`jump_slot`]).
 ///
 /// Translated code looks here before it enters the nucleus for a jump
-/// through a register. The supervisor writes the table, on the page of
-/// the context block. Like all of that page it is the guest's own memory:
-/// what a guest writes there sends its own jumps astray, to other blocks
-/// of its own code cache, which it could reach anyway.
-pub const JUMPS: u64 = CTX + 0x2000;
+/// through a register. The supervisor writes the table, on the two pages
+/// after the context block's, below 64 KiB, where a program has no memory
+/// of its own (Linux's lowest address for one). Like the context block it
+/// is the guest's own memory: what a guest writes there sends its own
+/// jumps astray, to other blocks of its own code cache, which it could
+/// reach anyway.
+pub const JUMPS: u64 = 0x8000;
 /// How many entries the table of jumps has.
-pub const JUMP_SLOTS: u64 = 512;
+pub const JUMP_SLOTS: u64 = 2048;
+/// Where the memory of the context block and the table of jumps ends, and
+/// a program's own may begin.
+pub const CTX_END: u64 = 0x1_0000;
 /// The guest address in an entry of the table of jumps that stands for no
 /// block. No block starts at it: it is no multiple of 4.
 pub const NO_JUMP: u64 = 2;
@@ -144,7 +149,7 @@ pub const NO_JUMP: u64 = 2;
 /// Guest address of the entry of the table of jumps for the guest address
 /// `pc`.
 pub const fn jump_slot(pc: u64) -> u64 {
-    JUMPS + ((pc & 0x7FC) << 2)
+    JUMPS + ((pc & 0x1FFC) << 2)
 }
 /// Guest address of the SIMD and floating-point registers `v0` to `v31`,
 /// 16 bytes each.
@@ -1406,8 +1411,8 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         // entry for the address is for this address, jump to its block,
         // and enter the nucleus otherwise. No flags are touched.
         o.load_ctx(T0, CTX_PC);
-        // and w17, w16, #0x7fc; lsl w17, w17, #2; add w17, w17, #6, lsl #12
-        o.emit(0x121E_2000 | T0 << 5 | T1);
+        // and w17, w16, #0x1ffc; lsl w17, w17, #2; add w17, w17, #8, lsl #12
+        o.emit(0x121E_2800 | T0 << 5 | T1);
         o.emit(0x531E_7400 | T1 << 5 | T1);
         o.emit(0x1140_0000 | ((JUMPS >> 12) as u32) << 10 | T1 << 5 | T1);
         o.guard(T1);

@@ -11,7 +11,7 @@ use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 use checker::gate::{Gate, Host};
-use translator::CTX;
+use translator::{CTX, CTX_END};
 
 /// Guest address of the top of the initial stack, and its size.
 const STACK_TOP: u64 = 0xF000_0000;
@@ -105,15 +105,15 @@ pub fn load<H: Host>(
         page,
         mapped: BTreeSet::new(),
     };
-    // The context block, the program, the stack.
-    pages.map(gate, CTX, page).ok_or_else(no_memory)?;
+    // The context block and the table of jumps, the program, the stack.
+    pages.map(gate, CTX, CTX_END - CTX).ok_or_else(no_memory)?;
     // mov x8, #139; svc #0
     let sigreturn: [u32; 2] = [0xD280_1168, 0xD400_0001];
     for (i, w) in sigreturn.iter().enumerate() {
         put(gate, SIGRETURN + 4 * i as u64, &w.to_le_bytes()).ok_or_else(no_memory)?;
     }
-    let image = elf::parse(file, CTX + page, STACK_TOP - STACK_SIZE)?;
-    let mut end = CTX + page;
+    let image = elf::parse(file, CTX_END, STACK_TOP - STACK_SIZE)?;
+    let mut end = CTX_END;
     for s in &image.segments {
         end = end.max(s.addr + s.mem_size);
         pages.map(gate, s.addr, s.mem_size).ok_or_else(no_memory)?;
