@@ -116,6 +116,10 @@ pub const CTX_EXCL: u64 = CTX + 8 * 37;
 /// and at 0 it enters the nucleus, so that no thread runs for ever while
 /// another waits. The supervisor fills it up at every entry.
 pub const CTX_FUEL: u64 = CTX + 8 * 38;
+/// Guest address of the guest's clock, in nanoseconds: what the timer's
+/// count reads (`mrs xt, cntvct_el0`). The supervisor writes it at every
+/// entry, so it goes on whenever the nucleus is entered.
+pub const CTX_CLOCK: u64 = CTX + 8 * 39;
 /// Guest address of the table of jumps: for guest addresses that code
 /// jumped to through a register, where their blocks are. 512 entries of
 /// two numbers: a guest address, and its block as the index of the
@@ -500,6 +504,20 @@ impl Out {
                 self.emit(word | at(off + 8));
             }
         }
+    }
+
+    /// After an access with a post-index: base `rn` (31 is the stack
+    /// pointer) goes on by `xm`, or by `imm` if `rm` is 31.
+    fn post_index(&mut self, rn: u32, rm: u32, imm: u32) {
+        let b = self.base(rn, T1);
+        if rm == 31 {
+            self.add_imm(T1, b, imm as i64);
+        } else {
+            let m = self.read(rm, T0);
+            // add x17, xb, xm
+            self.emit(0x8B00_0000 | m << 16 | b << 5 | T1);
+        }
+        self.set_base(rn, T1);
     }
 
     /// Try the load of `1 << size` bytes at `[x26, #off]` and drop what it
@@ -1316,12 +1334,12 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         return true;
     }
     // mrs xt, cntpct_el0|cntvct_el0: the timer's count is the guest's
-    // time, which the supervisor keeps.
+    // time, which the supervisor keeps in the context block.
     if matches!(w & 0xFFFF_FFE0, 0xD53B_E020 | 0xD53B_E040) {
-        o.mov_imm(T0, pc);
-        o.store_ctx(T0, CTX_PC);
-        o.b(o.entries.emulate);
-        return false;
+        let d = o.dest(rd, R31::Zr);
+        o.load_ctx(d, CTX_CLOCK);
+        o.finish(rd, R31::Zr);
+        return true;
     }
     // mrs xt, ctr_el0: how the caches are laid out. What matters of it
     // here is what a program does after it has written code: it has to
@@ -1453,6 +1471,89 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         o.store_ctx(T0, CTX_PC);
         o.b(o.entries.syscall);
         return false;
+    }
+    // ld1, st1 {vt, ...}, [xn] and [xn], #imm|xm: one to four registers,
+    // whose bytes lie one after the other in memory, whatever the size of
+    // their elements.
+    if w & 0xBFBF_0000 == 0x0C00_0000 || w & 0xBFA0_0000 == 0x0C80_0000 {
+        let regs = match fld(w, 12, 4) {
+            7 => 1,
+            10 => 2,
+            6 => 3,
+            2 => 4,
+            _ => 0,
+        };
+        if regs > 0 {
+            let is_load = fld(w, 22, 1) == 1;
+            let (scale, each) = if fld(w, 30, 1) == 1 { (4, 16) } else { (3, 8) };
+            let b = o.base(rn, T1);
+            o.guard(b);
+            if is_load {
+                o.probe(3, regs * each - 8);
+            }
+            for i in 0..regs {
+                o.vaccess(is_load, scale, (rd + i) % 32, i * each);
+            }
+            if fld(w, 23, 1) == 1 {
+                o.post_index(rn, rm, regs * each);
+            }
+            return true;
+        }
+    }
+    // ld1, st1 {vt.T}[i], [xn] and [xn], #imm|xm: one element of a register;
+    // ld1r {vt.T}, [xn]: one element into every one of a register. Through
+    // x16 and ins, umov, dup.
+    if (w & 0xBF9F_0000 == 0x0D00_0000 || w & 0xBF80_0000 == 0x0D80_0000) && fld(w, 21, 1) == 0 {
+        let (q, is_load, opc, s, size) = (
+            fld(w, 30, 1),
+            fld(w, 22, 1) == 1,
+            fld(w, 13, 3),
+            fld(w, 12, 1),
+            fld(w, 10, 2),
+        );
+        // The size of the element as a power of 2, and its index; none for
+        // ld1r.
+        let what = match (opc, size) {
+            (0, _) => Some((0, Some(q << 3 | s << 2 | size))),
+            (2, 0 | 2) => Some((1, Some(q << 2 | s << 1 | size >> 1))),
+            (4, 0) => Some((2, Some(q << 1 | s))),
+            (4, 1) if s == 0 => Some((3, Some(q))),
+            (6, _) if is_load && s == 0 => Some((size, None)),
+            _ => None,
+        };
+        if let Some((sz, index)) = what {
+            let b = o.base(rn, T1);
+            o.guard(b);
+            let word = 0x3900_0000 | sz << 30 | RA << 5 | T0;
+            match index {
+                Some(i) => {
+                    let imm5 = (i << (sz + 1) | 1 << sz) << 16;
+                    if is_load {
+                        // ldr x16, [x26]; ins vt.T[i], x16
+                        o.emit(word | 1 << 22);
+                        o.emit(0x4E00_1C00 | imm5 | T0 << 5 | rd);
+                    } else {
+                        // umov x16, vt.T[i]; str x16, [x26]
+                        let wide = if sz == 3 { 1 << 30 } else { 0 };
+                        o.emit(0x0E00_3C00 | wide | imm5 | rd << 5 | T0);
+                        o.emit(word);
+                    }
+                }
+                None => {
+                    // ldr x16, [x26]; dup vt.T, x16, or fmov dt, x16 for 1d
+                    o.emit(word | 1 << 22);
+                    if sz == 3 && q == 0 {
+                        o.emit(FMOV_TO_D | T0 << 5 | rd);
+                    } else {
+                        o.emit(0x0E00_0C00 | q << 30 | (1 << sz) << 16 | T0 << 5 | rd);
+                    }
+                }
+            }
+            if fld(w, 23, 1) == 1 {
+                o.post_index(rn, rm, 1 << sz);
+            }
+            return true;
+        }
     }
     // Floating-point and SIMD arithmetic that the checker does not accept,
     // and the SIMD loads and stores that are not translated above: the

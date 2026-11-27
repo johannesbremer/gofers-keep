@@ -55,6 +55,22 @@ fn the_c_library_computes_what_it_should() {
     assert_eq!(run("mtest"), (Some(0), expected.into(), String::new()));
 }
 
+/// SIMD and floating-point instructions: structure loads and stores, single
+/// lanes, the registers across a system call and across an instruction the
+/// supervisor emulates, and scalar floating point. The program compares
+/// each with plain C on bytes.
+#[test]
+fn vector_instructions_compute_what_they_should() {
+    assert_eq!(
+        run("vectors"),
+        (
+            Some(0),
+            "vectors: 12 of 12 checks held\n".into(),
+            String::new()
+        )
+    );
+}
+
 /// `malloc`, `realloc`, `calloc` and `free`, through `brk` and `mmap`. The
 /// numbers were computed outside the sandbox.
 #[test]

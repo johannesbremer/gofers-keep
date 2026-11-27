@@ -43,7 +43,7 @@ pub use loader::{Loaded, load};
 pub use memory::Memory;
 use space::{Space, read_u32};
 use threads::{Threads, Wait};
-use translator::{CTX_KIND, CTX_PC, CTX_SP, slot};
+use translator::{CTX_CLOCK, CTX_KIND, CTX_PC, CTX_SP, slot};
 
 /// The sandboxes of one container, as the supervisor reaches them. The
 /// first one, number 0, is the program's own. A kernel in the sandbox asks
@@ -1361,6 +1361,8 @@ impl Supervisor {
                     continue;
                 }
                 let target = space.continue_at(gate, pc)?;
+                // What the timer's count reads until the next entry.
+                gate.write(CTX_CLOCK, self.threads.clock);
                 return Ok(Go { sandbox: k, target });
             }
             self.deliver_signals(gate)?;
@@ -1375,6 +1377,7 @@ impl Supervisor {
                 continue;
             }
             let target = self.spaces[0].continue_at(gate, pc)?;
+            gate.write(CTX_CLOCK, self.threads.clock);
             return Ok(Go { sandbox: 0, target });
         }
     }
