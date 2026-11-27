@@ -621,7 +621,13 @@ Each step ends with a test in the repository, and none needs the next.
        address space for its `mmap` with MongoDB's two processes; the
        arena takes the space `brk` has not used when it is full.
      - Seven more images: `mongo`, `haproxy`, `eclipse-mosquitto`, `nats`,
-       `traefik`, `tomcat`, `rabbitmq`. Twenty-four in all.
+       `traefik`, `tomcat`, `rabbitmq`. Then thirteen more, of which
+       eleven work (`influxdb`, `couchdb`, `zookeeper`, `solr`, `neo4j`,
+       `varnish`, `wordpress`, `cassandra`, `elasticsearch`, `adminer`,
+       `rust`); `gcc` and `ghost` do not fit into memory while they are
+       unpacked. Elasticsearch found that the code cache outgrew the
+       reach of `b`; it now starts again from its front before that.
+       `KERNEL_STRACE=1` shows the applications' system calls.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor

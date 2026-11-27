@@ -370,9 +370,12 @@ fn main() {
                 }
             }
         }
-        // The kernel's own log, for whoever asks for it (`KERNEL_LOG=1`).
-        if let Ok(log) = std::env::var("KERNEL_LOG") {
-            env.push(format!("KERNEL_LOG={log}"));
+        // The kernel's own log, for whoever asks for it (`KERNEL_LOG=1`),
+        // and in it the applications' system calls (`KERNEL_STRACE=1`).
+        for name in ["KERNEL_LOG", "KERNEL_STRACE"] {
+            if let Ok(value) = std::env::var(name) {
+                env.push(format!("{name}={value}"));
+            }
         }
         let mut all = vec![kernel];
         all.extend(description);

@@ -74,6 +74,13 @@ const FUEL: u64 = 256;
 /// How many blocks a sandbox remembers that were asked for last. A power
 /// of two.
 const RECENT: usize = 1 << 16;
+
+/// How far into the code cache blocks go. Their jumps to the stubs and to
+/// each other are `b`, which reaches 128 MiB either way: when the cache
+/// would grow past that, it is used again from its start. A JIT compiler
+/// gets there, as its code is translated anew each time it changes. The
+/// rest of the 1 MiB is room for the last block.
+const REACH: u64 = (1 << 27) - (1 << 20);
 /// No block: no guest address is this one.
 const NONE: (u64, u64) = (u64::MAX, 0);
 
@@ -207,6 +214,9 @@ impl Space {
             self.recent[place_of(pc)] = (pc, *a);
             return Ok(*a);
         }
+        if self.next - self.code_base > REACH {
+            self.forget_all();
+        }
         let block = {
             let this = &*self;
             translator::translate_block(&mut |g| this.code(gate, g), pc, this.next, &this.entries)
@@ -292,12 +302,14 @@ impl Space {
     }
 
     /// Drop every translation, and use the code cache again from its
-    /// start, behind the stubs: nothing of what was translated is in use.
-    /// Only for a sandbox that no thread is in, nor has registers saved
-    /// for: an address space that its kernel has given back. Otherwise a
-    /// sandbox that is handed out again and again, once for each process
-    /// of a container, would fill its code cache with what the processes
-    /// before it ran.
+    /// start, behind the stubs. While the supervisor runs, no thread is in
+    /// translated code, and what is kept of a thread names guest addresses
+    /// only: each goes on through `continue_at`, which translates its
+    /// block anew. For an address space that its kernel has given back,
+    /// so that a sandbox that is handed out again and again, once for
+    /// each process of a container, does not fill its code cache with
+    /// what the processes before it ran; and when the code cache has
+    /// grown as far as its jumps reach.
     pub fn forget_all(&mut self) {
         self.blocks.clear();
         self.spans.clear();

@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -424,9 +425,188 @@ def rabbitmq():
             lambda: "succeeded" in server.exec("rabbitmq-diagnostics", "ping")[0], limit=300)
 
 
+JAVA = ("--env", "JAVA_TOOL_OPTIONS=-XX:-UseCompressedClassPointers")
+# The container's kernel has pages of 64 KiB, and the JVM wants room for
+# five of them on each thread's stack: more than the 256 KiB some images
+# ask for.
+STACK = "-Xss1m"
+
+
+def ask_json(port: int, path: str, method: str = "GET", body=None, headers=None, limit: int = 120):
+    """A request with a body of JSON, if any: the answer, read as JSON."""
+    import json
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method=method,
+                                     headers={"Content-Type": "application/json", **(headers or {})})
+    with urllib.request.urlopen(request, timeout=limit) as answer:
+        return json.loads(answer.read() or b"null")
+
+
+def influxdb():
+    port = free_port()
+    with Serving("influxdb", ("--publish", f"{port}:8086")) as server:
+        yield "start, until it answers on its port", server.wait_for(
+            lambda: ask_json(port, "/health")["status"] == "pass")
+
+
+def couchdb():
+    port = free_port()
+    auth = {"Authorization": "Basic " + __import__("base64").b64encode(b"admin:secret").decode()}
+    with Serving("couchdb", ("--publish", f"{port}:5984", "--env", "COUCHDB_USER=admin",
+                             "--env", "COUCHDB_PASSWORD=secret")) as server:
+        # It answers before the admin can log in: it makes the hash of the
+        # password (PBKDF2, 600000 rounds) after it has started.
+        yield "start, until the admin can log in", server.wait_for(
+            lambda: ask_json(port, "/_session", headers=auth)["userCtx"]["name"] == "admin")
+        start = time.monotonic()
+        ask_json(port, "/survey", "PUT", headers=auth)
+        for i in range(100):
+            ask_json(port, f"/survey/d{i}", "PUT", {"i": i}, auth)
+        if ask_json(port, "/survey/d42", headers=auth)["i"] != 42:
+            raise RuntimeError("a document did not come back as it was stored")
+        yield "100 documents stored, one read back", time.monotonic() - start
+
+
+def zookeeper():
+    port = free_port()
+
+    def ask(word: bytes) -> bytes:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+            s.sendall(word)
+            return s.recv(4096)
+
+    with Serving("zookeeper", ("--publish", f"{port}:2181", "--env", "ZOO_4LW_COMMANDS_WHITELIST=ruok,srvr",
+                               *JAVA)) as server:
+        yield "start, until it answers `ruok`", server.wait_for(lambda: ask(b"ruok") == b"imok")
+        out, s = server.exec("zkCli.sh", "-server", "127.0.0.1:2181", "create", "/survey", "a value")
+        out, s2 = server.exec("zkCli.sh", "-server", "127.0.0.1:2181", "get", "/survey")
+        expect(out, "a value")
+        yield "a node made and read with `zkCli.sh`, twice started", s + s2
+
+
+def solr():
+    port = free_port()
+    with Serving("solr", ("--publish", f"{port}:8983", "--env", f"SOLR_JAVA_STACK_SIZE={STACK}", *JAVA)) as server:
+        yield "start, until it answers on its port", server.wait_for(
+            lambda: "solr_home" in fetch(port, "/solr/admin/info/system?wt=json"), limit=300)
+
+
+def neo4j():
+    port = free_port()
+    with Serving("neo4j", ("--publish", f"{port}:7474", "--env", "NEO4J_AUTH=none", *JAVA)) as server:
+        yield "start, until it answers on its port", server.wait_for(
+            lambda: "neo4j_version" in fetch(port), limit=300)
+        start = time.monotonic()
+        query = {"statements": [{"statement": "UNWIND range(1, 1000) AS i CREATE (:N {i: i}) "
+                                              "WITH count(*) AS made MATCH (n:N) RETURN sum(n.i)"}]}
+        got = ask_json(port, "/db/neo4j/tx/commit", "POST", query)
+        if got["results"][0]["data"][0]["row"][0] != 500500:
+            raise RuntimeError(f"the query gave {got}")
+        yield "1000 nodes made and summed in Cypher", time.monotonic() - start
+
+
+VARNISH = 'vcl 4.1; backend default none; sub vcl_recv { return (synth(200)); } ' \
+          'sub vcl_synth { set resp.body = "varnish works"; return (deliver); }'
+
+
+def varnish():
+    port = free_port()
+    config = f"printf '{VARNISH}' > /tmp/v.vcl && exec varnishd -F -f /tmp/v.vcl -a :8080 -s malloc,32m"
+    with Serving("varnish", ("--publish", f"{port}:8080"), ("sh", "-c", config)) as server:
+        yield "start, until it answers on its port", server.wait_for(lambda: "varnish works" in fetch(port))
+        start = time.monotonic()
+        for _ in range(100):
+            expect(fetch(port), "varnish works")
+        yield "100 requests, one after another", time.monotonic() - start
+
+
+def wordpress():
+    # Without a configuration WordPress sends every page to its set-up: its
+    # own code, through Apache and PHP.
+    port = free_port()
+
+    def page() -> str:
+        try:
+            return fetch(port)
+        except urllib.error.HTTPError as answer:
+            return answer.read().decode(errors="replace")
+
+    with Serving("wordpress", ("--publish", f"{port}:80")) as server:
+        yield "start, until it answers on its port", server.wait_for(
+            lambda: "Setup Configuration File" in page())
+
+
+def cassandra():
+    # Without a network it finds no address for its own name, as in
+    # Docker: it gets one port of the loopback.
+    port = free_port()
+    with Serving("cassandra", ("--publish", f"{port}:9042", "--env", "MAX_HEAP_SIZE=512m",
+                               "--env", "HEAP_NEWSIZE=128m", "--env", f"JVM_EXTRA_OPTS={STACK}",
+                               *JAVA)) as server:
+        yield "start, until it listens for CQL", server.wait_for(
+            lambda: "Starting listening for CQL clients" in server.said(), limit=300)
+        out, s = server.exec("cqlsh", "-e", "select release_version from system.local")
+        expect(out, "5.0")
+        yield "a query with `cqlsh`", s
+
+
+def elasticsearch():
+    port = free_port()
+    options = ("--publish", f"{port}:9200", "--env", "discovery.type=single-node",
+               "--env", "xpack.security.enabled=false", "--env", "ES_JAVA_OPTS=-Xms512m -Xmx512m", *JAVA)
+    with Serving("elasticsearch", options) as server:
+        yield "start, until it answers on its port", server.wait_for(
+            lambda: ask_json(port, "/_cluster/health")["status"] in ("green", "yellow"), limit=300)
+        start = time.monotonic()
+        for i in range(100):
+            ask_json(port, f"/survey/_doc/{i}", "PUT", {"i": i})
+        ask_json(port, "/survey/_refresh", "POST")
+        got = ask_json(port, "/survey/_search", "POST", {"size": 0, "aggs": {"s": {"sum": {"field": "i"}}}})
+        if got["aggregations"]["s"]["value"] != 4950:
+            raise RuntimeError(f"the sum was {got}")
+        yield "100 documents indexed and summed", time.monotonic() - start
+
+
+
+def ghost():
+    # In development it keeps its content in SQLite, without a database
+    # server.
+    port = free_port()
+    with Serving("ghost", ("--publish", f"{port}:2368", "--env", "NODE_ENV=development")) as server:
+        yield "start, until it answers on its port", server.wait_for(
+            lambda: "Ghost" in fetch(port), limit=300)
+
+
+def adminer():
+    port = free_port()
+    with Serving("adminer", ("--publish", f"{port}:8080")) as server:
+        yield "start, until it answers on its port", server.wait_for(lambda: "Adminer" in fetch(port))
+
+
+RUST = 'fn main() { let mut v = vec![5, 3, 9, 1]; v.sort(); let s: u64 = (1..=100000u64).sum(); ' \
+       'println!("{} {:?} {}", 6 * 7, v, s); }\n'
+
+
+def rust():
+    out, s = run("rust", ["sh", "-c", f"cd /tmp && printf '{RUST}' > m.rs && rustc -O m.rs && ./m"])
+    expect(out, "42 [1, 3, 5, 9] 5000050000")
+    yield "a program compiled with optimisations and run", s
+
+
+C = '#include <stdio.h>\n#include <math.h>\nint main(void) { double s = 0; for (int i = 1; i <= 100000; i++) ' \
+    's += 1.0 / ((double)i * i); printf("%%d %%.6f\\n", 6 * 7, sqrt(6 * s)); return 0; }\n'
+
+
+def gcc():
+    out, s = run("gcc", ["sh", "-c", f"cd /tmp && printf '{C}' > m.c && gcc -O2 m.c -o m -lm && ./m"])
+    expect(out, "42 3.141583")
+    yield "a program compiled with optimisations and run", s
+
+
 CHECKS = [ubuntu, debian, nginx, httpd, redis, memcached, postgres, mariadb, python, node,
           perl, ruby, php, java, golang, caddy, registry, mongo, haproxy, mosquitto, nats, traefik,
-          tomcat, rabbitmq]
+          tomcat, rabbitmq, influxdb, couchdb, zookeeper, solr, neo4j, varnish, wordpress, cassandra,
+          elasticsearch, ghost, adminer, rust, gcc]
 
 
 def main() -> int:

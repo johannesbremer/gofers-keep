@@ -1,6 +1,6 @@
 # Images that many people run
 
-What `keep` does with twenty-four of Docker's own official images, unchanged, each
+What `keep` does with thirty-seven of Docker's own official images, unchanged, each
 pinned by its digest in `flake.nix` (`image-NAME`). `tools/images.py`
 starts each one, has it do what it is for, and prints the table below.
 Nothing in it reaches out: a container has no network, or one port of
@@ -8,7 +8,8 @@ this machine's loopback.
 
 The times are from one run on an Apple M-series MacBook, release build,
 on 2026-11-27, after floating point and SIMD went onto the whitelist,
-with a suite of mutants running beside it. A time for a command includes starting `keep`, unpacking
+with a suite of mutants running beside it; the rows from `influxdb:2` on
+are from single runs of their checks the same evening. A time for a command includes starting `keep`, unpacking
 the image into memory and starting the container's kernel. A time for a
 server that is asked something while it runs does not.
 
@@ -55,6 +56,25 @@ server that is asked something while it runs does not.
 | `tomcat:10-jre21` | start, until it answers on its port | 6.33 |
 | `tomcat:10-jre21` | 100 requests for its page, one after another | 0.58 |
 | `rabbitmq:3` | start, until it answers `rabbitmq-diagnostics ping` | 8.17 |
+| `influxdb:2` | start, until it answers on its port | 1.42 |
+| `couchdb:3` | start, until the admin can log in | 3.20 |
+| `couchdb:3` | 100 documents stored, one read back | 0.91 |
+| `zookeeper:3.9` | start, until it answers `ruok` | 3.87 |
+| `zookeeper:3.9` | a node made and read with `zkCli.sh`, twice started | 4.55 |
+| `solr:9` | start, until it answers on its port | 19.86 |
+| `neo4j:5` | start, until it answers on its port | 37.19 |
+| `neo4j:5` | 1000 nodes made and summed in Cypher | 9.92 |
+| `varnish:stable` | start, until it answers on its port | 3.43 |
+| `varnish:stable` | 100 requests, one after another | 0.34 |
+| `wordpress:6` | start, until it answers on its port | 2.80 |
+| `cassandra:5` | start, until it listens for CQL | 81.01 |
+| `cassandra:5` | a query with `cqlsh` | 2.63 |
+| `elasticsearch:8.15.3` | start, until it answers on its port | 79.43 |
+| `elasticsearch:8.15.3` | 100 documents indexed and summed | 15.08 |
+| `ghost:5` | **failed**: the image did not fit into memory while it was unpacked | |
+| `adminer:4` | start, until it answers on its port | 0.35 |
+| `rust:1-slim` | a program compiled with optimisations and run | 1.88 |
+| `gcc:14` | **failed**: the image did not fit into memory while it was unpacked | |
 
 The same checks earlier the same day, when every floating-point and SIMD
 instruction was emulated and code was written to the code cache a word at
@@ -83,10 +103,18 @@ Node's, 5.23 s and 14.18 s for setting up Postgres and MariaDB.
   10 MB takes 5 ms in Python, where its own code took 169 ms, and Node's
   AES-GCM over 1 MiB 91 ms where it took 201 ms. Both agree with
   published test vectors.
-- **Java needs one option.** The JVM puts the data of its classes where
-  32-bit offsets reach it, and finds no room for that within the 4 GiB of
-  a process; `JAVA_TOOL_OPTIONS=-XX:-UseCompressedClassPointers` turns
-  that off, as the tool does.
+- **Java needs one option, sometimes two.** The JVM puts the data of its
+  classes where 32-bit offsets reach it, and finds no room for that
+  within the 4 GiB of a process;
+  `JAVA_TOOL_OPTIONS=-XX:-UseCompressedClassPointers` turns that off, as
+  the tool does. The container's kernel has pages of 64 KiB, and the JVM
+  wants five of them on a thread's stack: Solr and Cassandra ask for
+  256 KiB, and the tool gives them 1 MiB (`SOLR_JAVA_STACK_SIZE`,
+  `JVM_EXTRA_OPTS`). The large Java servers are slow to start:
+  Elasticsearch and Cassandra take 80 s, Neo4j 37 s.
+- **Without a network a container's name has no address,** as in Docker.
+  Elasticsearch and Cassandra ask for one, so the tool starts them with
+  a port.
 - **Compiling is slow.** `go run` of a small program, which compiles the
   runtime and the libraries it uses with an empty cache, takes 30 s, about
   eight times what it takes natively: two thirds of it in translated code, a
@@ -95,7 +123,13 @@ Node's, 5.23 s and 14.18 s for setting up Postgres and MariaDB.
 - **The whole image is unpacked into memory at every start.** That is
   most of a start: `ubuntu:24.04`, 100 MB, takes half a second to run a
   shell script, and `alpine` a third of that. It also counts against a
-  limit on memory.
+  limit on memory: `mongo` needs more than `--memory 2g`. And it is where
+  the largest images end: the container's kernel maps all of a
+  container's memory into its own region of 4 GiB, and has room for about
+  2.6 GB of it. `gcc:14` (1.5 GB) does not fit, nor `ghost:5` (800 MB),
+  whose tens of thousands of small files each take a page of 64 KiB at
+  least. A file system that reads the image where it lies would take
+  memory only for what is written or mapped.
 - **One thread of the host** runs all of a container. What is slow for
   that reason is still slow.
 
@@ -147,3 +181,12 @@ of the region, kept for `brk`, lay unused. The arena for `mmap` now takes
 what `brk` has not used when it is full, as on Linux, where the two share
 one space. `haproxy`, `eclipse-mosquitto`, `nats`, `traefik`, `tomcat`
 (with the same option as Java) and `rabbitmq` worked without a change.
+
+Thirteen more came after that. Elasticsearch ended with an undefined
+instruction in the code cache: its JIT compiler's code is translated anew
+whenever it changes, and the code cache grew past 128 MiB, the reach of
+the `b` that blocks jump to the stubs and to each other with; such a jump
+wrapped around to memory with nothing in it. The code cache is now used
+again from its start before it grows that far. The checker accepts any
+jump within the code region, so the wrong jump stayed in the sandbox and
+stopped there. The others needed no change, only the options above.

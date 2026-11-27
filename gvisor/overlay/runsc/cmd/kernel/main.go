@@ -103,6 +103,7 @@ import (
 	_ "gvisor.dev/gvisor/pkg/sentry/socket/netstack"
 	_ "gvisor.dev/gvisor/pkg/sentry/socket/unix"
 	_ "gvisor.dev/gvisor/pkg/sentry/syscalls/linux"
+	"gvisor.dev/gvisor/pkg/sentry/strace"
 	"gvisor.dev/gvisor/pkg/sentry/time"
 	"gvisor.dev/gvisor/pkg/sentry/usage"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
@@ -138,9 +139,14 @@ func main() {
 		check("the memory", withMemory(desc.memory))
 	}
 
-	// gVisor's own log is for whoever asks for it.
-	if os.Getenv("KERNEL_LOG") == "" {
+	// gVisor's own log is for whoever asks for it, and the applications'
+	// system calls in it too.
+	if os.Getenv("KERNEL_LOG") == "" && os.Getenv("KERNEL_STRACE") == "" {
 		log.SetTarget(log.GoogleEmitter{Writer: &log.Writer{Next: io.Discard}})
+	}
+	if os.Getenv("KERNEL_STRACE") != "" {
+		strace.Initialize()
+		strace.EnableAll(strace.SinkTypeLog)
 	}
 
 	// What gVisor's own start does first: its random numbers and its
