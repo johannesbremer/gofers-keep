@@ -607,6 +607,344 @@ fn decode_rest(w: u32) -> Option<Instr> {
             b: reg_zr(w, 0),
         })
     } else {
+        decode_fp(w)
+    }
+}
+
+// Floating point and vectors.
+//
+// These instructions compute on the 32 SIMD and floating-point registers.
+// Some move a value between one of those and a general-purpose register,
+// or set the flags. None touches memory or `sp`, so each is an `Alu`
+// instruction that writes the general-purpose register `d`, or `XZR` if it
+// writes none. The SIMD and floating-point registers are no concern of the
+// rules.
+//
+// The arm64 engine of the proofs models only some of these instructions,
+// and some only for some values of their fields. The conditions below are
+// those under which it executes the word: `sfi-arm64/SfiArm64/Vector.lean`
+// proves of every word accepted here that the engine executes it and
+// moves on. An instruction the engine does not model is not accepted, even
+// if a CPU executes it. Each condition takes the fields of the word as
+// numbers, as `sfi/Sfi/Word.lean` does.
+
+/// The fields `q`, `u`, `size` and `opcode` of a vector instruction that
+/// has three registers of the same arrangement (`and`, `add`, `cmeq`,
+/// `umaxp`, ...). Floating-point vector arithmetic is not modelled.
+///
+/// The conditions of this part are written with `&` and `|`, which take
+/// both sides, so that each is one expression without branches for the
+/// translation to Lean.
+fn ok_three_same(q: u32, u: u32, size: u32, op: u32) -> bool {
+    (op == 3)
+        | (!((size == 3) & (q == 0))
+            & ((op == 1)
+                | (op == 5)
+                | (op == 6)
+                | (op == 7)
+                | (op == 8)
+                | (op == 9)
+                | (op == 10)
+                | (op == 11)
+                | (op == 16)
+                | (op == 17)
+                | ((u == 0) & (op == 23))
+                | ((size != 3)
+                    & ((op == 0)
+                        | (op == 2)
+                        | (op == 4)
+                        | (op == 12)
+                        | (op == 13)
+                        | (op == 14)
+                        | (op == 15)
+                        | (op == 18)
+                        | (op == 20)
+                        | (op == 21)))
+                | ((op == 19) & (((u == 0) & (size != 3)) | ((u == 1) & (size == 0))))
+                | ((op == 22) & ((size == 1) | (size == 2)))))
+}
+
+/// The fields of a vector instruction with two registers (`rev64`,
+/// `cmeq #0`, `cnt`, `xtn`, `abs`, ...).
+fn ok_two_misc(q: u32, u: u32, size: u32, op: u32) -> bool {
+    ((op == 0) & (((u == 0) & (size != 3)) | ((u == 1) & (size < 2))))
+        | ((op == 1) & (u == 0) & (size == 0))
+        | (((op == 2) | (op == 4) | (op == 6) | (op == 18) | (op == 20)) & (size != 3))
+        | (((op == 3) | (op == 7) | (op == 8) | (op == 9) | (op == 11)) & !((size == 3) & (q == 0)))
+        | ((op == 10) & (u == 0) & !((size == 3) & (q == 0)))
+        | ((op == 5) & ((size == 0) | ((u == 1) & (size == 1))))
+        | ((op == 15) & (2 <= size) & !((size == 3) & (q == 0)))
+        | ((op == 19) & (u == 1) & (size != 3))
+        | ((op == 28) & (size == 2))
+}
+
+/// The fields of a vector instruction across the lanes of one register
+/// (`addv`, `umaxv`, `uaddlv`, ...).
+fn ok_across(q: u32, u: u32, size: u32, op: u32) -> bool {
+    !(((size == 2) & (q == 0)) | (size == 3))
+        & ((op == 3) | ((u == 0) & (op == 27)) | (op == 10) | (op == 26))
+}
+
+/// The fields `q`, `op`, `immh` and `opcode` of a vector instruction with
+/// an immediate (`movi`, `mvni`, `orr #imm`, `shl`, `ushr`, `shrn`,
+/// `ushll`, ...).
+fn ok_imm_shift(q: u32, op: u32, immh: u32, opc: u32) -> bool {
+    if immh == 0 {
+        (opc % 2 == 0) & !((op == 1) & (opc == 30) & (q == 0))
+    } else {
+        (((opc == 0) | (opc == 2) | (opc == 4) | (opc == 6) | (opc == 14))
+            & !((8 <= immh) & (q == 0)))
+            | ((op == 0) & (opc == 10) & !((8 <= immh) & (q == 0)))
+            | ((op == 1) & ((opc == 8) | (opc == 10) | (opc == 12)) & !((8 <= immh) & (q == 0)))
+            | (((opc == 16) | (opc == 17) | (opc == 18) | (opc == 19) | (opc == 20)) & (immh < 8))
+    }
+}
+
+/// The size in bits of the elements that `imm5` of `dup`, `ins`, `umov`
+/// and `smov` names: given by its lowest bit that is set.
+fn ins_size(imm5: u32) -> u32 {
+    if imm5 % 2 == 1 {
+        8
+    } else if imm5 % 4 == 2 {
+        16
+    } else if imm5 % 8 == 4 {
+        32
+    } else {
+        64
+    }
+}
+
+/// `umov` and `smov`: an element of a vector into a general-purpose
+/// register. The fields `q`, `op`, `imm5` and `imm4`.
+fn ins_to_gpr(q: u32, op: u32, imm5: u32, imm4: u32) -> bool {
+    let size = ins_size(imm5);
+    (imm5 % 16 != 0)
+        & (op == 0)
+        & (((imm4 == 7) & (((q == 1) & (size == 64)) | ((q == 0) & (size < 64))))
+            | ((imm4 == 5) & (((q == 1) & (size < 64)) | ((q == 0) & (size < 32)))))
+}
+
+/// `dup` and `ins` of a general-purpose register into a vector.
+fn ins_from_gpr(q: u32, op: u32, imm5: u32, imm4: u32) -> bool {
+    let size = ins_size(imm5);
+    (imm5 % 16 != 0)
+        & (op == 0)
+        & (((imm4 == 1) & !((size == 64) & (q == 0))) | ((q == 1) & (imm4 == 3)))
+}
+
+/// `dup` and `ins` of an element of a vector.
+fn ins_vec(q: u32, op: u32, imm5: u32, imm4: u32) -> bool {
+    let size = ins_size(imm5);
+    (imm5 % 16 != 0)
+        & (((op == 0) & (imm4 == 0) & !((size == 64) & (q == 0))) | ((q == 1) & (op == 1)))
+}
+
+/// The forms of `fmov` between a general-purpose register and a SIMD
+/// register that exist: 32 bits, 64 bits, and the upper half of a vector.
+fn fmov_pair(sf: u32, ftype: u32, rmode: u32) -> bool {
+    ((sf == 0) & (ftype == 0) & (rmode == 0))
+        | ((sf == 1) & (ftype == 1) & (rmode == 0))
+        | ((sf == 1) & (ftype == 2) & (rmode == 1))
+}
+
+/// A conversion or move from a floating-point register into a
+/// general-purpose register (`fmov xd, dn`, `fcvtzs`, `fcvtns`, `fcvtas`,
+/// ...). The fields `sf`, `ftype`, `rmode` and `opcode`.
+fn fmov_to_gpr(sf: u32, ftype: u32, rmode: u32, op: u32) -> bool {
+    ((op == 6) & fmov_pair(sf, ftype, rmode))
+        | (((op == 0) | (op == 1)) & (ftype < 2))
+        | (((op == 4) | (op == 5)) & (rmode == 0) & (ftype < 2))
+}
+
+/// A conversion or move from a general-purpose register into a
+/// floating-point register (`fmov dd, xn`, `scvtf`, `ucvtf`).
+fn fmov_from_gpr(sf: u32, ftype: u32, rmode: u32, op: u32) -> bool {
+    ((op == 7) & fmov_pair(sf, ftype, rmode))
+        | (((op == 2) | (op == 3)) & (rmode == 0) & (ftype < 2))
+}
+
+/// A conversion between floating point and fixed point: `fcvtzs`,
+/// `fcvtzu` into a general-purpose register (`to_gpr`), `scvtf`, `ucvtf`
+/// from one. The fields `sf`, `ftype`, `rmode`, `opcode` and `scale`.
+fn ok_fixed(to_gpr: bool, sf: u32, ftype: u32, rmode: u32, op: u32, scale: u32) -> bool {
+    !((sf == 0) & (scale < 32))
+        & (ftype < 2)
+        & ((to_gpr & (rmode == 3) & (op < 2)) | (!to_gpr & (rmode == 0) & ((op == 2) | (op == 3))))
+}
+
+/// Floating point with one source (`fmov`, `fabs`, `fneg`, `fsqrt`, `fcvt`
+/// between single and double, `frint*`): the fields `ftype` and `opcode`.
+/// Half precision is not modelled.
+fn ok_fp1(ftype: u32, op: u32) -> bool {
+    ((ftype < 2) & ((op < 4) | ((8 <= op) & (op <= 15) & (op != 13))))
+        | ((ftype == 0) & (op == 5))
+        | ((ftype == 1) & (op == 4))
+}
+
+/// An instruction on SIMD and floating-point registers that writes no
+/// general-purpose register.
+fn vector(w: u32) -> Instr {
+    Instr::Alu {
+        op: w,
+        d: XZR,
+        a: XZR,
+        b: XZR,
+    }
+}
+
+/// One that writes the general-purpose register in the field at bit 0.
+fn vector_to_gpr(w: u32) -> Instr {
+    Instr::Alu {
+        op: w,
+        d: reg_zr(w, 0),
+        a: XZR,
+        b: XZR,
+    }
+}
+
+/// One that reads the general-purpose register in the field at bit 5.
+fn vector_from_gpr(w: u32) -> Instr {
+    Instr::Alu {
+        op: w,
+        d: XZR,
+        a: reg_zr(w, 5),
+        b: reg_zr(w, 5),
+    }
+}
+
+/// `Some(vector(w))` if `ok`, else nothing.
+fn vector_if(ok: bool, w: u32) -> Option<Instr> {
+    if ok { Some(vector(w)) } else { None }
+}
+
+/// Scalar floating point, in single and double precision.
+fn decode_fp(w: u32) -> Option<Instr> {
+    let ftype = fld(w, 22, 2);
+    // fmov, fabs, fneg, fsqrt, fcvt, frint* sd|dd, sn|dn
+    if w & 0xFF207C00 == 0x1E204000 {
+        vector_if(ok_fp1(ftype, fld(w, 15, 6)), w)
+    // fmul, fdiv, fadd, fsub, fmax, fmin, fmaxnm, fminnm, fnmul
+    } else if w & 0xFF200C00 == 0x1E200800 {
+        vector_if((ftype < 2) & (fld(w, 12, 4) <= 8), w)
+    // fcmp, fcmpe: write the flags
+    } else if w & 0xFF203C00 == 0x1E202000 {
+        let op2 = fld(w, 0, 5);
+        vector_if(
+            (ftype < 2)
+                & (fld(w, 14, 2) == 0)
+                & ((op2 == 0) | (op2 == 8) | (op2 == 16) | (op2 == 24)),
+            w,
+        )
+    // fmov sd|dd, #imm
+    } else if w & 0xFF201FE0 == 0x1E201000 {
+        vector_if(ftype < 2, w)
+    // fccmp, fccmpe: write the flags
+    } else if w & 0xFF200C00 == 0x1E200400 {
+        vector_if(ftype < 2, w)
+    // fcsel
+    } else if w & 0xFF200C00 == 0x1E200C00 {
+        vector_if(ftype < 2, w)
+    // fmadd, fmsub, fnmadd, fnmsub
+    } else if w & 0xFF000000 == 0x1F000000 {
+        vector_if(ftype < 2, w)
+    // fcvtzs, fcvtzu, scvtf, ucvtf with a fixed point
+    } else if w & 0x7F200000 == 0x1E000000 {
+        let (sf, rmode, op, scale) = (fld(w, 31, 1), fld(w, 19, 2), fld(w, 16, 3), fld(w, 10, 6));
+        if ok_fixed(true, sf, ftype, rmode, op, scale) {
+            Some(vector_to_gpr(w))
+        } else if ok_fixed(false, sf, ftype, rmode, op, scale) {
+            Some(vector_from_gpr(w))
+        } else {
+            None
+        }
+    } else {
+        decode_vec(w)
+    }
+}
+
+/// Vector instructions: AES, SHA, polynomial multiplication, table lookup,
+/// and the integer instructions on vectors that the engine models.
+fn decode_vec(w: u32) -> Option<Instr> {
+    let (q, u, size) = (fld(w, 30, 1), fld(w, 29, 1), fld(w, 22, 2));
+    // aese/aesd/aesmc/aesimc vd.16b, vn.16b
+    if w & 0xFFFFCC00 == 0x4E284800 {
+        Some(vector(w))
+    // fmov, fcvt*, scvtf, ucvtf between a general-purpose and a
+    // floating-point register
+    } else if w & 0x7F20FC00 == 0x1E200000 {
+        let (sf, rmode, op) = (fld(w, 31, 1), fld(w, 19, 2), fld(w, 16, 3));
+        if fmov_to_gpr(sf, size, rmode, op) {
+            Some(vector_to_gpr(w))
+        } else if fmov_from_gpr(sf, size, rmode, op) {
+            Some(vector_from_gpr(w))
+        } else {
+            None
+        }
+    // movi, mvni, orr, bic vd, #imm; shl, ushr, sshr, sri, sli, shrn,
+    // ushll, sshll vd, vn, #shift and their rounding and saturating forms
+    } else if w & 0x9F800400 == 0x0F000400 {
+        vector_if(ok_imm_shift(q, u, fld(w, 19, 4), fld(w, 11, 5)), w)
+    // tbl/tbx vd, {vn..}, vm
+    } else if w & 0xBFE08C00 == 0x0E000000 {
+        Some(vector(w))
+    // addp dd, vn.2d
+    } else if w & 0xFFFFFC00 == 0x5EF1B800 {
+        Some(vector(w))
+    // dup (mov) vd, vn.t[i] into a scalar
+    } else if w & 0xFFE0FC00 == 0x5E000400 {
+        vector_if(fld(w, 16, 5) % 16 != 0, w)
+    // dup, ins, umov, smov
+    } else if w & 0x9FE08400 == 0x0E000400 {
+        let (imm5, imm4) = (fld(w, 16, 5), fld(w, 11, 4));
+        if ins_to_gpr(q, u, imm5, imm4) {
+            Some(vector_to_gpr(w))
+        } else if ins_from_gpr(q, u, imm5, imm4) {
+            Some(vector_from_gpr(w))
+        } else {
+            vector_if(ins_vec(q, u, imm5, imm4), w)
+        }
+    // three registers of the same arrangement
+    } else if w & 0x9F200400 == 0x0E200400 {
+        vector_if(ok_three_same(q, u, size, fld(w, 11, 5)), w)
+    // two registers
+    } else if w & 0x9F3E0C00 == 0x0E200800 {
+        vector_if(ok_two_misc(q, u, size, fld(w, 12, 5)), w)
+    // across the lanes
+    } else if w & 0x9F3E0C00 == 0x0E300800 {
+        vector_if(ok_across(q, u, size, fld(w, 12, 5)), w)
+    // uzp1/uzp2/zip1/zip2/trn1/trn2
+    } else if w & 0xBF208C00 == 0x0E000800 {
+        let op = fld(w, 12, 3);
+        vector_if(!((op == 0) | (op == 4) | ((size == 3) & (q == 0))), w)
+    // ext
+    } else if w & 0xBFE08400 == 0x2E000000 {
+        vector_if(!((q == 0) & (8 <= fld(w, 11, 4))), w)
+    // pmull/pmull2
+    } else if w & 0xBF20FC00 == 0x0E20E000 {
+        vector_if((size == 0) | (size == 3), w)
+    // three registers, wider or narrower (saddl, umull, addhn, ...)
+    } else if w & 0x9F200C00 == 0x0E200000 {
+        let op = fld(w, 12, 4);
+        vector_if((size != 3) & ((op <= 8) | (op == 10) | (op == 12)), w)
+    // sha1h, sha1su1, sha256su0
+    } else if w & 0xFFFE0C00 == 0x5E280800 {
+        vector_if(fld(w, 12, 5) <= 2, w)
+    // sha1c, sha1p, sha1m, sha1su0, sha256h, sha256h2, sha256su1
+    } else if w & 0xFFE08C00 == 0x5E000000 {
+        vector_if(fld(w, 12, 3) != 7, w)
+    // sha512su0
+    } else if w & 0xFFFFFC00 == 0xCEC08000 {
+        Some(vector(w))
+    // sha512h, sha512h2, sha512su1, rax1
+    } else if w & 0xFFE0F000 == 0xCE608000 {
+        Some(vector(w))
+    // eor3, bcax
+    } else if w & 0xFFC08000 == 0xCE000000 {
+        Some(vector(w))
+    // xar
+    } else if w & 0xFFE00000 == 0xCE800000 {
+        Some(vector(w))
+    } else {
         None
     }
 }

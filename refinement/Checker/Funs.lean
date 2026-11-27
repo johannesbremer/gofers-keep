@@ -470,7 +470,7 @@ def gate.Gate.impl.layout
 @[global_simps, irreducible] def RS : Std.U32 := 25#u32
 
 /-- [checker::mode_ok]:
-    Source: 'src/lib.rs', lines 663:0-671:1 -/
+    Source: 'src/lib.rs', lines 1001:0-1009:1 -/
 def mode_ok (l : Layout) (m : Mode) : Result Bool := do
   match m with
   | Mode.Imm b off =>
@@ -517,7 +517,7 @@ def mode_ok (l : Layout) (m : Mode) : Result Bool := do
   | Mode.Uxtw b _ => ok (b = RB)
 
 /-- [checker::valid_pc]:
-    Source: 'src/lib.rs', lines 620:0-622:1
+    Source: 'src/lib.rs', lines 958:0-960:1
     Visibility: public -/
 def valid_pc (l : Layout) (a : Std.U64) : Result Bool := do
   if a >= l.code_base
@@ -530,7 +530,7 @@ def valid_pc (l : Layout) (a : Std.U64) : Result Bool := do
   else ok false
 
 /-- [checker::target_ok]:
-    Source: 'src/lib.rs', lines 641:0-658:1 -/
+    Source: 'src/lib.rs', lines 979:0-996:1 -/
 def target_ok (l : Layout) (a : Std.U64) (off : Std.I64) : Result Bool := do
   if off >= 0#i64
   then
@@ -551,7 +551,7 @@ def target_ok (l : Layout) (a : Std.U64) (off : Std.I64) : Result Bool := do
     else valid_pc l 0#u64
 
 /-- [checker::fall]:
-    Source: 'src/lib.rs', lines 632:0-638:1 -/
+    Source: 'src/lib.rs', lines 970:0-976:1 -/
 def fall (l : Layout) (a : Std.U64) : Result Bool := do
   if a > 18446744073709551611#u64
   then ok false
@@ -584,7 +584,7 @@ def fall (l : Layout) (a : Std.U64) : Result Bool := do
 @[global_simps, irreducible] def RT : Std.U32 := 24#u32
 
 /-- [checker::reserved]:
-    Source: 'src/lib.rs', lines 615:0-617:1 -/
+    Source: 'src/lib.rs', lines 953:0-955:1 -/
 def reserved (r : Std.U32) : Result Bool := do
   if r = RT
   then ok true
@@ -608,7 +608,7 @@ def reserved (r : Std.U32) : Result Bool := do
                  else ok (r = SP)
 
 /-- [checker::accepts]:
-    Source: 'src/lib.rs', lines 674:0-711:1
+    Source: 'src/lib.rs', lines 1012:0-1049:1
     Visibility: public -/
 def accepts (l : Layout) (a : Std.U64) (i : Instr) : Result Bool := do
   match i with
@@ -702,6 +702,24 @@ def accepts (l : Layout) (a : Std.U64) (i : Instr) : Result Bool := do
          else ok false
   | Instr.Ret => ok true
 
+/-- [checker::XZR]
+    Source: 'src/lib.rs', lines 51:0-51:24
+    Visibility: public -/
+@[global_simps, irreducible] def XZR : Std.U32 := 32#u32
+
+/-- [checker::vector]:
+    Source: 'src/lib.rs', lines 786:0-793:1 -/
+def vector (w : Std.U32) : Result Instr := do
+  ok (Instr.Alu w XZR XZR XZR)
+
+/-- [checker::vector_if]:
+    Source: 'src/lib.rs', lines 816:0-818:1 -/
+def vector_if (ok1 : Bool) (w : Std.U32) : Result (Option Instr) := do
+  if ok1
+  then let i ← vector w
+       ok (some i)
+  else ok none
+
 /-- [checker::fld]:
     Source: 'src/lib.rs', lines 156:0-158:1 -/
 def fld (w : Std.U32) (lo : Std.U32) (len : Std.U32) : Result Std.U32 := do
@@ -709,6 +727,392 @@ def fld (w : Std.U32) (lo : Std.U32) (len : Std.U32) : Result Std.U32 := do
   let i1 ← 1#u32 <<< len
   let i2 ← i1 - 1#u32
   ok (i &&& i2)
+
+/-- [checker::reg_zr]:
+    Source: 'src/lib.rs', lines 167:0-170:1 -/
+def reg_zr (w : Std.U32) (lo : Std.U32) : Result Std.U32 := do
+  let r ← fld w lo 5#u32
+  if r = 31#u32
+  then ok XZR
+  else ok r
+
+/-- [checker::vector_from_gpr]:
+    Source: 'src/lib.rs', lines 806:0-813:1 -/
+def vector_from_gpr (w : Std.U32) : Result Instr := do
+  let i ← reg_zr w 5#u32
+  ok (Instr.Alu w XZR i i)
+
+/-- [checker::vector_to_gpr]:
+    Source: 'src/lib.rs', lines 796:0-803:1 -/
+def vector_to_gpr (w : Std.U32) : Result Instr := do
+  let i ← reg_zr w 0#u32
+  ok (Instr.Alu w i XZR XZR)
+
+/-- [checker::fmov_pair]:
+    Source: 'src/lib.rs', lines 744:0-748:1 -/
+def fmov_pair
+  (sf : Std.U32) (ftype : Std.U32) (rmode : Std.U32) : Result Bool := do
+  ok (((((sf = 0#u32) && (ftype = 0#u32)) && (rmode = 0#u32)) || (((sf = 1#u32)
+    && (ftype = 1#u32)) && (rmode = 0#u32))) || (((sf = 1#u32) && (ftype =
+    2#u32)) && (rmode = 1#u32)))
+
+/-- [checker::fmov_from_gpr]:
+    Source: 'src/lib.rs', lines 761:0-764:1 -/
+def fmov_from_gpr
+  (sf : Std.U32) (ftype : Std.U32) (rmode : Std.U32) (op : Std.U32) :
+  Result Bool
+  := do
+  let b ← fmov_pair sf ftype rmode
+  ok (((op = 7#u32) && b) || ((((op = 2#u32) || (op = 3#u32)) && (rmode =
+    0#u32)) && (ftype < 2#u32)))
+
+/-- [checker::fmov_to_gpr]:
+    Source: 'src/lib.rs', lines 753:0-757:1 -/
+def fmov_to_gpr
+  (sf : Std.U32) (ftype : Std.U32) (rmode : Std.U32) (op : Std.U32) :
+  Result Bool
+  := do
+  let b ← fmov_pair sf ftype rmode
+  ok ((((op = 6#u32) && b) || (((op = 0#u32) || (op = 1#u32)) && (ftype <
+    2#u32))) || ((((op = 4#u32) || (op = 5#u32)) && (rmode = 0#u32)) && (ftype
+    < 2#u32)))
+
+/-- [checker::ins_size]:
+    Source: 'src/lib.rs', lines 705:0-715:1 -/
+def ins_size (imm5 : Std.U32) : Result Std.U32 := do
+  let i ← imm5 % 2#u32
+  if i = 1#u32
+  then ok 8#u32
+  else
+    let i1 ← imm5 % 4#u32
+    if i1 = 2#u32
+    then ok 16#u32
+    else let i2 ← imm5 % 8#u32
+         if i2 = 4#u32
+         then ok 32#u32
+         else ok 64#u32
+
+/-- [checker::ins_vec]:
+    Source: 'src/lib.rs', lines 736:0-740:1 -/
+def ins_vec
+  (q : Std.U32) (op : Std.U32) (imm5 : Std.U32) (imm4 : Std.U32) :
+  Result Bool
+  := do
+  let size ← ins_size imm5
+  let i ← imm5 % 16#u32
+  ok ((i != 0#u32) && ((((op = 0#u32) && (imm4 = 0#u32)) && (¬ ((size =
+    64#u32) && (q = 0#u32)))) || ((q = 1#u32) && (op = 1#u32))))
+
+/-- [checker::ins_from_gpr]:
+    Source: 'src/lib.rs', lines 728:0-733:1 -/
+def ins_from_gpr
+  (q : Std.U32) (op : Std.U32) (imm5 : Std.U32) (imm4 : Std.U32) :
+  Result Bool
+  := do
+  let size ← ins_size imm5
+  let i ← imm5 % 16#u32
+  ok (((i != 0#u32) && (op = 0#u32)) && (((imm4 = 1#u32) && (¬ ((size =
+    64#u32) && (q = 0#u32)))) || ((q = 1#u32) && (imm4 = 3#u32))))
+
+/-- [checker::ins_to_gpr]:
+    Source: 'src/lib.rs', lines 719:0-725:1 -/
+def ins_to_gpr
+  (q : Std.U32) (op : Std.U32) (imm5 : Std.U32) (imm4 : Std.U32) :
+  Result Bool
+  := do
+  let size ← ins_size imm5
+  let i ← imm5 % 16#u32
+  ok (((i != 0#u32) && (op = 0#u32)) && (((imm4 = 7#u32) && (((q = 1#u32) &&
+    (size = 64#u32)) || ((q = 0#u32) && (size < 64#u32)))) || ((imm4 = 5#u32)
+    && (((q = 1#u32) && (size < 64#u32)) || ((q = 0#u32) && (size <
+    32#u32))))))
+
+/-- [checker::ok_imm_shift]:
+    Source: 'src/lib.rs', lines 691:0-701:1 -/
+def ok_imm_shift
+  (q : Std.U32) (op : Std.U32) (immh : Std.U32) (opc : Std.U32) :
+  Result Bool
+  := do
+  if immh = 0#u32
+  then
+    let i ← opc % 2#u32
+    ok ((i = 0#u32) && (¬ (((op = 1#u32) && (opc = 30#u32)) && (q = 0#u32))))
+  else
+    ok (((((((((opc = 0#u32) || (opc = 2#u32)) || (opc = 4#u32)) || (opc =
+      6#u32)) || (opc = 14#u32)) && (¬ ((8#u32 <= immh) && (q = 0#u32)))) ||
+      (((op = 0#u32) && (opc = 10#u32)) && (¬ ((8#u32 <= immh) && (q =
+      0#u32))))) || (((op = 1#u32) && (((opc = 8#u32) || (opc = 10#u32)) ||
+      (opc = 12#u32))) && (¬ ((8#u32 <= immh) && (q = 0#u32))))) || ((((((opc
+      = 16#u32) || (opc = 17#u32)) || (opc = 18#u32)) || (opc = 19#u32)) ||
+      (opc = 20#u32)) && (immh < 8#u32)))
+
+/-- [checker::ok_across]:
+    Source: 'src/lib.rs', lines 683:0-686:1 -/
+def ok_across
+  (q : Std.U32) (u : Std.U32) (size : Std.U32) (op : Std.U32) :
+  Result Bool
+  := do
+  ok ((¬ (((size = 2#u32) && (q = 0#u32)) || (size = 3#u32))) && ((((op =
+    3#u32) || ((u = 0#u32) && (op = 27#u32))) || (op = 10#u32)) || (op =
+    26#u32)))
+
+/-- [checker::ok_two_misc]:
+    Source: 'src/lib.rs', lines 669:0-679:1 -/
+def ok_two_misc
+  (q : Std.U32) (u : Std.U32) (size : Std.U32) (op : Std.U32) :
+  Result Bool
+  := do
+  ok ((((((((((op = 0#u32) && (((u = 0#u32) && (size != 3#u32)) || ((u = 1#u32)
+    && (size < 2#u32)))) || (((op = 1#u32) && (u = 0#u32)) && (size = 0#u32)))
+    || ((((((op = 2#u32) || (op = 4#u32)) || (op = 6#u32)) || (op = 18#u32)) ||
+    (op = 20#u32)) && (size != 3#u32))) || ((((((op = 3#u32) || (op = 7#u32))
+    || (op = 8#u32)) || (op = 9#u32)) || (op = 11#u32)) && (¬ ((size = 3#u32)
+    && (q = 0#u32))))) || (((op = 10#u32) && (u = 0#u32)) && (¬ ((size =
+    3#u32) && (q = 0#u32))))) || ((op = 5#u32) && ((size = 0#u32) || ((u =
+    1#u32) && (size = 1#u32))))) || (((op = 15#u32) && (2#u32 <= size)) && (¬
+    ((size = 3#u32) && (q = 0#u32))))) || (((op = 19#u32) && (u = 1#u32)) &&
+    (size != 3#u32))) || ((op = 28#u32) && (size = 2#u32)))
+
+/-- [checker::ok_three_same]:
+    Source: 'src/lib.rs', lines 638:0-665:1 -/
+def ok_three_same
+  (q : Std.U32) (u : Std.U32) (size : Std.U32) (op : Std.U32) :
+  Result Bool
+  := do
+  ok ((op = 3#u32) || ((¬ ((size = 3#u32) && (q = 0#u32))) && ((((((((((((((op
+    = 1#u32) || (op = 5#u32)) || (op = 6#u32)) || (op = 7#u32)) || (op =
+    8#u32)) || (op = 9#u32)) || (op = 10#u32)) || (op = 11#u32)) || (op =
+    16#u32)) || (op = 17#u32)) || ((u = 0#u32) && (op = 23#u32))) || ((size !=
+    3#u32) && ((((((((((op = 0#u32) || (op = 2#u32)) || (op = 4#u32)) || (op =
+    12#u32)) || (op = 13#u32)) || (op = 14#u32)) || (op = 15#u32)) || (op =
+    18#u32)) || (op = 20#u32)) || (op = 21#u32)))) || ((op = 19#u32) && (((u =
+    0#u32) && (size != 3#u32)) || ((u = 1#u32) && (size = 0#u32))))) || ((op =
+    22#u32) && ((size = 1#u32) || (size = 2#u32))))))
+
+/-- [checker::decode_vec]:
+    Source: 'src/lib.rs', lines 867:0-950:1 -/
+def decode_vec (w : Std.U32) : Result (Option Instr) := do
+  let q ← fld w 30#u32 1#u32
+  let u ← fld w 29#u32 1#u32
+  let size ← fld w 22#u32 2#u32
+  let i ← lift (w &&& 4294953984#u32)
+  if i = 1311262720#u32
+  then let i1 ← vector w
+       ok (some i1)
+  else
+    let i1 ← lift (w &&& 2132868096#u32)
+    if i1 = 505413632#u32
+    then
+      let sf ← fld w 31#u32 1#u32
+      let rmode ← fld w 19#u32 2#u32
+      let op ← fld w 16#u32 3#u32
+      let b ← fmov_to_gpr sf size rmode op
+      if b
+      then let i2 ← vector_to_gpr w
+           ok (some i2)
+      else
+        let b1 ← fmov_from_gpr sf size rmode op
+        if b1
+        then let i2 ← vector_from_gpr w
+             ok (some i2)
+        else ok none
+    else
+      let i2 ← lift (w &&& 2675966976#u32)
+      if i2 = 251659264#u32
+      then
+        let i3 ← fld w 19#u32 4#u32
+        let i4 ← fld w 11#u32 5#u32
+        let b ← ok_imm_shift q u i3 i4
+        vector_if b w
+      else
+        let i3 ← lift (w &&& 3219164160#u32)
+        if i3 = 234881024#u32
+        then let i4 ← vector w
+             ok (some i4)
+        else
+          let i4 ← lift (w &&& 4294966272#u32)
+          if i4 = 1592899584#u32
+          then let i5 ← vector w
+               ok (some i5)
+          else
+            let i5 ← lift (w &&& 4292934656#u32)
+            if i5 = 1577059328#u32
+            then
+              let i6 ← fld w 16#u32 5#u32
+              let i7 ← i6 % 16#u32
+              vector_if (i7 != 0#u32) w
+            else
+              let i6 ← lift (w &&& 2682291200#u32)
+              if i6 = 234882048#u32
+              then
+                let imm5 ← fld w 16#u32 5#u32
+                let imm4 ← fld w 11#u32 4#u32
+                let b ← ins_to_gpr q u imm5 imm4
+                if b
+                then let i7 ← vector_to_gpr w
+                     ok (some i7)
+                else
+                  let b1 ← ins_from_gpr q u imm5 imm4
+                  if b1
+                  then let i7 ← vector_from_gpr w
+                       ok (some i7)
+                  else let b2 ← ins_vec q u imm5 imm4
+                       vector_if b2 w
+              else
+                let i7 ← lift (w &&& 2669675520#u32)
+                if i7 = 236979200#u32
+                then
+                  let i8 ← fld w 11#u32 5#u32
+                  let b ← ok_three_same q u size i8
+                  vector_if b w
+                else
+                  let i8 ← lift (w &&& 2671643648#u32)
+                  if i8 = 236980224#u32
+                  then
+                    let i9 ← fld w 12#u32 5#u32
+                    let b ← ok_two_misc q u size i9
+                    vector_if b w
+                  else
+                    let i9 ← lift (w &&& 2671643648#u32)
+                    if i9 = 238028800#u32
+                    then
+                      let i10 ← fld w 12#u32 5#u32
+                      let b ← ok_across q u size i10
+                      vector_if b w
+                    else
+                      let i10 ← lift (w &&& 3206581248#u32)
+                      if i10 = 234883072#u32
+                      then
+                        let op ← fld w 12#u32 3#u32
+                        vector_if (¬ (((op = 0#u32) || (op = 4#u32)) || ((size
+                          = 3#u32) && (q = 0#u32)))) w
+                      else
+                        let i11 ← lift (w &&& 3219162112#u32)
+                        if i11 = 771751936#u32
+                        then
+                          let i12 ← fld w 11#u32 4#u32
+                          vector_if (¬ ((q = 0#u32) && (8#u32 <= i12))) w
+                        else
+                          let i12 ← lift (w &&& 3206609920#u32)
+                          if i12 = 237035520#u32
+                          then vector_if ((size = 0#u32) || (size = 3#u32)) w
+                          else
+                            let i13 ← lift (w &&& 2669677568#u32)
+                            if i13 = 236978176#u32
+                            then
+                              let op ← fld w 12#u32 4#u32
+                              vector_if ((size != 3#u32) && (((op <= 8#u32) ||
+                                (op = 10#u32)) || (op = 12#u32))) w
+                            else
+                              let i14 ← lift (w &&& 4294839296#u32)
+                              if i14 = 1579681792#u32
+                              then
+                                let i15 ← fld w 12#u32 5#u32
+                                vector_if (i15 <= 2#u32) w
+                              else
+                                let i15 ← lift (w &&& 4292905984#u32)
+                                if i15 = 1577058304#u32
+                                then
+                                  let i16 ← fld w 12#u32 3#u32
+                                  vector_if (i16 != 7#u32) w
+                                else
+                                  let i16 ← lift (w &&& 4294966272#u32)
+                                  if i16 = 3468722176#u32
+                                  then let i17 ← vector w
+                                       ok (some i17)
+                                  else
+                                    let i17 ← lift (w &&& 4292931584#u32)
+                                    if i17 = 3462430720#u32
+                                    then let i18 ← vector w
+                                         ok (some i18)
+                                    else
+                                      let i18 ← lift (w &&& 4290805760#u32)
+                                      if i18 = 3456106496#u32
+                                      then let i19 ← vector w
+                                           ok (some i19)
+                                      else
+                                        let i19 ← lift (w &&& 4292870144#u32)
+                                        if i19 = 3464495104#u32
+                                        then let i20 ← vector w
+                                             ok (some i20)
+                                        else ok none
+
+/-- [checker::ok_fp1]:
+    Source: 'src/lib.rs', lines 778:0-782:1 -/
+def ok_fp1 (ftype : Std.U32) (op : Std.U32) : Result Bool := do
+  ok ((((ftype < 2#u32) && ((op < 4#u32) || (((8#u32 <= op) && (op <= 15#u32))
+    && (op != 13#u32)))) || ((ftype = 0#u32) && (op = 5#u32))) || ((ftype =
+    1#u32) && (op = 4#u32)))
+
+/-- [checker::ok_fixed]:
+    Source: 'src/lib.rs', lines 769:0-773:1 -/
+def ok_fixed
+  (to_gpr : Bool) (sf : Std.U32) (ftype : Std.U32) (rmode : Std.U32)
+  (op : Std.U32) (scale : Std.U32) :
+  Result Bool
+  := do
+  ok (((¬ ((sf = 0#u32) && (scale < 32#u32))) && (ftype < 2#u32)) && (((to_gpr
+    && (rmode = 3#u32)) && (op < 2#u32)) || (((¬ to_gpr) && (rmode = 0#u32))
+    && ((op = 2#u32) || (op = 3#u32)))))
+
+/-- [checker::decode_fp]:
+    Source: 'src/lib.rs', lines 821:0-863:1 -/
+def decode_fp (w : Std.U32) : Result (Option Instr) := do
+  let ftype ← fld w 22#u32 2#u32
+  let i ← lift (w &&& 4280318976#u32)
+  if i = 505430016#u32
+  then let i1 ← fld w 15#u32 6#u32
+       let b ← ok_fp1 ftype i1
+       vector_if b w
+  else
+    let i1 ← lift (w &&& 4280290304#u32)
+    if i1 = 505415680#u32
+    then
+      let i2 ← fld w 12#u32 4#u32
+      vector_if ((ftype < 2#u32) && (i2 <= 8#u32)) w
+    else
+      let i2 ← lift (w &&& 4280302592#u32)
+      if i2 = 505421824#u32
+      then
+        let op2 ← fld w 0#u32 5#u32
+        let i3 ← fld w 14#u32 2#u32
+        vector_if (((ftype < 2#u32) && (i3 = 0#u32)) && ((((op2 = 0#u32) ||
+          (op2 = 8#u32)) || (op2 = 16#u32)) || (op2 = 24#u32))) w
+      else
+        let i3 ← lift (w &&& 4280295392#u32)
+        if i3 = 505417728#u32
+        then vector_if (ftype < 2#u32) w
+        else
+          let i4 ← lift (w &&& 4280290304#u32)
+          if i4 = 505414656#u32
+          then vector_if (ftype < 2#u32) w
+          else
+            let i5 ← lift (w &&& 4280290304#u32)
+            if i5 = 505416704#u32
+            then vector_if (ftype < 2#u32) w
+            else
+              let i6 ← lift (w &&& 4278190080#u32)
+              if i6 = 520093696#u32
+              then vector_if (ftype < 2#u32) w
+              else
+                let i7 ← lift (w &&& 2132803584#u32)
+                if i7 = 503316480#u32
+                then
+                  let sf ← fld w 31#u32 1#u32
+                  let rmode ← fld w 19#u32 2#u32
+                  let op ← fld w 16#u32 3#u32
+                  let scale ← fld w 10#u32 6#u32
+                  let b ← ok_fixed true sf ftype rmode op scale
+                  if b
+                  then let i8 ← vector_to_gpr w
+                       ok (some i8)
+                  else
+                    let b1 ← ok_fixed false sf ftype rmode op scale
+                    if b1
+                    then let i8 ← vector_from_gpr w
+                         ok (some i8)
+                    else ok none
+                else decode_vec w
 
 /-- [checker::br_off]:
     Source: 'src/lib.rs', lines 174:0-183:1 -/
@@ -725,19 +1129,6 @@ def br_off (w : Std.U32) (lo : Std.U32) (len : Std.U32) : Result Std.I64 := do
     i4 * 4#i64
   else let i1 ← lift (UScalar.hcast .I64 x)
        i1 * 4#i64
-
-/-- [checker::XZR]
-    Source: 'src/lib.rs', lines 51:0-51:24
-    Visibility: public -/
-@[global_simps, irreducible] def XZR : Std.U32 := 32#u32
-
-/-- [checker::reg_zr]:
-    Source: 'src/lib.rs', lines 167:0-170:1 -/
-def reg_zr (w : Std.U32) (lo : Std.U32) : Result Std.U32 := do
-  let r ← fld w lo 5#u32
-  if r = 31#u32
-  then ok XZR
-  else ok r
 
 /-- [checker::reg_sp]:
     Source: 'src/lib.rs', lines 161:0-164:1 -/
@@ -906,7 +1297,7 @@ def decode_rest (w : Std.U32) : Result (Option Instr) := do
                   then
                     let i9 ← reg_zr w 0#u32
                     ok (some (Instr.Alu w XZR i9 i9))
-                  else ok none
+                  else decode_fp w
 
 /-- [checker::decode_more]:
     Source: 'src/lib.rs', lines 349:0-495:1 -/
@@ -1265,7 +1656,7 @@ def decode (w : Std.U32) : Result (Option Instr) := do
                               else decode_more w
 
 /-- [checker::accepts_word]:
-    Source: 'src/lib.rs', lines 716:0-721:1
+    Source: 'src/lib.rs', lines 1054:0-1059:1
     Visibility: public -/
 def accepts_word (l : Layout) (a : Std.U64) (w : Std.U32) : Result Bool := do
   let o ← decode w
@@ -1274,7 +1665,7 @@ def accepts_word (l : Layout) (a : Std.U64) (w : Std.U32) : Result Bool := do
   | some i => accepts l a i
 
 /-- [checker::may_install]:
-    Source: 'src/lib.rs', lines 725:0-727:1
+    Source: 'src/lib.rs', lines 1063:0-1065:1
     Visibility: public -/
 def may_install (l : Layout) (a : Std.U64) (w : Std.U32) : Result Bool := do
   let b ← valid_pc l a
@@ -1797,7 +2188,7 @@ def Instr.Insts.CoreMarkerCopy : core.marker.Copy Instr := {
 }
 
 /-- [checker::in_code]:
-    Source: 'src/lib.rs', lines 627:0-629:1
+    Source: 'src/lib.rs', lines 965:0-967:1
     Visibility: public -/
 def in_code (l : Layout) (a : Std.U64) : Result Bool := do
   if a >= l.code_base

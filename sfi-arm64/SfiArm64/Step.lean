@@ -296,6 +296,42 @@ theorem execStr_cases (s : State) (sz : Arm64.MemWidth) (rt : Arm64.Reg) (addr :
     simp only [Bool.not_eq_true] at hc
     simp only [hc, Bool.not_false, ↓reduceIte]
 
+theorem regFile_ext {a b : Arm64.RegFile} (h : ∀ k, a.read k = b.read k) : a = b := by
+  cases a; cases b
+  congr
+  funext k
+  exact h k
+
+/-- A floating-point or vector step is a step that writes one register:
+`d`, or none if it is `XZR`. -/
+theorem frame_regStep {s s' : State} {d : Sfi.Reg} (hd : d ≠ SP) (h : VecFrame d s s') :
+    ∃ v, RegStep s s' d v (s.pc + 4#64) := by
+  obtain ⟨hr, hsp, hm, hp⟩ := h
+  have hd' : d ≠ 31 := hd
+  refine ⟨s'.regs.read (BitVec.ofNat 5 d), ?_, ?_, hm, hp⟩
+  · apply regFile_ext
+    intro k
+    have hk32 : k.toNat < 32 := k.isLt
+    by_cases hd31 : d < 31
+    · simp only [xreg, hd31, ↓reduceIte, State.writeReg64, ofNat5_ne31 hd31, Bool.false_eq_true,
+        Arm64.RegFile.write, Arm64.RegFile.read]
+      by_cases hk : k = BitVec.ofNat 5 d
+      · subst hk; simp
+      · have hk' : k.toNat ≠ d := by
+          intro hc; apply hk; apply BitVec.eq_of_toNat_eq; simp; omega
+        simp only [hk, ↓reduceIte]
+        exact hr k hk'
+    · have h1 : (31 : Nat) ≤ d := Nat.le_of_not_lt hd31
+      have h2 : (d : Nat) ≠ 31 := hd'
+      have h3 : k.toNat < 32 := hk32
+      have hk' : k.toNat ≠ d := by
+        intro hc
+        rw [← hc] at h1 h2
+        exact h2 (Nat.le_antisymm (Nat.le_of_lt_succ h3) h1)
+      rw [hr k hk']
+      rcases xreg_ge hd31 with he | he <;> simp only [he, State.writeReg64]
+  · rw [hsp, sp_writeReg64 s _ hd]
+
 /-- An instruction that computes into a register and may set the flags. -/
 theorem flags_regStep (s : State) (rw : Arm64.RegWidth) (d : Sfi.Reg) (v : BitVec 64)
     (o : Option Arm64.PState) :
@@ -307,7 +343,8 @@ theorem flags_regStep (s : State) (rw : Arm64.RegWidth) (d : Sfi.Reg) (v : BitVe
 /-- Every arithmetic or logic instruction on the whitelist writes its
 destination register and moves on. -/
 theorem alu_regStep (prog : Program) (s : State) {c : Nat} {d a b : Sfi.Reg} {j : Arm64.Instr}
-    (h : Rep (.alu c d a b) j) : ∃ v, RegStep s (prog.evalInst j s) d v (s.pc + 4#64) := by
+    (hd : d ≠ SP) (h : Rep (.alu c d a b) j) :
+    ∃ v, RegStep s (prog.evalInst j s) d v (s.pc + 4#64) := by
   cases h with
   | logical rw _ op _ _ _ sh amt =>
     simp only [Program.evalInst, Arm64.execInstWithSvc, Arm64.execLogicalShift]
@@ -371,6 +408,8 @@ theorem alu_regStep (prog : Program) (s : State) {c : Nat} {d a b : Sfi.Reg} {j 
     exact ⟨_, rfl, rfl, rfl, rfl⟩
   | msrFlags _ _ =>
     exact ⟨0#64, rfl, rfl, rfl, rfl⟩
+  | vec _ d _ _ j hf =>
+    exact frame_regStep hd (hf prog s)
 
 /-- A store that the machine lets through, at an address from an accepted
 addressing mode. -/
@@ -528,71 +567,71 @@ theorem exec_safe {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : I
         exact Or.inl hd
   | logical rw c op d a b sh amt =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.logical rw c op d a b sh amt)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (reserved_false hacc.1).2.2.2.2.2.2.2 (.logical rw c op d a b sh amt)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
   | addSubShift rw c op d a b sh amt =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.addSubShift rw c op d a b sh amt)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (reserved_false hacc.1).2.2.2.2.2.2.2 (.addSubShift rw c op d a b sh amt)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
   | addSubImm rw c op d n imm sh =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.addSubImm rw c op d n imm sh)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (reserved_false hacc.1).2.2.2.2.2.2.2 (.addSubImm rw c op d n imm sh)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
   | moveWide rw c op d imm hw =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.moveWide rw c op d imm hw)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (reserved_false hacc.1).2.2.2.2.2.2.2 (.moveWide rw c op d imm hw)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
   | logicalImm rw c op d n mask =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.logicalImm rw c op d n mask)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (reserved_false hacc.1).2.2.2.2.2.2.2 (.logicalImm rw c op d n mask)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
   | bitfield rw c op d n immr imms =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.bitfield rw c op d n immr imms)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (reserved_false hacc.1).2.2.2.2.2.2.2 (.bitfield rw c op d n immr imms)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
   | condSelect rw c op d a b cond =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.condSelect rw c op d a b cond)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (reserved_false hacc.1).2.2.2.2.2.2.2 (.condSelect rw c op d a b cond)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
   | dataProc3 rw c op d a b ra =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.dataProc3 rw c op d a b ra)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (reserved_false hacc.1).2.2.2.2.2.2.2 (.dataProc3 rw c op d a b ra)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
   | addSubExt rw c op d n m ext amt =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.addSubExt rw c op d n m ext amt)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (reserved_false hacc.1).2.2.2.2.2.2.2 (.addSubExt rw c op d n m ext amt)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
   | addSubCarry rw c op d a b =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.addSubCarry rw c op d a b)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (reserved_false hacc.1).2.2.2.2.2.2.2 (.addSubCarry rw c op d a b)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
   | condCompareImm rw c isSub n imm nzcv cond =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.condCompareImm rw c isSub n imm nzcv cond)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (reserved_false hacc.1).2.2.2.2.2.2.2 (.condCompareImm rw c isSub n imm nzcv cond)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
   | condCompareReg rw c isSub n m nzcv cond =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.condCompareReg rw c isSub n m nzcv cond)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (reserved_false hacc.1).2.2.2.2.2.2.2 (.condCompareReg rw c isSub n m nzcv cond)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
   | extr rw c d a b lsb =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.extr rw c d a b lsb)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (reserved_false hacc.1).2.2.2.2.2.2.2 (.extr rw c d a b lsb)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
   | dataProc1 rw c op d n =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.dataProc1 rw c op d n)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (reserved_false hacc.1).2.2.2.2.2.2.2 (.dataProc1 rw c op d n)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
   | dataProc2 rw c op d a b =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.dataProc2 rw c op d a b)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (reserved_false hacc.1).2.2.2.2.2.2.2 (.dataProc2 rw c op d a b)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
   | mrsFlags c d =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.mrsFlags c d)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (reserved_false hacc.1).2.2.2.2.2.2.2 (.mrsFlags c d)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
   | msrFlags c n =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (.msrFlags c n)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (reserved_false hacc.1).2.2.2.2.2.2.2 (.msrFlags c n)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
   | tbz rw c nz t bit off =>
     simp only [accepts, Bool.and_eq_true, decide_eq_true_eq] at hacc
@@ -646,6 +685,10 @@ theorem exec_safe {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : I
     refine regStep_safe h (pc' := s.readReg64 (xreg LR)) (RegStep.none rfl rfl rfl rfl) ?_
       (writeOk_xzr L _)
     rw [readReg64_xreg s (by decide)]; exact h.lr
+  | vec c d a b j hf =>
+    simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (reserved_false hacc.1).2.2.2.2.2.2.2 (.vec c d a b j hf)
+    exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
 
 /-! ## One step -/
 

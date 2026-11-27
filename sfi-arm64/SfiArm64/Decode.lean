@@ -6,8 +6,12 @@
   `Rep i j` says that the engine instruction `j` is one of those the rule
   instruction `i` stands for. There is one lemma per whitelist entry, with
   the exact engine instruction, and the combined theorem `decode_agree`.
+
+  A floating-point or vector instruction stands for the engine instructions
+  that are `VecFrame` steps (`Vector.lean`): it is known by what it does, not
+  by its name.
 -/
-import SfiArm64.Bits
+import SfiArm64.Vector
 
 open Sfi
 
@@ -93,6 +97,12 @@ inductive Rep : Sfi.Instr → Arm64.Instr → Prop where
   | br (r : Sfi.Reg) : Rep (.br r) (.br (xreg r))
   | blr (r : Sfi.Reg) : Rep (.blr r) (.blr (xreg r))
   | ret : Rep .ret (.ret (xreg LR))
+  /-- A floating-point or vector instruction: every step of the engine on
+  it leaves the general-purpose registers but `d`, `sp` and memory as they
+  were, and moves on. -/
+  | vec (c : Nat) (d a b : Sfi.Reg) (j : Arm64.Instr)
+      (h : ∀ (prog : Arm64.Program) (s : Arm64.State), VecFrame d s (prog.evalInst j s)) :
+      Rep (.alu c d a b) j
 
 /-! ## Fields -/
 
@@ -702,6 +712,390 @@ theorem decode_dataProc2 {w : Word} (h : w &&& 0x7FE00000#32 = 0x1AC00000#32)
   have cop : op = 2 ∨ op = 3 ∨ op = 8 ∨ op = 9 ∨ op = 10 ∨ op = 11 := by omega
   rcases cop with rfl | rfl | rfl | rfl | rfl | rfl <;> simp
 
+/-! ## Floating point and vectors
+
+The engine's decoder reads each pattern of `decodeVec` and `decodeFp` as one
+kind of instruction, with its fields taken from the word. -/
+
+section
+variable {w : Word}
+
+set_option maxHeartbeats 1000000
+
+theorem decode_aes (h : w &&& 0xFFFFCC00#32 = 0x4E284800#32) :
+    Arm64.decode w = some (.aes (Arm64.AesOp.ofBits (w.extractLsb' 12 2)) (w.extractLsb' 0 5)
+      (w.extractLsb' 5 5)) := by
+  decode_branch h
+
+theorem decode_fmov (h : w &&& 0x7F20FC00#32 = 0x1E200000#32) :
+    Arm64.decode w = some (.fmovGprVec (w.getLsbD 31) (w.extractLsb' 22 2) (w.extractLsb' 19 2)
+      (w.extractLsb' 16 3) (w.extractLsb' 5 5) (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+theorem decode_immShift (h : w &&& 0x9F800400#32 = 0x0F000400#32) :
+    Arm64.decode w = some (.simdImmShift (w.getLsbD 30) (w.getLsbD 29) (w.extractLsb' 19 4)
+      (w.extractLsb' 16 3) (w.extractLsb' 11 5) (w.extractLsb' 5 5) (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+theorem decode_tbl (h : w &&& 0xBFE08C00#32 = 0x0E000000#32) :
+    Arm64.decode w = some (.simdTbl (w.getLsbD 30) (w.extractLsb' 16 5) (w.extractLsb' 13 2)
+      (w.getLsbD 12) (w.extractLsb' 5 5) (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+theorem decode_addpScalar (h : w &&& 0xFFFFFC00#32 = 0x5EF1B800#32) :
+    Arm64.decode w = some (.simdAddpScalar (w.extractLsb' 5 5) (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+theorem decode_dupScalar (h : w &&& 0xFFE0FC00#32 = 0x5E000400#32) (hi : ¬ fld w 16 5 % 16 = 0) :
+    Arm64.decode w = some (.simdDupScalar (w.extractLsb' 16 5) (w.extractLsb' 5 5)
+      (w.extractLsb' 0 5)) := by
+  decode_branch h
+  have : (BitVec.extractLsb' 0 4 (w.extractLsb' 16 5) != 0#4) = true := by
+    unfold fld at hi
+    generalize w.extractLsb' 16 5 = x at hi ⊢
+    revert hi; revert x; decide
+  simp [this]
+
+theorem decode_insDup (h : w &&& 0x9FE08400#32 = 0x0E000400#32) :
+    Arm64.decode w = some (.simdInsDup (w.getLsbD 30) (w.getLsbD 29) (w.extractLsb' 16 5)
+      (w.extractLsb' 11 4) (w.extractLsb' 5 5) (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+theorem decode_threeSame (h : w &&& 0x9F200400#32 = 0x0E200400#32) :
+    Arm64.decode w = some (.simdThreeSame (w.getLsbD 30) (w.getLsbD 29) (w.extractLsb' 22 2)
+      (w.extractLsb' 16 5) (w.extractLsb' 11 5) (w.extractLsb' 5 5) (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+theorem decode_twoMisc (h : w &&& 0x9F3E0C00#32 = 0x0E200800#32) :
+    Arm64.decode w = some (.simdTwoRegMisc (w.getLsbD 30) (w.getLsbD 29) (w.extractLsb' 22 2)
+      (w.extractLsb' 12 5) (w.extractLsb' 5 5) (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+theorem decode_across (h : w &&& 0x9F3E0C00#32 = 0x0E300800#32) :
+    Arm64.decode w = some (.simdAcrossLanes (w.getLsbD 30) (w.getLsbD 29) (w.extractLsb' 22 2)
+      (w.extractLsb' 12 5) (w.extractLsb' 5 5) (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+theorem decode_permute (h : w &&& 0xBF208C00#32 = 0x0E000800#32) :
+    Arm64.decode w = some (.simdPermute (w.getLsbD 30) (w.extractLsb' 22 2) (w.extractLsb' 16 5)
+      (w.extractLsb' 12 3) (w.extractLsb' 5 5) (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+theorem decode_ext (h : w &&& 0xBFE08400#32 = 0x2E000000#32) :
+    Arm64.decode w = some (.simdExt (w.getLsbD 30) (w.extractLsb' 16 5) (w.extractLsb' 11 4)
+      (w.extractLsb' 5 5) (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+theorem decode_pmull (h : w &&& 0xBF20FC00#32 = 0x0E20E000#32) (hs : fld w 22 2 = 0 ∨ fld w 22 2 = 3) :
+    Arm64.decode w = some (.simdPmull (w.getLsbD 30) (w.extractLsb' 22 2 == 3#2) (w.extractLsb' 16 5)
+      (w.extractLsb' 5 5) (w.extractLsb' 0 5)) := by
+  decode_branch h
+  have : (w.extractLsb' 22 2 == 0#2 || w.extractLsb' 22 2 == 3#2) = true := by
+    unfold fld at hs
+    generalize w.extractLsb' 22 2 = x at hs ⊢
+    revert hs; revert x; decide
+  simp [this]
+
+theorem decode_threeDiff (h : w &&& 0x9F200C00#32 = 0x0E200000#32)
+    (hv : fld w 22 2 ≠ 3 ∧ (fld w 12 4 ≤ 8 ∨ fld w 12 4 = 10 ∨ fld w 12 4 = 12)) :
+    Arm64.decode w = some (.simdThreeDiff (w.getLsbD 30) (w.getLsbD 29) (w.extractLsb' 22 2)
+      (w.extractLsb' 16 5) (w.extractLsb' 12 4) (w.extractLsb' 5 5) (w.extractLsb' 0 5)) := by
+  -- Not `pmull`, which has the opcode 14.
+  have hp : (w &&& 0xbf20fc00#32 == 0x0e20e000#32) = false := by
+    have h14 : fld w 12 4 ≠ 14 := by omega
+    apply Bool.eq_false_iff.mpr
+    intro hc
+    have := mask_fld (beq_iff_eq.mp hc) 12 4 (by decide)
+    exact h14 (by unfold fld; rw [this]; rfl)
+  decode_branch h with hp
+  have : Arm64.validSimdThreeDiff (w.extractLsb' 22 2) (w.extractLsb' 12 4) = true := by
+    unfold fld at hv
+    generalize w.extractLsb' 22 2 = x at hv ⊢
+    generalize w.extractLsb' 12 4 = y at hv ⊢
+    revert hv; revert x y; decide
+  simp [this]
+
+theorem decode_sha2 (h : w &&& 0xFFFE0C00#32 = 0x5E280800#32) (ho : fld w 12 5 ≤ 2) :
+    Arm64.decode w = some (.cryptoSha2Reg (w.extractLsb' 12 5) (w.extractLsb' 5 5)
+      (w.extractLsb' 0 5)) := by
+  decode_branch h
+  have : (w.extractLsb' 12 5 == 0#5 || w.extractLsb' 12 5 == 1#5 || w.extractLsb' 12 5 == 2#5) = true := by
+    unfold fld at ho
+    generalize w.extractLsb' 12 5 = x at ho ⊢
+    revert ho; revert x; decide
+  simp [this]
+
+theorem decode_sha3 (h : w &&& 0xFFE08C00#32 = 0x5E000000#32) (ho : ¬ fld w 12 3 = 7) :
+    Arm64.decode w = some (.cryptoSha3Reg (w.extractLsb' 12 3) (w.extractLsb' 16 5) (w.extractLsb' 5 5)
+      (w.extractLsb' 0 5)) := by
+  decode_branch h
+  have : (w.extractLsb' 12 3 != 7#3) = true := by
+    unfold fld at ho
+    generalize w.extractLsb' 12 3 = x at ho ⊢
+    revert ho; revert x; decide
+  simp [this]
+
+theorem decode_sha512su0 (h : w &&& 0xFFFFFC00#32 = 0xCEC08000#32) :
+    Arm64.decode w = some (.cryptoSha512Reg2 (w.extractLsb' 5 5) (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+theorem decode_sha512 (h : w &&& 0xFFE0F000#32 = 0xCE608000#32) :
+    Arm64.decode w = some (.cryptoSha512Reg3 (w.extractLsb' 10 2) (w.extractLsb' 16 5)
+      (w.extractLsb' 5 5) (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+theorem decode_eor3 (h : w &&& 0xFFC08000#32 = 0xCE000000#32) :
+    Arm64.decode w = some (.cryptoSha3FourReg (w.getLsbD 21) (w.extractLsb' 16 5) (w.extractLsb' 10 5)
+      (w.extractLsb' 5 5) (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+theorem decode_xar (h : w &&& 0xFFE00000#32 = 0xCE800000#32) :
+    Arm64.decode w = some (.cryptoXar (w.extractLsb' 16 5) (w.extractLsb' 10 6) (w.extractLsb' 5 5)
+      (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+theorem decode_fp1 (h : w &&& 0xFF207C00#32 = 0x1E204000#32) :
+    Arm64.decode w = some (.fpDataProc1 (w.extractLsb' 22 2) (w.extractLsb' 15 6) (w.extractLsb' 5 5)
+      (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+theorem decode_fp2 (h : w &&& 0xFF200C00#32 = 0x1E200800#32) :
+    Arm64.decode w = some (.fpDataProc2 (w.extractLsb' 22 2) (w.extractLsb' 16 5) (w.extractLsb' 12 4)
+      (w.extractLsb' 5 5) (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+theorem decode_fpCompare (h : w &&& 0xFF203C00#32 = 0x1E202000#32) :
+    Arm64.decode w = some (.fpCompare (w.extractLsb' 22 2) (w.extractLsb' 16 5) (w.extractLsb' 14 2)
+      (w.extractLsb' 5 5) (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+theorem decode_fpImm (h : w &&& 0xFF201FE0#32 = 0x1E201000#32) :
+    Arm64.decode w = some (.fpImm (w.extractLsb' 22 2) (w.extractLsb' 13 8) (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+theorem decode_fpCondCompare (h : w &&& 0xFF200C00#32 = 0x1E200400#32) :
+    Arm64.decode w = some (.fpCondCompare (w.extractLsb' 22 2) (w.extractLsb' 16 5) (w.extractLsb' 12 4)
+      (w.extractLsb' 5 5) (w.getLsbD 4) (w.extractLsb' 0 4)) := by
+  decode_branch h
+
+theorem decode_fpCondSelect (h : w &&& 0xFF200C00#32 = 0x1E200C00#32) :
+    Arm64.decode w = some (.fpCondSelect (w.extractLsb' 22 2) (w.extractLsb' 16 5) (w.extractLsb' 12 4)
+      (w.extractLsb' 5 5) (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+theorem decode_fp3 (h : w &&& 0xFF000000#32 = 0x1F000000#32) :
+    Arm64.decode w = some (.fpDataProc3 (w.extractLsb' 22 2) (w.getLsbD 21) (w.extractLsb' 16 5)
+      (w.getLsbD 15) (w.extractLsb' 10 5) (w.extractLsb' 5 5) (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+theorem decode_fixed (h : w &&& 0x7F200000#32 = 0x1E000000#32) :
+    Arm64.decode w = some (.fpFixedConv (w.getLsbD 31) (w.extractLsb' 22 2) (w.extractLsb' 19 2)
+      (w.extractLsb' 16 3) (w.extractLsb' 10 6) (w.extractLsb' 5 5) (w.extractLsb' 0 5)) := by
+  decode_branch h
+
+end
+
+/-- The fields of a word as the conditions of `decodeVec` take them, as the
+frame theorems take them. -/
+macro "fields" hc:ident : term => `(by first | exact $hc | simpa only [fld, extract_bn] using $hc)
+
+set_option hygiene false in
+/-- A pattern of `decodeVec` or `decodeFp` with one condition: the word is
+read if it holds. -/
+macro "vec_if" hk:ident dec:term "," frame:term : tactic => `(tactic| (
+  simp only [$hk:ident, ↓reduceIte] at h
+  split at h
+  · next hc =>
+    simp only [Option.some.injEq] at h
+    subst h
+    exact ⟨_, $dec, .vec _ _ _ _ _ fun prog s => $frame prog s (h := fields hc) ..⟩
+  · cases h))
+
+set_option hygiene false in
+/-- A pattern with one condition: the word is refused if it holds. -/
+macro "vec_unless" hk:ident dec:term "," frame:term : tactic => `(tactic| (
+  simp only [$hk:ident, ↓reduceIte] at h
+  split at h
+  · cases h
+  · next hc =>
+    simp only [Option.some.injEq] at h
+    subst h
+    exact ⟨_, $dec, .vec _ _ _ _ _ fun prog s => $frame prog s (h := fields hc) ..⟩))
+
+set_option hygiene false in
+/-- A pattern without conditions. -/
+macro "vec_always" hk:ident dec:term "," frame:term : tactic => `(tactic| (
+  simp only [$hk:ident, ↓reduceIte, Option.some.injEq] at h
+  subst h
+  exact ⟨_, $dec, .vec _ _ _ _ _ fun prog s => $frame⟩))
+
+theorem decodeVec_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decodeVec w = some i) :
+    ∃ j, Arm64.decode w = some j ∧ Rep i j := by
+  unfold Sfi.decodeVec at h
+  by_cases h1 : w &&& 0xFFFFCC00#32 = 0x4E284800#32
+  · vec_always h1 decode_aes h1, aes_frame prog s _ _ _
+  simp only [h1, ↓reduceIte] at h
+  by_cases h2 : w &&& 0x7F20FC00#32 = 0x1E200000#32
+  · simp only [h2, ↓reduceIte] at h
+    split at h
+    · next hc =>
+      simp only [Option.some.injEq] at h
+      subst h
+      exact ⟨_, decode_fmov h2, .vec _ _ _ _ _ fun prog s => fmovTo_frame prog s (h := fields hc) ..⟩
+    split at h
+    · next hc =>
+      simp only [Option.some.injEq] at h
+      subst h
+      exact ⟨_, decode_fmov h2, .vec _ _ _ _ _ fun prog s => fmovFrom_frame prog s (h := fields hc) ..⟩
+    · cases h
+  simp only [h2, ↓reduceIte] at h
+  by_cases h3 : w &&& 0x9F800400#32 = 0x0F000400#32
+  · vec_if h3 decode_immShift h3, immShift_frame
+  simp only [h3, ↓reduceIte] at h
+  by_cases h4 : w &&& 0xBFE08C00#32 = 0x0E000000#32
+  · vec_always h4 decode_tbl h4, tbl_frame prog s _ _ _ _ _ _
+  simp only [h4, ↓reduceIte] at h
+  by_cases h5 : w &&& 0xFFFFFC00#32 = 0x5EF1B800#32
+  · vec_always h5 decode_addpScalar h5, addpScalar_frame prog s _ _
+  simp only [h5, ↓reduceIte] at h
+  by_cases h6 : w &&& 0xFFE0FC00#32 = 0x5E000400#32
+  · simp only [h6, ↓reduceIte] at h
+    split at h
+    · cases h
+    · next hc =>
+      simp only [Option.some.injEq] at h
+      subst h
+      exact ⟨_, decode_dupScalar h6 hc, .vec _ _ _ _ _ fun prog s => dupScalar_frame prog s (h := hc) ..⟩
+  simp only [h6, ↓reduceIte] at h
+  by_cases h7 : w &&& 0x9FE08400#32 = 0x0E000400#32
+  · simp only [h7, ↓reduceIte] at h
+    split at h
+    · next hc =>
+      simp only [Option.some.injEq] at h
+      subst h
+      exact ⟨_, decode_insDup h7, .vec _ _ _ _ _ fun prog s => insTo_frame prog s (h := fields hc) ..⟩
+    split at h
+    · next hc =>
+      simp only [Option.some.injEq] at h
+      subst h
+      exact ⟨_, decode_insDup h7, .vec _ _ _ _ _ fun prog s => insFrom_frame prog s (h := fields hc) ..⟩
+    split at h
+    · next hc =>
+      simp only [Option.some.injEq] at h
+      subst h
+      exact ⟨_, decode_insDup h7, .vec _ _ _ _ _ fun prog s => insVec_frame prog s (h := fields hc) ..⟩
+    · cases h
+  simp only [h7, ↓reduceIte] at h
+  by_cases h8 : w &&& 0x9F200400#32 = 0x0E200400#32
+  · vec_if h8 decode_threeSame h8, threeSame_frame
+  simp only [h8, ↓reduceIte] at h
+  by_cases h9 : w &&& 0x9F3E0C00#32 = 0x0E200800#32
+  · vec_if h9 decode_twoMisc h9, twoMisc_frame
+  simp only [h9, ↓reduceIte] at h
+  by_cases h10 : w &&& 0x9F3E0C00#32 = 0x0E300800#32
+  · vec_if h10 decode_across h10, across_frame
+  simp only [h10, ↓reduceIte] at h
+  by_cases h11 : w &&& 0xBF208C00#32 = 0x0E000800#32
+  · vec_unless h11 decode_permute h11, permute_frame
+  simp only [h11, ↓reduceIte] at h
+  by_cases h12 : w &&& 0xBFE08400#32 = 0x2E000000#32
+  · vec_unless h12 decode_ext h12, ext_frame
+  simp only [h12, ↓reduceIte] at h
+  by_cases h13 : w &&& 0xBF20FC00#32 = 0x0E20E000#32
+  · simp only [h13, ↓reduceIte] at h
+    split at h
+    · next hc =>
+      simp only [Option.some.injEq] at h
+      subst h
+      exact ⟨_, decode_pmull h13 hc, .vec _ _ _ _ _ fun prog s => pmull_frame prog s _ _ _ _ _⟩
+    · cases h
+  simp only [h13, ↓reduceIte] at h
+  by_cases h14 : w &&& 0x9F200C00#32 = 0x0E200000#32
+  · simp only [h14, ↓reduceIte] at h
+    split at h
+    · next hc =>
+      simp only [Option.some.injEq] at h
+      subst h
+      have hv : Arm64.validSimdThreeDiff (w.extractLsb' 22 2) (w.extractLsb' 12 4) = true := by
+        unfold fld at hc
+        generalize w.extractLsb' 22 2 = x at hc ⊢
+        generalize w.extractLsb' 12 4 = y at hc ⊢
+        revert hc; revert x y; decide
+      exact ⟨_, decode_threeDiff h14 hc, .vec _ _ _ _ _ fun prog s => threeDiff_frame prog s (h := hv) ..⟩
+    · cases h
+  simp only [h14, ↓reduceIte] at h
+  by_cases h15 : w &&& 0xFFFE0C00#32 = 0x5E280800#32
+  · simp only [h15, ↓reduceIte] at h
+    split at h
+    · next hc =>
+      simp only [Option.some.injEq] at h
+      subst h
+      exact ⟨_, decode_sha2 h15 hc, .vec _ _ _ _ _ fun prog s => sha2_frame prog s (h := hc) ..⟩
+    · cases h
+  simp only [h15, ↓reduceIte] at h
+  by_cases h16 : w &&& 0xFFE08C00#32 = 0x5E000000#32
+  · simp only [h16, ↓reduceIte] at h
+    split at h
+    · cases h
+    · next hc =>
+      simp only [Option.some.injEq] at h
+      subst h
+      exact ⟨_, decode_sha3 h16 hc, .vec _ _ _ _ _ fun prog s => sha3_frame prog s (h := hc) ..⟩
+  simp only [h16, ↓reduceIte] at h
+  by_cases h17 : w &&& 0xFFFFFC00#32 = 0xCEC08000#32
+  · vec_always h17 decode_sha512su0 h17, sha512su0_frame prog s _ _
+  simp only [h17, ↓reduceIte] at h
+  by_cases h18 : w &&& 0xFFE0F000#32 = 0xCE608000#32
+  · vec_always h18 decode_sha512 h18, sha512_frame prog s _ _ _ _
+  simp only [h18, ↓reduceIte] at h
+  by_cases h19 : w &&& 0xFFC08000#32 = 0xCE000000#32
+  · vec_always h19 decode_eor3 h19, eor3_frame prog s _ _ _ _ _
+  simp only [h19, ↓reduceIte] at h
+  by_cases h20 : w &&& 0xFFE00000#32 = 0xCE800000#32
+  · vec_always h20 decode_xar h20, xar_frame prog s _ _ _ _
+  simp only [h20, ↓reduceIte] at h
+  cases h
+
+theorem decodeFp_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decodeFp w = some i) :
+    ∃ j, Arm64.decode w = some j ∧ Rep i j := by
+  unfold Sfi.decodeFp at h
+  by_cases h1 : w &&& 0xFF207C00#32 = 0x1E204000#32
+  · vec_if h1 decode_fp1 h1, fp1_frame
+  simp only [h1, ↓reduceIte] at h
+  by_cases h2 : w &&& 0xFF200C00#32 = 0x1E200800#32
+  · vec_if h2 decode_fp2 h2, fp2_frame
+  simp only [h2, ↓reduceIte] at h
+  by_cases h3 : w &&& 0xFF203C00#32 = 0x1E202000#32
+  · vec_if h3 decode_fpCompare h3, fpCompare_frame
+  simp only [h3, ↓reduceIte] at h
+  by_cases h4 : w &&& 0xFF201FE0#32 = 0x1E201000#32
+  · vec_if h4 decode_fpImm h4, fpImm_frame
+  simp only [h4, ↓reduceIte] at h
+  by_cases h5 : w &&& 0xFF200C00#32 = 0x1E200400#32
+  · vec_if h5 decode_fpCondCompare h5, fpCondCompare_frame
+  simp only [h5, ↓reduceIte] at h
+  by_cases h6 : w &&& 0xFF200C00#32 = 0x1E200C00#32
+  · vec_if h6 decode_fpCondSelect h6, fpCondSelect_frame
+  simp only [h6, ↓reduceIte] at h
+  by_cases h7 : w &&& 0xFF000000#32 = 0x1F000000#32
+  · vec_if h7 decode_fp3 h7, fp3_frame
+  simp only [h7, ↓reduceIte] at h
+  by_cases h8 : w &&& 0x7F200000#32 = 0x1E000000#32
+  · simp only [h8, ↓reduceIte] at h
+    split at h
+    · next hc =>
+      simp only [Option.some.injEq] at h
+      subst h
+      exact ⟨_, decode_fixed h8, .vec _ _ _ _ _ fun prog s => fixedTo_frame prog s (h := fields hc) ..⟩
+    split at h
+    · next hc =>
+      simp only [Option.some.injEq] at h
+      subst h
+      exact ⟨_, decode_fixed h8, .vec _ _ _ _ _ fun prog s => fixedFrom_frame prog s (h := fields hc) ..⟩
+    · cases h
+  simp only [h8, ↓reduceIte] at h
+  exact decodeVec_agree h
+
 /-! ## All entries together -/
 
 /-- Decoder agreement. If the checker's decoder reads the word `w` as the
@@ -995,7 +1389,8 @@ theorem decode_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decode w = some i) :
   · simp only [h33, ↓reduceIte, Option.some.injEq] at h
     subst h
     exact Or.inr ⟨_, decode_msrFlags h33, .msrFlags ..⟩
-  · simp only [h33, ↓reduceIte] at h; cases h
+  · simp only [h33, ↓reduceIte] at h
+    exact Or.inr (decodeFp_agree h)
 
 /-- The same for the checker: an accepted word is one the engine does not
 decode, or decodes to an instruction that an accepted rule instruction

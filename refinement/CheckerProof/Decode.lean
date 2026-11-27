@@ -1,32 +1,13 @@
 /-
   The Rust checker against the Lean rules: the decoder.
 -/
-import CheckerProof.Basic
+import CheckerProof.VectorDecode
 
 open Aeneas Aeneas.Std Result
 
 set_option maxRecDepth 2048
 
 namespace CheckerProof
-
-/-- The rules' addressing mode for a mode of the Rust checker. -/
-def absMode : checker.Mode → Sfi.Mode
-  | .Imm b off => .imm b.val off.val
-  | .Uxtw b n => .uxtw b.val n.val
-
-/-- The rules' instruction for an instruction of the Rust checker. -/
-def absInstr : checker.Instr → Sfi.Instr
-  | .Ldr t m => .ldr t.val (absMode m)
-  | .Str t m => .str t.val (absMode m)
-  | .AddUxtw d b n sh => .addUxtw d.val b.val n.val sh.val
-  | .Mov d n => .mov d.val n.val
-  | .Alu op d a b => .alu op.val d.val a.val b.val
-  | .B off => .b off.val
-  | .Bcond c off => .bcond c.val off.val
-  | .Bl off => .bl off.val
-  | .Br r => .br r.val
-  | .Blr r => .blr r.val
-  | .Ret => .ret
 
 /-- `load_store` does not panic and picks load or store as the rules do. -/
 @[step]

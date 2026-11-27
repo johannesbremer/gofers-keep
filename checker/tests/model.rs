@@ -27,7 +27,7 @@ impl XorShift {
 }
 
 /// (name, mask, value) of each whitelist case, as in `decode`.
-const PATTERNS: [(&str, u32, u32); 35] = [
+const PATTERNS: [(&str, u32, u32); 63] = [
     ("add uxtw", 0xFFE0E000, 0x8B204000),
     ("ldr/str imm", 0x3F000000, 0x39000000),
     ("ldr/str uxtw", 0x3F20FC00, 0x38204800),
@@ -64,6 +64,34 @@ const PATTERNS: [(&str, u32, u32); 35] = [
     // The flags and the fifteen system registers next to them, read or
     // written: only the flags are accepted.
     ("system registers", 0xFFDFF0E0, 0xD51B4000),
+    ("fp one source", 0xFF207C00, 0x1E204000),
+    ("fp two sources", 0xFF200C00, 0x1E200800),
+    ("fp compare", 0xFF203C00, 0x1E202000),
+    ("fp immediate", 0xFF201FE0, 0x1E201000),
+    ("fp conditional compare", 0xFF200C00, 0x1E200400),
+    ("fp conditional select", 0xFF200C00, 0x1E200C00),
+    ("fp three sources", 0xFF000000, 0x1F000000),
+    ("fp fixed point", 0x7F200000, 0x1E000000),
+    ("aes", 0xFFFFCC00, 0x4E284800),
+    ("fmov and conversions", 0x7F20FC00, 0x1E200000),
+    ("vector immediate", 0x9F800400, 0x0F000400),
+    ("tbl/tbx", 0xBFE08C00, 0x0E000000),
+    ("addp scalar", 0xFFFFFC00, 0x5EF1B800),
+    ("dup scalar", 0xFFE0FC00, 0x5E000400),
+    ("dup/ins/umov/smov", 0x9FE08400, 0x0E000400),
+    ("three same", 0x9F200400, 0x0E200400),
+    ("two registers", 0x9F3E0C00, 0x0E200800),
+    ("across lanes", 0x9F3E0C00, 0x0E300800),
+    ("permute", 0xBF208C00, 0x0E000800),
+    ("ext", 0xBFE08400, 0x2E000000),
+    ("pmull", 0xBF20FC00, 0x0E20E000),
+    ("three different", 0x9F200C00, 0x0E200000),
+    ("sha two registers", 0xFFFE0C00, 0x5E280800),
+    ("sha three registers", 0xFFE08C00, 0x5E000000),
+    ("sha512su0", 0xFFFFFC00, 0xCEC08000),
+    ("sha512 three registers", 0xFFE0F000, 0xCE608000),
+    ("eor3/bcax", 0xFFC08000, 0xCE000000),
+    ("xar", 0xFFE00000, 0xCE800000),
     ("anything", 0, 0),
 ];
 
@@ -206,7 +234,7 @@ fn checker_and_rules_agree_on_every_word() {
         for &w in &ASSEMBLED {
             case(l.code_base + 4096, w, PATTERNS.len() - 1);
         }
-        for _ in 0..120_000 {
+        for _ in 0..240_000 {
             let pattern = rng.below(PATTERNS.len() as u64) as usize;
             let w = word(&mut rng, pattern);
             let a = address(&mut rng, l);

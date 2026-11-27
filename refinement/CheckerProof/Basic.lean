@@ -121,6 +121,25 @@ theorem scaled_spec (x size : U32) (hx : x.val < 4096) (hs : size.val < 4) :
   unfold checker.scaled
   step*
 
+/-- The rules' addressing mode for a mode of the Rust checker. -/
+def absMode : checker.Mode → Sfi.Mode
+  | .Imm b off => .imm b.val off.val
+  | .Uxtw b n => .uxtw b.val n.val
+
+/-- The rules' instruction for an instruction of the Rust checker. -/
+def absInstr : checker.Instr → Sfi.Instr
+  | .Ldr t m => .ldr t.val (absMode m)
+  | .Str t m => .str t.val (absMode m)
+  | .AddUxtw d b n sh => .addUxtw d.val b.val n.val sh.val
+  | .Mov d n => .mov d.val n.val
+  | .Alu op d a b => .alu op.val d.val a.val b.val
+  | .B off => .b off.val
+  | .Bcond c off => .bcond c.val off.val
+  | .Bl off => .bl off.val
+  | .Br r => .br r.val
+  | .Blr r => .blr r.val
+  | .Ret => .ret
+
 /-- A masked comparison of a word, as a comparison of numbers. -/
 theorem bv_and_eq_iff (w : U32) (m v : Nat) (hm : m < 4294967296) (hv : v < 4294967296) :
     (w.bv &&& BitVec.ofNat 32 m = BitVec.ofNat 32 v) ↔ (w.val &&& m = v) := by
