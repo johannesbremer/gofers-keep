@@ -55,6 +55,22 @@ fn the_c_library_computes_what_it_should() {
     assert_eq!(run("mtest"), (Some(0), expected.into(), String::new()));
 }
 
+/// The atomic instructions of ARMv8.1 from four threads: counters by
+/// ldadd in three sizes and by a loop of cas, and set, clr, eor and swp,
+/// which give what was there. The expected line is computed from the
+/// definitions.
+#[test]
+fn newer_atomics_are_atomic() {
+    assert_eq!(
+        run("atomics"),
+        (
+            Some(0),
+            "atomics: 40000 120000 40000 64; 100 1f0 1f0 10f ab; 40000\n".into(),
+            String::new()
+        )
+    );
+}
+
 /// Exclusive loads and stores of pairs: four threads add to a counter of
 /// 128 bits, none of their additions is lost, and a store without an open
 /// pair does not go through.

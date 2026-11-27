@@ -17,7 +17,7 @@ impl XorShift {
 }
 
 /// Encodings the translator handles: (bits that are fixed, their values).
-const PATTERNS: [(u32, u32); 76] = [
+const PATTERNS: [(u32, u32); 84] = [
     (0x9F20_0400, 0x0E20_0400), // vector, three registers of the same arrangement
     (0x9F3E_0C00, 0x0E20_0800), // vector, two registers
     (0x9F3E_0C00, 0x0E30_0800), // vector, across the lanes
@@ -59,6 +59,14 @@ const PATTERNS: [(u32, u32); 76] = [
     (0x7FE0_0000, 0x1AC0_0000), // udiv, sdiv, shifts by a register
     (0x3F7F_7C00, 0x085F_7C00), // ldxr, ldaxr
     (0x3F60_7C00, 0x0800_7C00), // stxr, stlxr
+    (0x3FA0_7C00, 0x08A0_7C00), // cas in all sizes and orders
+    (0x3F20_FC00, 0x3820_0000), // ldadd
+    (0x3F20_FC00, 0x3820_1000), // ldclr
+    (0x3F20_FC00, 0x3820_2000), // ldeor
+    (0x3F20_FC00, 0x3820_3000), // ldset
+    (0x3F20_FC00, 0x3820_8000), // swp
+    (0xBFFF_0000, 0x887F_0000), // ldxp, ldaxp
+    (0xBFE0_0000, 0x8820_0000), // stxp, stlxp
     (0xFFDF_FFE0, 0xD51B_D040), // mrs, msr tpidr_el0
     (0xFFFF_FFE0, 0xD53B_00E0), // mrs dczid_el0
     (0x3F00_0000, 0x1800_0000), // ldr from a word near the code

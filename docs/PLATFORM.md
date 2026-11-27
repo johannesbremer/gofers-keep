@@ -574,6 +574,54 @@ Each step ends with a test in the repository, and none needs the next.
        start. The first needs these instructions on the checker's
        whitelist, with proofs against the engine, which models them; the
        second a file system that reads the image where it lies.
+   - Done: floating point and SIMD on the checker's whitelist, with
+     proofs, and seven more images (2026-11-27). 28 encodings more: scalar
+     floating point, moves and conversions between general and SIMD
+     registers, the integer instructions on vectors, AES, SHA-1, SHA-256,
+     SHA-512, SHA-3, polynomial multiplication, table lookup.
+     - Proven (`sfi-arm64/SfiArm64/Vector.lean`): for each, every step of
+       the engine on an accepted word leaves memory, `sp` and every
+       general-purpose register but the one the rules are told of as they
+       were, and moves on; so the engine executes every accepted word.
+       The checker's conditions are those under which the engine
+       executes the word: an instruction the engine does not model
+       (floating point on vectors, multiplications by a lane, the scalar
+       forms of vector instructions, half precision) is refused even
+       where a CPU runs it. The proofs go down the engine's semantics to a
+       condition on the fields of the word, and decide that over all their
+       values. Rust against Lean in `refinement/CheckerProof/VectorDecode.lean`.
+       Mutants: 21 for the rules, 5 for the Rust checker, all fail.
+     - The guest's SIMD registers are the machine's while translated code
+       runs. `handler_entry` moves them to the context block before the
+       handler runs and back after it. That is a write of the host into
+       the tenant's region that is no call of a gate, so the whole-run
+       theorem's assumption about the handler got a case for it
+       (`Handling.region`): a wider assumption, and the theorem still holds.
+     - Then a profile showed a quarter of a start in writing translated
+       code: each word was flushed from the instruction cache by itself.
+       It is flushed once now, before sandboxed code runs again. What was
+       emulated most went into the translator: structure loads and stores
+       (`ld1`, `st1`, `ld2r` to `ld4r`), the timer (a slot of the context
+       block the supervisor writes), the scalar forms of vector
+       instructions (through general-purpose registers), multiplications
+       by a lane (with a borrowed SIMD register), `dc zva` (eight stores).
+       Start-up of the ten images is two to three times faster than in the
+       morning.
+     - Seven more images: `perl`, `ruby`, `php`, `eclipse-temurin` (Java,
+       with `-XX:-UseCompressedClassPointers`; it needed `dc zva` and
+       multiplications by a lane), `golang` (compiling, slow), `caddy`,
+       `registry`.
+     - CRC32 on the whitelist too, with its proof. The table of jumps has
+       2048 places (it had 512), which took `go build` from 37 s to 28 s;
+       the context block ends at 64 KiB, where programs start. The
+       translator does exclusive pairs (`ldxp`, `stxp`) and the atomic
+       instructions of ARMv8.1 (`cas`, `ldadd`, `ldclr`, `ldeor`, `ldset`,
+       `swp`) with loads and stores, atomic because a container's threads
+       change turns only in the nucleus. The container's kernel ran out of
+       address space for its `mmap` with MongoDB's two processes; the
+       arena takes the space `brk` has not used when it is full.
+     - Seven more images: `mongo`, `haproxy`, `eclipse-mosquitto`, `nats`,
+       `traefik`, `tomcat`, `rabbitmq`. Twenty-four in all.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor

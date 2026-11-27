@@ -177,7 +177,7 @@ fn mmap_gives_memory_in_the_arena() {
     assert_eq!(m.mmap(&mut g, 0, PAGE, RW, 0x02), EINVAL);
     assert_eq!(m.mmap(&mut g, 0, PAGE, RW, 0x21), EINVAL);
     assert_eq!(m.mmap(&mut g, 0, 0, RW, ANON), EINVAL);
-    assert_eq!(m.mmap(&mut g, 0, HI - ARENA + 1, RW, ANON), ENOMEM);
+    assert_eq!(m.mmap(&mut g, 0, HI - LO + 1, RW, ANON), ENOMEM);
     assert_eq!(m.mmap(&mut g, 0, u64::MAX, RW, ANON), ENOMEM);
 }
 
@@ -264,6 +264,30 @@ fn brk_moves_in_its_space() {
     assert_eq!(m.brk(&mut g, ARENA + 1), LO + PAGE);
     assert_eq!(m.brk(&mut g, ARENA), ARENA);
     assert_eq!(m.mmap(&mut g, 0, PAGE, RW, ANON), ARENA);
+}
+
+/// When the arena is full, it takes the space `brk` has not used, and the
+/// break stays where it is: as on Linux, where the two meet.
+#[test]
+fn a_full_arena_takes_what_brk_has_not_used() {
+    let (mut g, mut m) = setup();
+    assert_eq!(m.brk(&mut g, LO + 3 * PAGE), LO + 3 * PAGE);
+    let a = m.mmap(&mut g, 0, HI - ARENA, RW, ANON);
+    assert_eq!(a, ARENA);
+    // Nothing is taken until the arena is full; then the rest of brk's.
+    let b = m.mmap(&mut g, 0, 2 * PAGE, RW, ANON);
+    assert_eq!(b, LO + 3 * PAGE);
+    assert!(has(&g, b) && has(&g, b + PAGE) && has(&g, LO + 2 * PAGE));
+    // The break can go down and up again, but not into the arena.
+    assert_eq!(m.brk(&mut g, LO + PAGE), LO + PAGE);
+    assert_eq!(m.brk(&mut g, LO + 3 * PAGE), LO + 3 * PAGE);
+    assert_eq!(m.brk(&mut g, LO + 4 * PAGE), LO + 3 * PAGE);
+    // What it took is the arena's: it can be unmapped and used again.
+    assert_eq!(m.munmap(&mut g, b, 2 * PAGE), 0);
+    assert!(!has(&g, b));
+    assert_eq!(m.mmap(&mut g, 0, PAGE, RW, ANON), b);
+    assert_eq!(m.mmap(&mut g, 0, (ARENA - LO) - 3 * PAGE, RW, ANON), ENOMEM);
+    assert_eq!(m.mmap(&mut g, 0, (ARENA - LO) - 4 * PAGE, RW, ANON), b + PAGE);
 }
 
 /// Memory the guest says it does not need any more is given anew where it

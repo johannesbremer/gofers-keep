@@ -1281,6 +1281,78 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         }
         return true;
     }
+    // The atomic instructions of ARMv8.1 (cas, ldadd, ldclr, ldeor, ldset,
+    // swp, in all sizes and orders). The guest's threads run one at a time
+    // and change turns only in the nucleus, so a load and a store with the
+    // operation in between are atomic. No flags are touched.
+    //
+    // cas ws, wt, [xn]: if [xn] = ws (of the size), [xn] := wt; ws := what
+    // was there.
+    if w & 0x3FA0_7C00 == 0x08A0_7C00 {
+        let size = fld(w, 30, 2);
+        let b = o.base(rn, T1);
+        o.guard(b);
+        o.emit(0x3940_0000 | size << 30 | RA << 5 | T0);
+        // x17 := (x16 ^ ws) in the size: 0 if they are the same
+        let s = o.read31(rm, R31::Zr, T1);
+        o.emit(0xCA00_0000 | s << 16 | T0 << 5 | T1);
+        if size < 3 {
+            // and x17, x17, #(the size's mask)
+            o.emit(0x9240_0000 | ((8 << size) - 1) << 10 | T1 << 5 | T1);
+        }
+        let at_branch = o.words.len();
+        o.emit(0);
+        let t = o.read31(rd, R31::Zr, T1);
+        o.emit(0x3900_0000 | size << 30 | RA << 5 | t);
+        // cbnz x17, past the store
+        let skip = (o.words.len() - at_branch) as u32;
+        o.words[at_branch] = 0xB500_0000 | skip << 5 | T1;
+        if rm != 31 {
+            let d = o.dest(rm, R31::Zr);
+            if d != T0 {
+                // mov xs, x16
+                o.emit(0xAA00_03E0 | T0 << 16 | d);
+            }
+            o.finish(rm, R31::Zr);
+        }
+        return true;
+    }
+    // ldadd, ldclr, ldeor, ldset, swp ws, wt, [xn]: wt := [xn];
+    // [xn] := [xn] op ws.
+    if w & 0x3F20_0C00 == 0x3820_0000 {
+        let (size, o3, opc) = (fld(w, 30, 2), fld(w, 15, 1), fld(w, 12, 3));
+        // The operation on x16 (what was there) and xs, into x17.
+        let op: Option<u32> = match (o3, opc) {
+            (0, 0) => Some(0x8B00_0000),
+            (0, 1) => Some(0x8A20_0000),
+            (0, 2) => Some(0xCA00_0000),
+            (0, 3) => Some(0xAA00_0000),
+            (1, 0) => Some(0xAA00_03E0),
+            _ => None,
+        };
+        if let Some(op) = op {
+            let b = o.base(rn, T1);
+            o.guard(b);
+            o.emit(0x3940_0000 | size << 30 | RA << 5 | T0);
+            let s = o.read31(rm, R31::Zr, T1);
+            if op == 0xAA00_03E0 {
+                // swp: mov x17, xs
+                o.emit(op | s << 16 | T1);
+            } else {
+                o.emit(op | s << 16 | T0 << 5 | T1);
+            }
+            o.emit(0x3900_0000 | size << 30 | RA << 5 | T1);
+            if rd != 31 {
+                let d = o.dest(rd, R31::Zr);
+                if d != T0 {
+                    // mov xt, x16
+                    o.emit(0xAA00_03E0 | T0 << 16 | d);
+                }
+                o.finish(rd, R31::Zr);
+            }
+            return true;
+        }
+    }
     // clrex: no exclusive load is open any more.
     if w & 0xFFFF_F0FF == 0xD503_305F {
         o.store_ctx(31, CTX_EXCL);

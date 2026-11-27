@@ -115,8 +115,8 @@ def expect(got: str, wanted: str) -> None:
         raise RuntimeError(f"no {wanted!r} in {got.strip()[-200:]!r}")
 
 
-def fetch(port: int) -> str:
-    with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as page:
+def fetch(port: int, path: str = "/") -> str:
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5) as page:
         return page.read().decode(errors="replace")
 
 
@@ -329,8 +329,104 @@ def registry():
         yield "a blob of 16 KiB stored and read back", time.monotonic() - start
 
 
+def mongo():
+    def shell(script: str):
+        return server.exec("mongosh", "--quiet", "--eval", script)
+
+    with Serving("mongo", ("--network", "none")) as server:
+        yield "start, until it answers `mongosh`", server.wait_for(
+            lambda: shell("db.runCommand({ping: 1}).ok")[0].strip() == "1")
+        out, s = shell("db.t.insertMany(Array.from({length: 100000}, (_, i) => ({i: i + 1}))); "
+                       "const r = db.t.aggregate([{$group: {_id: null, s: {$sum: '$i'}, n: {$sum: 1}}}])"
+                       ".toArray()[0]; print(String(r.s), r.n)")
+        expect(out, "5000050000 100000")
+        yield "100000 documents stored and summed", s
+
+
+HAPROXY = """defaults
+  mode http
+  timeout client 5s
+  timeout connect 5s
+  timeout server 5s
+frontend web
+  bind :8080
+  http-request return status 200 content-type text/plain string "haproxy works"
+"""
+
+
+def haproxy():
+    port = free_port()
+    config = f"printf '{HAPROXY}' > /tmp/h.cfg && exec haproxy -f /tmp/h.cfg"
+    with Serving("haproxy", ("--publish", f"{port}:8080"), ("sh", "-c", config)) as server:
+        yield "start, until it answers on its port", server.wait_for(lambda: "haproxy works" in fetch(port))
+        start = time.monotonic()
+        for _ in range(100):
+            expect(fetch(port), "haproxy works")
+        yield "100 requests, one after another", time.monotonic() - start
+
+
+def mosquitto():
+    with Serving("mosquitto", ("--network", "none")) as server:
+        yield "start, until it answers on its port", server.wait_for(
+            lambda: "mosquitto" in server.said())
+        out, s = server.exec("sh", "-c", "mosquitto_sub -t t -C 1 -W 20 & sleep 1; "
+                             "mosquitto_pub -t t -m 'a message'; wait")
+        expect(out, "a message")
+        yield "a message published and received", s
+
+
+def nats():
+    port = free_port()
+
+    def talk() -> bytes:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+            got = b""
+            s.sendall(b"CONNECT {}\r\nSUB t 1\r\nPUB t 9\r\na message\r\nPING\r\n")
+            while b"PONG" not in got:
+                more = s.recv(4096)
+                if not more:
+                    break
+                got += more
+            return got
+
+    with Serving("nats", ("--publish", f"{port}:4222")) as server:
+        yield "start, until it answers on its port", server.wait_for(lambda: b"MSG t 1 9" in talk())
+        start = time.monotonic()
+        for _ in range(100):
+            if b"MSG t 1 9\r\na message" not in talk():
+                raise RuntimeError("a message did not come back")
+        yield "100 connections, each with a message to itself", time.monotonic() - start
+
+
+def traefik():
+    port = free_port()
+    with Serving("traefik", ("--publish", f"{port}:8082"),
+                 ("traefik", "--ping=true", "--entrypoints.ping.address=:8082",
+                  "--ping.entrypoint=ping")) as server:
+        yield "start, until it answers on its port", server.wait_for(lambda: "OK" in fetch(port, "/ping"))
+
+
+def tomcat():
+    port = free_port()
+    options = ("--publish", f"{port}:8080", "--env", "JAVA_TOOL_OPTIONS=-XX:-UseCompressedClassPointers")
+    page = "mkdir -p webapps/ROOT && echo 'Tomcat works' > webapps/ROOT/index.html && exec catalina.sh run"
+    with Serving("tomcat", options, ("sh", "-c", page)) as server:
+        yield "start, until it answers on its port", server.wait_for(lambda: "Tomcat works" in fetch(port))
+        start = time.monotonic()
+        for _ in range(100):
+            expect(fetch(port), "Tomcat works")
+        yield "100 requests for its page, one after another", time.monotonic() - start
+
+
+def rabbitmq():
+    with Serving("rabbitmq", ("--network", "none")) as server:
+        yield "start, until it answers `rabbitmq-diagnostics ping`", server.wait_for(
+            lambda: "succeeded" in server.exec("rabbitmq-diagnostics", "ping")[0], limit=300)
+
+
 CHECKS = [ubuntu, debian, nginx, httpd, redis, memcached, postgres, mariadb, python, node,
-          perl, ruby, php, java, golang, caddy, registry]
+          perl, ruby, php, java, golang, caddy, registry, mongo, haproxy, mosquitto, nats, traefik,
+          tomcat, rabbitmq]
 
 
 def main() -> int:

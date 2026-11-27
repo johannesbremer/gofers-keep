@@ -184,6 +184,48 @@
           digest = "sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373";
           hash = "sha256-n4MV33oOCMHgtDqqc5PiV/HNGY1Wc1aUgW0gvWynzFA=";
         };
+        haproxy = {
+          name = "haproxy";
+          tag = "3.0";
+          digest = "sha256:611d93bd5888f044fdceb334a11c5db6f555058f8775b90ef575b5e3a0cc9514";
+          hash = "sha256-3zWeDcSFMaO7jt0N9ZDktlo92EC4sZPpmDG/KmiPelI=";
+        };
+        mosquitto = {
+          name = "eclipse-mosquitto";
+          tag = "2";
+          digest = "sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4";
+          hash = "sha256-8MEkGXVlkDW81eObK04MAC+ND+Hx52389UOgn9+2vuI=";
+        };
+        nats = {
+          name = "nats";
+          tag = "2";
+          digest = "sha256:4b83414183aa5fb87cd164962c47eaffd214e84668dc4fa4f1d4c44a3e765ee8";
+          hash = "sha256-KPcH8Hd6sQ9NIuDZvlTYHcC5BWaR+LRFJ/p3jhtZMxE=";
+        };
+        traefik = {
+          name = "traefik";
+          tag = "3";
+          digest = "sha256:00c9734983e74ae35a1fc18eaee9e9da13f3dde95c4e45b3b8c3b60e0dbd2d17";
+          hash = "sha256-QEKwmxBWkorozQTDSGdU7n7Ba1FVTrhsIUIk/qXRkrk=";
+        };
+        rabbitmq = {
+          name = "rabbitmq";
+          tag = "3";
+          digest = "sha256:87178a0ee3e2f52980ba356d38646ed1056705ff2d5ff281f8965456eaa0c1e3";
+          hash = "sha256-MhonEETVXhoXBiN0gY+mrye4YdE4g4T8TLjkYw4mi6E=";
+        };
+        mongo = {
+          name = "mongo";
+          tag = "7";
+          digest = "sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1";
+          hash = "sha256-/SX1tJs+Vne1fcwYMZSmZohAsX1Rftuw9zwqsGjfAs8=";
+        };
+        tomcat = {
+          name = "tomcat";
+          tag = "10-jre21";
+          digest = "sha256:465ea45da84a7414252f3b85b1aeda06e3cc09d506a9fc9f79c890dbb9d81acc";
+          hash = "sha256-N0rt4gfPgWJIGWl92gUz5CDZSkpddZa8YxDVACgChDs=";
+        };
       };
     in
     {

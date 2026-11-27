@@ -1,37 +1,60 @@
 # Images that many people run
 
-What `keep` does with ten of Docker's own official images, unchanged, each
+What `keep` does with twenty-four of Docker's own official images, unchanged, each
 pinned by its digest in `flake.nix` (`image-NAME`). `tools/images.py`
 starts each one, has it do what it is for, and prints the table below.
 Nothing in it reaches out: a container has no network, or one port of
 this machine's loopback.
 
 The times are from one run on an Apple M-series MacBook, release build,
-on 2026-11-27, after floating point and SIMD went onto the whitelist. A time for a command includes starting `keep`, unpacking
+on 2026-11-27, after floating point and SIMD went onto the whitelist,
+with a suite of mutants running beside it. A time for a command includes starting `keep`, unpacking
 the image into memory and starting the container's kernel. A time for a
 server that is asked something while it runs does not.
 
 | Image | What it did | Seconds |
 |---|---|---|
 | `ubuntu:24.04` | a shell script | 0.25 |
-| `debian:bookworm-slim` | a shell script that lists the packages | 0.29 |
-| `nginx:stable` | start, until it answers on its port | 0.65 |
-| `nginx:stable` | 100 requests for its page, one after another | 0.31 |
-| `httpd:2.4` | start, until it answers on its port | 0.47 |
-| `httpd:2.4` | 100 requests for its page, one after another | 0.31 |
-| `redis:7` | start, until it answers `redis-cli ping` | 0.40 |
-| `redis:7` | 100000 increments in one script | 0.52 |
+| `debian:bookworm-slim` | a shell script that lists the packages | 0.27 |
+| `nginx:stable` | start, until it answers on its port | 0.57 |
+| `nginx:stable` | 100 requests for its page, one after another | 0.23 |
+| `httpd:2.4` | start, until it answers on its port | 0.42 |
+| `httpd:2.4` | 100 requests for its page, one after another | 0.27 |
+| `redis:7` | start, until it answers `redis-cli ping` | 0.39 |
+| `redis:7` | 100000 increments in one script | 0.42 |
 | `memcached:1.6` | start, until it answers on its port | 0.26 |
-| `memcached:1.6` | 100 values stored and read back | 0.27 |
-| `postgres:16` | start, with a new database set up | 2.71 |
-| `postgres:16` | a table of 100000 rows made and summed | 0.48 |
-| `mariadb:11` | start, with a new database set up | 8.02 |
-| `mariadb:11` | a table of 100000 rows made and summed | 0.65 |
-| `python:3.12-slim` | `print('hello')` | 0.38 |
-| `python:3.12-slim` | sqlite, threads, json, sha256 and crc32 in one script | 0.67 |
-| `python:3.12-slim` | a loop of a million steps | 0.49 |
-| `node:22-slim` | `console.log('hello')` | 0.55 |
-| `node:22-slim` | a loop of three million steps, JSON and sha256 | 0.64 |
+| `memcached:1.6` | 100 values stored and read back | 0.23 |
+| `postgres:16` | start, with a new database set up | 2.77 |
+| `postgres:16` | a table of 100000 rows made and summed | 0.33 |
+| `mariadb:11` | start, with a new database set up | 10.50 |
+| `mariadb:11` | a table of 100000 rows made and summed | 0.66 |
+| `python:3.12-slim` | `print('hello')` | 0.36 |
+| `python:3.12-slim` | sqlite, threads, json, sha256 and crc32 in one script | 0.62 |
+| `python:3.12-slim` | a loop of a million steps | 0.48 |
+| `node:22-slim` | `console.log('hello')` | 0.52 |
+| `node:22-slim` | a loop of three million steps, JSON and sha256 | 0.62 |
+| `perl:5.40-slim` | a hash of 200000 sums, sqrt and sort | 0.43 |
+| `ruby:3.3-slim` | a hash of 200000 sums, sqrt and sort | 0.67 |
+| `php:8.3-cli` | an array of 200000 sums, json and sha256 | 0.62 |
+| `eclipse-temurin:21-jre` | `java -version` | 0.78 |
+| `eclipse-temurin:21-jre` | a key pair of elliptic curves and its certificate, made and listed | 4.75 |
+| `golang:1.23-alpine` | a program compiled with its libraries, from nothing, and run | 29.80 |
+| `caddy:2` | start, until it answers on its port | 0.40 |
+| `caddy:2` | 100 requests for its page, one after another | 0.27 |
+| `registry:2` | start, until it answers on its port | 0.25 |
+| `registry:2` | a blob of 16 KiB stored and read back | 0.03 |
+| `mongo:7` | start, until it answers `mongosh` | 3.23 |
+| `mongo:7` | 100000 documents stored and summed | 3.46 |
+| `haproxy:3.0` | start, until it answers on its port | 0.38 |
+| `haproxy:3.0` | 100 requests, one after another | 0.22 |
+| `eclipse-mosquitto:2` | start, until it answers on its port | 0.22 |
+| `eclipse-mosquitto:2` | a message published and received | 1.05 |
+| `nats:2` | start, until it answers on its port | 0.25 |
+| `nats:2` | 100 connections, each with a message to itself | 0.27 |
+| `traefik:3` | start, until it answers on its port | 1.40 |
+| `tomcat:10-jre21` | start, until it answers on its port | 6.33 |
+| `tomcat:10-jre21` | 100 requests for its page, one after another | 0.58 |
+| `rabbitmq:3` | start, until it answers `rabbitmq-diagnostics ping` | 8.17 |
 
 The same checks earlier the same day, when every floating-point and SIMD
 instruction was emulated and code was written to the code cache a word at
@@ -54,9 +77,21 @@ Node's, 5.23 s and 14.18 s for setting up Postgres and MariaDB.
   emulates, as far as the programs tried so far came to them; a program
   that comes to another ends with "an application came to instruction
   ..., which is not translated yet". `tools/image_code.py` and
-  `tools/coverage` list them for an image without running it. The guest
-  is still told that the CPU has no AES and no SHA, so libraries take
-  their own code for them.
+  `tools/coverage` list them for an image without running it. A
+  container is told that the CPU has AES, SHA and polynomial
+  multiplication, and libraries for cryptography take them: SHA-256 over
+  10 MB takes 5 ms in Python, where its own code took 169 ms, and Node's
+  AES-GCM over 1 MiB 91 ms where it took 201 ms. Both agree with
+  published test vectors.
+- **Java needs one option.** The JVM puts the data of its classes where
+  32-bit offsets reach it, and finds no room for that within the 4 GiB of
+  a process; `JAVA_TOOL_OPTIONS=-XX:-UseCompressedClassPointers` turns
+  that off, as the tool does.
+- **Compiling is slow.** `go run` of a small program, which compiles the
+  runtime and the libraries it uses with an empty cache, takes 30 s, about
+  eight times what it takes natively: two thirds of it in translated code, a
+  third in entering the nucleus. The Java check spends its time in the
+  JIT's code, which is translated anew whenever the JIT writes it.
 - **The whole image is unpacked into memory at every start.** That is
   most of a start: `ubuntu:24.04`, 100 MB, takes half a second to run a
   shell script, and `alpine` a third of that. It also counts against a
@@ -98,3 +133,17 @@ through general-purpose registers and a slot of the context block now.
 What the whole-run theorem assumes of the handler grew by one case: it
 may change bytes of a sandbox's region by itself (`Handling.region`), as
 the move of the SIMD registers does.
+
+Seven more images came after that: `mongo` stopped at `cas`, the
+compare-and-swap of ARMv8.1, which MongoDB is compiled to use; the
+translator now does it and the rest of those atomic instructions
+(`ldadd`, `ldclr`, `ldeor`, `ldset`, `swp`) with a load and a store, which
+is atomic because a container's threads take turns only in the nucleus
+(`guest/musl/atomics.c` checks them from four threads). Then `mongod`
+and `mongosh` ended with a segmentation fault as soon as one talked to
+the other: the container's kernel maps all of its applications' memory
+into its own region, and its `mmap` had run out of room while a quarter
+of the region, kept for `brk`, lay unused. The arena for `mmap` now takes
+what `brk` has not used when it is full, as on Linux, where the two share
+one space. `haproxy`, `eclipse-mosquitto`, `nats`, `traefik`, `tomcat`
+(with the same option as Java) and `rabbitmq` worked without a change.

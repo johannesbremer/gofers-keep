@@ -370,8 +370,10 @@ impl Supervisor {
         if !gate.write(slot(0), result) {
             return Err(Stop::Denied);
         }
+        // In the trace: the sandbox, where the application was, and for a
+        // fault where and how it touched memory.
         if let Some(trace) = &mut self.trace {
-            trace.push((SWITCH, [k as u64, inside.context, inside.state, 0], result));
+            trace.push((SWITCH, [k as u64, app_pc, addr, access], result));
         }
         let t = self.threads.current();
         t.space = 0;

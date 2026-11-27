@@ -183,21 +183,27 @@ impl Memory {
     /// Where a mapping of `len` bytes goes: the guest's fixed address, or
     /// free pages of the supervisor's choice. The first page and how many,
     /// or the error for the guest.
-    fn place(&self, addr: u64, len: u64, flags: u64) -> Result<(usize, usize), u64> {
+    fn place(&mut self, addr: u64, len: u64, flags: u64) -> Result<(usize, usize), u64> {
         if len == 0 {
             return Err(err(EINVAL));
         }
-        let Some(n) = len
-            .checked_next_multiple_of(self.page)
-            .map(|l| l / self.page)
-            .filter(|n| *n <= self.pages.len() as u64)
-        else {
+        let Some(n) = len.checked_next_multiple_of(self.page).map(|l| l / self.page) else {
             return Err(err(ENOMEM));
         };
-        let n = n as usize;
         if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) == 0 {
-            return self.find(n).map(|lo| (lo, n)).ok_or(err(ENOMEM));
+            if let Some(lo) = usize::try_from(n).ok().and_then(|n| self.find(n)) {
+                return Ok((lo, n as usize));
+            }
+            // The arena is full: it takes what `brk` has not used.
+            self.take_brk_space();
+            return usize::try_from(n)
+                .ok()
+                .and_then(|n| self.find(n).map(|lo| (lo, n)))
+                .ok_or(err(ENOMEM));
         }
+        let Some(n) = usize::try_from(n).ok().filter(|n| *n <= self.pages.len()) else {
+            return Err(err(ENOMEM));
+        };
         // Linux says of an address that is not a page's: not valid, if
         // it lies in the address space, and no memory, if beyond it.
         // gVisor finds the size of the address space that way.
@@ -211,6 +217,24 @@ impl Memory {
             return Err(err(EEXIST));
         }
         Ok((lo, n))
+    }
+
+    /// The arena grows down to the break, and the break stays where it
+    /// is. As on Linux, where the two share one space: a program whose
+    /// `mmap` has filled the rest can no longer move its break up, and its
+    /// `malloc` asks `mmap` instead. Some programs need little of `brk` and
+    /// much of `mmap`, a container's kernel most of all: it maps all the
+    /// memory of its applications into its own space.
+    fn take_brk_space(&mut self) {
+        let top = self.brk.next_multiple_of(self.page).max(self.brk_lo);
+        if top >= self.arena {
+            return;
+        }
+        let more = ((self.arena - top) / self.page) as usize;
+        self.pages.splice(0..0, core::iter::repeat_n(Page::Free, more));
+        self.arena -= more as u64 * self.page;
+        self.brk_hi = self.arena;
+        self.next = 0;
     }
 
     /// Pages have been taken: move the start of the search for free ones.
