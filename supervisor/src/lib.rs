@@ -43,7 +43,7 @@ pub use loader::{Loaded, load};
 pub use memory::Memory;
 use space::{Space, read_u32};
 use threads::{Threads, Wait};
-use translator::{CTX_CLOCK, CTX_KIND, CTX_PC, CTX_SP, slot};
+use translator::{CTX_CLOCK, CTX_FUEL, CTX_KIND, CTX_PC, CTX_SP, slot};
 
 /// The sandboxes of one container, as the supervisor reaches them. The
 /// first one, number 0, is the program's own. A kernel in the sandbox asks
@@ -120,6 +120,9 @@ pub struct Supervisor {
     /// How often each instruction word was emulated, if that is to be
     /// counted: for whoever looks after the translator.
     pub emulated_counts: Option<alloc::collections::BTreeMap<u32, u64>>,
+    /// How often the nucleus was entered, and what for: for whoever looks
+    /// for where the time goes.
+    pub counts: Counts,
     /// The guest's threads, and its time.
     threads: Threads,
     /// What the guest asked to be done on each signal: handler, flags,
@@ -272,6 +275,7 @@ impl Supervisor {
             missing: alloc::vec::Vec::new(),
             untranslated: alloc::vec::Vec::new(),
             emulated_counts: None,
+            counts: Counts::default(),
             threads: Threads::new(),
             actions: alloc::vec![[0; 4]; 65],
             random: 0x9E37_79B9_7F4A_7C15,
@@ -1239,6 +1243,14 @@ impl Supervisor {
         self.threads.real = Some(start.saturating_sub(self.threads.clock));
     }
 
+    /// How many blocks were translated in all sandboxes, and how many
+    /// were dropped one by one because their code changed.
+    pub fn blocks(&self) -> (u64, u64) {
+        self.spaces
+            .iter()
+            .fold((0, 0), |(m, d), s| (m + s.made, d + s.dropped))
+    }
+
     /// What the guest's threads are doing, one line each, and the time.
     pub fn threads_report(&self) -> alloc::vec::Vec<alloc::string::String> {
         let mut lines = self.threads.describe();
@@ -1296,6 +1308,15 @@ impl Supervisor {
         // both, so they can be anything.
         let kind = gate.read(CTX_KIND).ok_or(Stop::Denied)?;
         let mut pc = gate.read(CTX_PC).ok_or(Stop::Denied)?;
+        // How long it ran since it was last here, in the jumps that
+        // translated code counts. The count is the sandbox's to write,
+        // like all of the context block: a wrong one misleads the
+        // scheduler about the sandbox's own threads.
+        let left = gate.read(CTX_FUEL).ok_or(Stop::Denied)?;
+        self.threads.ran(space::FUEL.saturating_sub(left));
+        self.counts.note(k, kind, left == 0, || {
+            self.spaces.get(k).is_some_and(|s| s.translated(pc))
+        });
         // Anything but finding the next block may need the time.
         if kind != 1 {
             self.threads.refresh(boxes);
@@ -1404,6 +1425,38 @@ impl Supervisor {
             let target = self.spaces[0].continue_at(gate, pc)?;
             gate.write(CTX_CLOCK, self.threads.clock);
             return Ok(Go { sandbox: 0, target });
+        }
+    }
+}
+
+/// Counts of the entries into the nucleus.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Counts {
+    /// System calls of the first sandbox's program, and of applications.
+    pub syscalls: [u64; 2],
+    /// A thread had made as many jumps as it makes in one go.
+    pub fuel: [u64; 2],
+    /// A jump to a block that is there, but that the jump did not find by
+    /// itself.
+    pub found: [u64; 2],
+    /// A jump to code that has no block yet.
+    pub new: [u64; 2],
+    /// Instructions to emulate.
+    pub emulated: [u64; 2],
+    /// Faults in translated code, and words that are not translated.
+    pub faults: [u64; 2],
+}
+
+impl Counts {
+    fn note(&mut self, space: usize, kind: u64, no_fuel: bool, there: impl Fn() -> bool) {
+        let i = usize::from(space != 0);
+        match kind {
+            0 => self.syscalls[i] += 1,
+            1 if no_fuel => self.fuel[i] += 1,
+            1 if there() => self.found[i] += 1,
+            1 => self.new[i] += 1,
+            3 => self.emulated[i] += 1,
+            _ => self.faults[i] += 1,
         }
     }
 }

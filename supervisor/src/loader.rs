@@ -105,7 +105,7 @@ pub fn load<H: Host>(
         page,
         mapped: BTreeSet::new(),
     };
-    // The context block and the table of jumps, the program, the stack.
+    // The context block, the program, the stack.
     pages.map(gate, CTX, CTX_END - CTX).ok_or_else(no_memory)?;
     // mov x8, #139; svc #0
     let sigreturn: [u32; 2] = [0xD280_1168, 0xD400_0001];

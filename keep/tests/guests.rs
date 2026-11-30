@@ -351,7 +351,7 @@ fn a_store_far_outside_stays_in_the_region_and_faults() {
     let (code, out, err) = run("fault");
     assert_eq!((code, out.as_str()), (Some(139), ""));
     assert!(
-        err.contains("touched memory it does not have (address 0xfffff000)"),
+        err.contains("touched memory it does not have (address 0xf0000000)"),
         "{err}"
     );
 }

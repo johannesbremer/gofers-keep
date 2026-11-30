@@ -22,7 +22,7 @@ use crate::{File, Sandboxes, Stop, Supervisor, emulate};
 use alloc::boxed::Box;
 use checker::DATA_SIZE;
 use checker::gate::Host;
-use translator::{CTX, CTX_END, CTX_EXCL, slot};
+use translator::{CTX, CTX_END, CTX_EXCL, JUMPS, slot};
 
 /// `space_new()`: a sandbox for an address space. Returns its number.
 pub const SPACE_NEW: u64 = 0x4B00;
@@ -81,6 +81,9 @@ const V: usize = 34;
 /// The lowest address a kernel can map in an application's space. Below
 /// it is the context block of the sandbox.
 pub const LOW: u64 = 0x10000;
+/// Where what it can map ends. From there on is the sandbox's table of
+/// jumps.
+pub const HIGH: u64 = JUMPS;
 
 /// How many sandboxes there can be.
 const MAX_SPACES: usize = 64;
@@ -179,10 +182,10 @@ impl Supervisor {
         let mut space = Space::new(&layout, gate)?;
         // Code is translated only from what the kernel maps as code.
         space.executable = Some(Ranges::default());
-        // Memory for the context block and the table of jumps, which are
-        // the supervisor's: the pages they lie on, up to 64 KiB. The
-        // addresses before them stay without memory, so that a null
-        // pointer faults in an application too.
+        // Memory for the context block, which is the supervisor's: the
+        // pages it lies on, up to 64 KiB. The addresses before them stay
+        // without memory, so that a null pointer faults in an application
+        // too. The table of jumps gets its memory when it is first used.
         if !gate.map(CTX, CTX_END - CTX) {
             return Err(Stop::Denied);
         }
@@ -220,7 +223,7 @@ impl Supervisor {
         let Some(k) = self.app(id) else {
             return err(EINVAL);
         };
-        let Some(end) = addr.checked_add(len).filter(|e| *e <= DATA_SIZE) else {
+        let Some(end) = addr.checked_add(len).filter(|e| *e <= HIGH) else {
             return err(EINVAL);
         };
         if addr < LOW || access & (READ | WRITE | EXEC) == 0 {
@@ -257,7 +260,7 @@ impl Supervisor {
         let Some(k) = self.app(id) else {
             return err(EINVAL);
         };
-        let Some(end) = addr.checked_add(len).filter(|e| *e <= DATA_SIZE) else {
+        let Some(end) = addr.checked_add(len).filter(|e| *e <= HIGH) else {
             return err(EINVAL);
         };
         let Some(gate) = boxes.gate(k) else {

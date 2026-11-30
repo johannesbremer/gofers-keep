@@ -461,6 +461,23 @@ fn main() {
             keep::host::memory_used()
         );
     }
+    // `KEEP_COUNTS=1` says how often the nucleus was entered, and what for:
+    // by the program in the first sandbox, and by its applications.
+    if std::env::var_os("KEEP_COUNTS").is_some() {
+        let c = keep.counts();
+        for (what, n) in [
+            ("system calls", c.syscalls),
+            ("turns that ran out", c.fuel),
+            ("jumps to a block that was there", c.found),
+            ("jumps to code with no block yet", c.new),
+            ("instructions to emulate", c.emulated),
+            ("faults", c.faults),
+        ] {
+            eprintln!("keep: entries for {what}: {} and {}", n[0], n[1]);
+        }
+        let (made, dropped) = keep.blocks();
+        eprintln!("keep: {made} blocks translated, {dropped} dropped because their code changed");
+    }
     if let Some(n) = emulated {
         for (w, count) in keep.emulated().into_iter().take(n) {
             eprintln!("keep: emulated {w:#010x} {count} times");

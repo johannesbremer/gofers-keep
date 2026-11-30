@@ -110,11 +110,15 @@ pub const CTX_FLAGS: u64 = CTX + 8 * 36;
 /// supervisor makes it 0 when another thread gets its turn or a signal
 /// handler is called, and the store then does not go through.
 pub const CTX_EXCL: u64 = CTX + 8 * 37;
-/// Guest address of the slot that counts down the blocks a thread runs
+/// Guest address of the slot that counts down the jumps a thread makes
 /// before it comes back to the nucleus by itself. Blocks jump to each
-/// other without the nucleus; every block takes one off this count first,
-/// and at 0 it enters the nucleus, so that no thread runs for ever while
-/// another waits. The supervisor fills it up at every entry.
+/// other without the nucleus. A jump to the address of the jumping
+/// instruction or to a lower one, and every jump through a register,
+/// takes one off this count first, and at 0 it enters the nucleus, so
+/// that no thread runs for ever while another waits: code that jumps
+/// only forward, to addresses that are in the code, comes to an end. The
+/// supervisor fills the count up at every entry, and reads from what is
+/// left how many such jumps the thread made.
 pub const CTX_FUEL: u64 = CTX + 8 * 38;
 /// Guest address of the guest's clock, in nanoseconds: what the timer's
 /// count reads (`mrs xt, cntvct_el0`). The supervisor writes it at every
@@ -124,23 +128,33 @@ pub const CTX_CLOCK: u64 = CTX + 8 * 39;
 /// that it borrows within one guest instruction.
 pub const CTX_SPILL: u64 = CTX + 8 * 40;
 /// Guest address of the table of jumps: for guest addresses that code
-/// jumped to through a register, where their blocks are. 2048 entries of
+/// jumped to through a register, where their blocks are. 65536 entries of
 /// two numbers: a guest address, and its block as the index of the
 /// block's first word in the code cache. An entry is at the place that
-/// bits 2 to 12 of its guest address give ([`jump_slot`]).
+/// bits 2 to 17 of its guest address give ([`jump_slot`]). An entry of
+/// zeros is for no block, except the first, which is where the guest
+/// address 0 has its place: fresh memory is an empty table once the first
+/// entry says [`NO_JUMP`].
 ///
 /// Translated code looks here before it enters the nucleus for a jump
-/// through a register. The supervisor writes the table, on the two pages
-/// after the context block's, below 64 KiB, where a program has no memory
-/// of its own (Linux's lowest address for one). Like the context block it
-/// is the guest's own memory: what a guest writes there sends its own
-/// jumps astray, to other blocks of its own code cache, which it could
+/// through a register. The supervisor writes the table, in the last
+/// megabyte of the region, which the supervisor gives to no program and
+/// to no kernel in the sandbox for its applications. Like the context
+/// block it is the guest's own memory: what a guest writes there sends its
+/// own jumps astray, to other blocks of its own code cache, which it could
 /// reach anyway.
-pub const JUMPS: u64 = 0x8000;
+///
+/// A program with many places that it comes back to, such as a Java
+/// machine, has that many addresses it jumps to through a register. With
+/// 2048 entries, as the table had at first, most of its jumps found
+/// another address at their place and entered the nucleus.
+pub const JUMPS: u64 = 0xFFF0_0000;
 /// How many entries the table of jumps has.
-pub const JUMP_SLOTS: u64 = 2048;
-/// Where the memory of the context block and the table of jumps ends, and
-/// a program's own may begin.
+pub const JUMP_SLOTS: u64 = 1 << 16;
+/// How many bytes it has.
+pub const JUMPS_SIZE: u64 = 16 * JUMP_SLOTS;
+/// Where the memory of the context block ends, and a program's own may
+/// begin.
 pub const CTX_END: u64 = 0x1_0000;
 /// The guest address in an entry of the table of jumps that stands for no
 /// block. No block starts at it: it is no multiple of 4.
@@ -149,7 +163,7 @@ pub const NO_JUMP: u64 = 2;
 /// Guest address of the entry of the table of jumps for the guest address
 /// `pc`.
 pub const fn jump_slot(pc: u64) -> u64 {
-    JUMPS + ((pc & 0x1FFC) << 2)
+    JUMPS + ((pc & 0x3_FFFC) << 2)
 }
 /// Guest address of the SIMD and floating-point registers `v0` to `v31`,
 /// 16 bytes each.
@@ -495,10 +509,36 @@ impl Out {
         self.probe(scale.min(3), if scale == 4 { off + 8 } else { off });
     }
 
-    /// Leave the block: continue at guest address `g`.
-    fn exit_to(&mut self, g: u64) {
-        self.exits.push((self.words.len() as u32, g));
+    /// Leave the block from the instruction at guest address `from`:
+    /// continue at guest address `g`. One word of this, which is noted in
+    /// `exits`, enters the nucleus for it until the supervisor makes it a
+    /// jump to the block for `g`. A jump that does not go forward is
+    /// counted first.
+    fn exit_to(&mut self, g: u64, from: u64) {
+        if g > from {
+            self.exits.push((self.words.len() as u32, g));
+            self.leave_to(g);
+            return;
+        }
+        // cbnz x16, the word that is noted; the way into the nucleus; and
+        // the word: a jump back to that way.
+        self.count_jump();
+        let branch = self.words.len();
+        self.emit(0);
         self.leave_to(g);
+        let word = self.words.len();
+        self.words[branch] = 0xB500_0000 | ((word - branch) as u32) << 5 | T0;
+        self.exits.push((word as u32, g));
+        self.emit(0x1400_0000 | ((branch + 1).wrapping_sub(word) as u32 & 0x03FF_FFFF));
+    }
+
+    /// Take one off the count in [`CTX_FUEL`], and leave what remains in
+    /// x16. `ldr x16, fuel; sub x16, x16, #1; str x16, fuel`: no flag
+    /// changes.
+    fn count_jump(&mut self) {
+        self.load_ctx(T0, CTX_FUEL);
+        self.emit(0xD100_0400 | T0 << 5 | T0);
+        self.store_ctx(T0, CTX_FUEL);
     }
 
     /// Enter the nucleus to go on at guest address `g`, and never any
@@ -611,9 +651,6 @@ pub fn translate(
 }
 
 /// As [`translate`], with what the supervisor needs to know of the block.
-///
-/// The block starts by taking one off the count in [`CTX_FUEL`], and
-/// enters the nucleus to go on at `pc` itself if that leaves nothing.
 pub fn translate_block(
     read: &mut dyn FnMut(u64) -> Option<u32>,
     pc: u64,
@@ -621,20 +658,12 @@ pub fn translate_block(
     entries: &Entries,
 ) -> Block {
     let mut o = Out {
-        exits: Vec::new(),
-        words: Vec::new(),
+        exits: Vec::with_capacity(2),
+        words: Vec::with_capacity(8 * MAX_BLOCK),
         at,
         entries: *entries,
     };
-    // ldr x16, fuel; sub x16, x16, #1; str x16, fuel; cbnz x16, on
-    o.load_ctx(T0, CTX_FUEL);
-    o.emit(0xD100_0400 | T0 << 5 | T0);
-    o.store_ctx(T0, CTX_FUEL);
-    let branch = o.words.len();
-    o.emit(0);
-    o.leave_to(pc);
-    o.words[branch] = 0xB500_0000 | ((o.words.len() - branch) as u32) << 5 | T0;
-    let mut starts = Vec::new();
+    let mut starts = Vec::with_capacity(MAX_BLOCK);
     let mut pc = pc;
     let done = |o: Out, starts: Vec<u32>| Block {
         words: o.words,
@@ -659,7 +688,7 @@ pub fn translate_block(
         }
         pc = pc.wrapping_add(4);
     }
-    o.exit_to(pc);
+    o.exit_to(pc, pc.wrapping_sub(4));
     done(o, starts)
 }
 
@@ -1489,7 +1518,7 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
             o.mov_imm(T0, pc.wrapping_add(4));
             o.store_ctx(T0, slot(30));
         }
-        o.exit_to(target);
+        o.exit_to(target, pc);
         return false;
     }
     // tbz, tbnz xt, #bit, label
@@ -1498,10 +1527,10 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         let t = o.read31(rd, R31::Zr, T0);
         let at_branch = o.words.len();
         o.emit(0);
-        o.exit_to(pc.wrapping_add(4));
+        o.exit_to(pc.wrapping_add(4), pc);
         let taken = (o.words.len() - at_branch) as u32;
         o.words[at_branch] = with_fld(with_fld(w, 0, 5, t), 5, 14, taken);
-        o.exit_to(target);
+        o.exit_to(target, pc);
         return false;
     }
     // b.cond label; cbz, cbnz xt, label
@@ -1516,10 +1545,10 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         }
         let at_branch = o.words.len();
         o.emit(0);
-        o.exit_to(pc.wrapping_add(4));
+        o.exit_to(pc.wrapping_add(4), pc);
         let taken = (o.words.len() - at_branch) as u32;
         o.words[at_branch] = with_fld(branch, 5, 19, taken);
-        o.exit_to(target);
+        o.exit_to(target, pc);
         return false;
     }
     // br, blr xn; ret
@@ -1530,14 +1559,19 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
             o.mov_imm(T0, pc.wrapping_add(4));
             o.store_ctx(T0, slot(30));
         }
+        // The jump is counted: with nothing left of the count, it enters
+        // the nucleus. cbz x16, the last word of this
+        o.count_jump();
+        let branch = o.words.len();
+        o.emit(0);
         // Where to is known only now. Look in the table of jumps: if the
         // entry for the address is for this address, jump to its block,
         // and enter the nucleus otherwise. No flags are touched.
         o.load_ctx(T0, CTX_PC);
-        // and w17, w16, #0x1ffc; lsl w17, w17, #2; add w17, w17, #8, lsl #12
-        o.emit(0x121E_2800 | T0 << 5 | T1);
+        // and w17, w16, #0x3fffc; lsl w17, w17, #2; orr w17, w17, #0xfff00000
+        o.emit(0x121E_3C00 | T0 << 5 | T1);
         o.emit(0x531E_7400 | T1 << 5 | T1);
-        o.emit(0x1140_0000 | ((JUMPS >> 12) as u32) << 10 | T1 << 5 | T1);
+        o.emit(0x320C_2C00 | T1 << 5 | T1);
         o.guard(T1);
         // ldr x17, [x26]; eor x17, x17, x16; cbnz x17, to the nucleus
         o.emit(0xF940_0000 | RA << 5 | T1);
@@ -1547,6 +1581,7 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         o.emit(0xF940_0400 | RA << 5 | T1);
         o.emit(0x8B20_4800 | T1 << 16 | RC << 5 | RT);
         o.emit(0xD61F_0000 | RT << 5);
+        o.words[branch] = 0xB400_0000 | ((o.words.len() - branch) as u32) << 5 | T0;
         o.b(o.entries.resolve);
         return false;
     }

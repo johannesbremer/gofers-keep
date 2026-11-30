@@ -77,10 +77,12 @@ const (
 )
 
 // An application's address space is a region of 4 GiB. The first 64 KiB
-// are the nucleus's.
+// are the nucleus's, and the last megabyte is the supervisor's, for its
+// table of jumps.
 const (
+	regionSize     = 1 << 32
 	minUserAddress = 0x10000
-	maxUserAddress = 1 << 32
+	maxUserAddress = regionSize - 1<<20
 )
 
 // state is the block of registers that a switch passes to the supervisor
@@ -112,7 +114,7 @@ type Keep struct {
 
 // New returns the platform.
 func New() *Keep {
-	arch.ConfigureAddressSpace(maxUserAddress)
+	arch.ConfigureAddressSpace(regionSize)
 	return &Keep{}
 }
 

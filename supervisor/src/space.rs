@@ -9,7 +9,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use checker::gate::{Gate, Host};
 use checker::{DATA_SIZE, Layout};
-use translator::{CTX_FUEL, CTX_NEXT, Entries, JUMP_SLOTS, JUMPS, NO_JUMP, jump_slot};
+use translator::{CTX_FUEL, CTX_NEXT, Entries, JUMPS, JUMPS_SIZE, NO_JUMP, jump_slot};
 
 /// A block of translated code.
 struct Span {
@@ -67,9 +67,12 @@ impl Ranges {
     }
 }
 
-/// How many blocks a thread runs before it comes back to the nucleus by
-/// itself: blocks jump to each other without it.
-const FUEL: u64 = 256;
+/// How many jumps that translated code counts a thread makes before it
+/// comes back to the nucleus by itself: blocks jump to each other without
+/// it, and count the jumps that do not go forward and the ones through a
+/// register. Some tens of microseconds: an entry costs about as much as a
+/// few hundred blocks, and the guest's timer goes on at entries only.
+pub const FUEL: u64 = 1 << 12;
 
 /// How many blocks a sandbox remembers that were asked for last. A power
 /// of two.
@@ -129,6 +132,10 @@ pub struct Space {
     pub executable: Option<Ranges>,
     /// Nobody uses the sandbox at present. It can be handed out again.
     pub free: bool,
+    /// How many blocks were translated, and how many were dropped one by
+    /// one because the code they were made from changed.
+    pub made: u64,
+    pub dropped: u64,
 }
 
 impl Space {
@@ -157,6 +164,8 @@ impl Space {
             fault_stub: (0, 0),
             executable: None,
             free: false,
+            made: 0,
+            dropped: 0,
         };
         let at = s.next;
         s.entries.syscall = s.place(gate, &translator::save_stub(at, 0, slot))?;
@@ -222,6 +231,7 @@ impl Space {
             translator::translate_block(&mut |g| this.code(gate, g), pc, this.next, &this.entries)
         };
         let at = self.place(gate, &block.words)?;
+        self.made += 1;
         self.blocks.insert(pc, at);
         self.recent[place_of(pc)] = (pc, at);
         let len = block.words.len() as u32;
@@ -276,6 +286,7 @@ impl Space {
             .map(|(pc, _)| *pc)
             .collect();
         for pc in stale {
+            self.dropped += 1;
             self.blocks.remove(&pc);
             if self.recent[place_of(pc)].0 == pc {
                 self.recent[place_of(pc)] = NONE;
@@ -349,13 +360,12 @@ impl Space {
         }
         // The table of jumps: empty at first, and from then on with the
         // block that was last asked for at each place. A jump through a
-        // register to this address finds it there the next time.
+        // register to this address finds it there the next time. Fresh
+        // memory is an empty table, but for the entry of the address 0.
         if !self.jumps {
             self.jumps = true;
-            for i in 0..JUMP_SLOTS {
-                if !self.no_jump(gate, JUMPS + 16 * i) {
-                    return Err(Stop::Denied);
-                }
+            if !gate.map(JUMPS, JUMPS_SIZE) || !self.no_jump(gate, JUMPS) {
+                return Err(Stop::Denied);
             }
         }
         let slot = jump_slot(pc);

@@ -126,9 +126,16 @@ pub struct Thread {
     pub pending: u64,
 }
 
-/// How far time moves with each entry into the nucleus, in nanoseconds.
+/// The scheduler counts in steps: an entry into the nucleus is one, and
+/// so is every stretch of this many counted jumps that a thread made
+/// before it entered (a few hundred blocks). A thread that computes
+/// enters seldom, one that asks for much enters often; both come to about
+/// the same time for a step.
+const STEP: u64 = 64;
+/// How far time moves with each step, in nanoseconds, if it is not the
+/// host's time.
 const TICK: u64 = 500;
-/// After this many entries into the nucleus another thread gets its turn.
+/// After this many steps another thread gets its turn.
 const SLICE: u32 = 2000;
 /// How long a thread that waits for something from outside goes without
 /// looking for it while other threads run, in nanoseconds. To look, the
@@ -137,9 +144,9 @@ const SLICE: u32 = 2000;
 /// being reachable, and how long a connection waits at most to be seen.
 const LOOK: u64 = 10_000_000;
 
-/// With the host's time: after this many entries into the nucleus that
-/// did not need the time, the host's clock is asked all the same. Most
-/// entries only find the next block, and asking costs more than that.
+/// With the host's time: after this many steps that did not need the
+/// time, the host's clock is asked all the same. Most entries only find
+/// the next block, and asking costs more than that.
 const ASK: u32 = 64;
 
 const EINTR: u64 = 4;
@@ -155,8 +162,10 @@ pub struct Threads {
     pub real: Option<u64>,
     /// Entries into the nucleus since the current thread got its turn.
     slice: u32,
-    /// Entries into the nucleus since the host's clock was last asked.
+    /// Steps since the host's clock was last asked.
     asked: u32,
+    /// The steps of the entry that is being served.
+    steps: u32,
     /// What the clock said when the threads that wait for something from
     /// outside last looked for it.
     looked: u64,
@@ -185,6 +194,7 @@ impl Threads {
             real: None,
             slice: 0,
             asked: 0,
+            steps: 1,
             looked: 0,
             next_tid: 2,
         }
@@ -440,16 +450,23 @@ impl Threads {
         }
     }
 
+    /// The thread that has entered the nucleus made `jumps` counted jumps
+    /// since it was last there.
+    pub fn ran(&mut self, jumps: u64) {
+        self.steps = 1 + (jumps / STEP).min(1 << 16) as u32;
+    }
+
     /// Decide which thread runs next, and have its registers in the
     /// context block. Called once for each entry into the nucleus, after
     /// the entry has been served.
     pub fn schedule<H: Host, S: Sandboxes<H>>(&mut self, boxes: &mut S) -> Result<(), Stop> {
-        self.asked += 1;
+        let steps = core::mem::replace(&mut self.steps, 1);
+        self.asked += steps;
         if self.real.is_none() || self.asked >= ASK {
             self.asked = 0;
-            self.tick(boxes, TICK);
+            self.tick(boxes, TICK * steps as u64);
         }
-        self.slice += 1;
+        self.slice += steps;
         let cur = self.current;
         let n = self.threads.len();
         let runnable = |t: &Thread| !t.dead && t.wait.is_none();

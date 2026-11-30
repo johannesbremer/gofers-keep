@@ -232,6 +232,17 @@ impl Keep {
         self.supervisor.emulated_counts = Some(Default::default());
     }
 
+    /// How often the nucleus was entered, and what for.
+    pub fn counts(&self) -> supervisor::Counts {
+        self.supervisor.counts
+    }
+
+    /// How many blocks were translated in all sandboxes, and how many
+    /// were dropped because their code changed.
+    pub fn blocks(&self) -> (u64, u64) {
+        self.supervisor.blocks()
+    }
+
     /// The instruction words that were emulated, the most frequent first,
     /// if they were counted.
     pub fn emulated(&self) -> Vec<(u32, u64)> {
