@@ -129,6 +129,7 @@ fn every_emitted_word_is_accepted() {
         resolve: code + 4,
         unsupported: code + 8,
         emulate: code + 12,
+        jump: code + 16,
     };
     let mut rng = XorShift(0x2545_f491_4f6c_dd1d);
     let mut emitted = 0;

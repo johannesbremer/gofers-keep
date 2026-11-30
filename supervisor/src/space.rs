@@ -17,6 +17,9 @@ struct Span {
     pc: u64,
     /// For each guest instruction, the index of the first word of its code.
     starts: Vec<u32>,
+    /// The guest's instruction words it was made from. One less than
+    /// `starts` if there was no memory for the last.
+    source: Vec<u32>,
     /// How many words it has.
     len: u32,
 }
@@ -130,6 +133,9 @@ pub struct Space {
     /// the address space of an application, where the kernel in the
     /// sandbox says which pages are code.
     pub executable: Option<Ranges>,
+    /// A jump through a register did not find this guest address in the
+    /// table of jumps: it is put there when the thread goes on at it.
+    jumped: Option<u64>,
     /// Nobody uses the sandbox at present. It can be handed out again.
     pub free: bool,
     /// How many blocks were translated, and how many were dropped one by
@@ -151,6 +157,7 @@ impl Space {
                 resolve: 0,
                 unsupported: 0,
                 emulate: 0,
+                jump: 0,
             },
             restore: 0,
             next: slot + 4,
@@ -163,6 +170,7 @@ impl Space {
             recent: alloc::vec![NONE; RECENT],
             fault_stub: (0, 0),
             executable: None,
+            jumped: None,
             free: false,
             made: 0,
             dropped: 0,
@@ -178,6 +186,8 @@ impl Space {
         let at = s.next;
         s.place(gate, &translator::save_stub(at, 4, slot))?;
         s.fault_stub = (at, s.next);
+        let at = s.next;
+        s.entries.jump = s.place(gate, &translator::save_stub(at, 5, slot))?;
         s.restore = s.place(gate, &translator::restore_stub())?;
         s.first = s.next;
         Ok(s)
@@ -226,9 +236,15 @@ impl Space {
         if self.next - self.code_base > REACH {
             self.forget_all();
         }
+        let mut source = Vec::with_capacity(translator::MAX_BLOCK);
         let block = {
             let this = &*self;
-            translator::translate_block(&mut |g| this.code(gate, g), pc, this.next, &this.entries)
+            let mut read = |g| {
+                let w = this.code(gate, g);
+                source.extend(w);
+                w
+            };
+            translator::translate_block(&mut read, pc, this.next, &this.entries)
         };
         let at = self.place(gate, &block.words)?;
         self.made += 1;
@@ -236,7 +252,13 @@ impl Space {
         self.recent[place_of(pc)] = (pc, at);
         let len = block.words.len() as u32;
         let starts = block.starts;
-        self.spans.insert(at, Span { pc, starts, len });
+        let span = Span {
+            pc,
+            starts,
+            source,
+            len,
+        };
+        self.spans.insert(at, span);
         // The block's exits to addresses that are known: each jumps
         // straight to the block for its address if there is one, and
         // enters the nucleus until there is.
@@ -268,11 +290,17 @@ impl Space {
         }
     }
 
-    /// Drop the translations of the guest code at `addr..addr + len`: the
-    /// memory there is no longer what they were made from. No thread is in
-    /// the middle of a block while the supervisor runs, so none is in use.
-    /// Their words stay in the code cache, out of reach: the exits of
-    /// other blocks that jumped straight to them enter the nucleus again.
+    /// The guest code at `addr..addr + len` may have changed, or may be
+    /// code no longer. Drop the translations of what is no longer what
+    /// they were made from; a block whose instructions are all as they
+    /// were stays, with the jumps to it. A program that writes code says
+    /// so for whole lines of the instruction cache, and a kernel in the
+    /// sandbox maps whole pages anew, and most blocks there are as before.
+    ///
+    /// No thread is in the middle of a block while the supervisor runs,
+    /// so none that is dropped is in use. Their words stay in the code
+    /// cache, out of reach: the exits of other blocks that jumped
+    /// straight to them enter the nucleus again.
     pub fn forget<H: Host>(&mut self, gate: &mut Gate<H>, addr: u64, len: u64) {
         let end = addr.saturating_add(len);
         let from = addr.saturating_sub(4 * translator::MAX_BLOCK as u64);
@@ -280,8 +308,14 @@ impl Space {
             .blocks
             .range(from..end)
             .filter(|(pc, at)| {
-                let count = self.spans.get(*at).map_or(1, |s| s.starts.len() as u64);
-                **pc + 4 * count > addr
+                let Some(span) = self.spans.get(*at) else {
+                    return true;
+                };
+                let count = span.starts.len();
+                if **pc + 4 * count as u64 <= addr {
+                    return false;
+                }
+                (0..count).any(|i| self.code(gate, **pc + 4 * i as u64) != span.source.get(i).copied())
             })
             .map(|(pc, _)| *pc)
             .collect();
@@ -327,6 +361,7 @@ impl Space {
         self.linked.clear();
         self.unlinked.clear();
         self.jumps = false;
+        self.jumped = None;
         self.recent.fill(NONE);
         self.next = self.first;
     }
@@ -350,6 +385,12 @@ impl Space {
         Some(span.pc + 4 * i as u64)
     }
 
+    /// A jump through a register to guest address `pc` entered the
+    /// nucleus.
+    pub fn jumped(&mut self, pc: u64) {
+        self.jumped = Some(pc);
+    }
+
     /// Have the restore stub continue in the block for guest address `pc`.
     /// Returns the code-cache address to enter the sandbox at.
     pub fn continue_at<H: Host>(&mut self, gate: &mut Gate<H>, pc: u64) -> Result<u64, Stop> {
@@ -358,19 +399,22 @@ impl Space {
         if !gate.write(CTX_NEXT, index) || !gate.write(CTX_FUEL, FUEL) {
             return Err(Stop::Denied);
         }
-        // The table of jumps: empty at first, and from then on with the
-        // block that was last asked for at each place. A jump through a
-        // register to this address finds it there the next time. Fresh
-        // memory is an empty table, but for the entry of the address 0.
+        // The table of jumps: empty at first. Fresh memory is an empty
+        // table, but for the entry of the address 0.
         if !self.jumps {
             self.jumps = true;
             if !gate.map(JUMPS, JUMPS_SIZE) || !self.no_jump(gate, JUMPS) {
                 return Err(Stop::Denied);
             }
         }
-        let slot = jump_slot(pc);
-        if !gate.write(slot, pc) || !gate.write(slot + 8, index) {
-            return Err(Stop::Denied);
+        // A jump through a register that did not find this address there
+        // finds it the next time. Addresses that are reached in other
+        // ways only would take the places of those.
+        if self.jumped.take() == Some(pc) {
+            let slot = jump_slot(pc);
+            if !gate.write(slot, pc) || !gate.write(slot + 8, index) {
+                return Err(Stop::Denied);
+            }
         }
         Ok(self.restore)
     }

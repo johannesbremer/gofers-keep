@@ -1318,7 +1318,7 @@ impl Supervisor {
             self.spaces.get(k).is_some_and(|s| s.translated(pc))
         });
         // Anything but finding the next block may need the time.
-        if kind != 1 {
+        if kind != 1 && kind != 5 {
             self.threads.refresh(boxes);
         }
         let gate = boxes.gate(k).ok_or(Stop::Denied)?;
@@ -1337,6 +1337,7 @@ impl Supervisor {
                 }
             }
             1 => {}
+            5 => self.spaces[0].jumped(pc),
             // An instruction to emulate here, on the guest's registers in
             // the context block. The guest goes on behind it.
             3 => {
@@ -1452,9 +1453,9 @@ impl Counts {
         let i = usize::from(space != 0);
         match kind {
             0 => self.syscalls[i] += 1,
-            1 if no_fuel => self.fuel[i] += 1,
-            1 if there() => self.found[i] += 1,
-            1 => self.new[i] += 1,
+            1 | 5 if no_fuel => self.fuel[i] += 1,
+            1 | 5 if there() => self.found[i] += 1,
+            1 | 5 => self.new[i] += 1,
             3 => self.emulated[i] += 1,
             _ => self.faults[i] += 1,
         }

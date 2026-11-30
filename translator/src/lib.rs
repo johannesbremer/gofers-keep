@@ -93,7 +93,8 @@ pub const CTX_SP: u64 = CTX + 8 * 31;
 /// Guest address of the slot that says why the nucleus was entered: 0 for
 /// a system call, 1 to continue at `CTX_PC`, 2 for an instruction that is
 /// not translated, 3 for an instruction the supervisor is to emulate, 4
-/// after a fault in translated code.
+/// after a fault in translated code, 5 to continue at `CTX_PC` after a
+/// jump through a register.
 pub const CTX_KIND: u64 = CTX + 8 * 33;
 /// Guest address of the slot for the block to continue in, as the index of
 /// its first word in the code cache. Written by the supervisor, read by
@@ -131,10 +132,12 @@ pub const CTX_SPILL: u64 = CTX + 8 * 40;
 /// jumped to through a register, where their blocks are. 65536 entries of
 /// two numbers: a guest address, and its block as the index of the
 /// block's first word in the code cache. An entry is at the place that
-/// bits 2 to 17 of its guest address give ([`jump_slot`]). An entry of
-/// zeros is for no block, except the first, which is where the guest
-/// address 0 has its place: fresh memory is an empty table once the first
-/// entry says [`NO_JUMP`].
+/// bits 2 to 17 of its guest address give, with bits 16 to 31 mixed in
+/// ([`jump_slot`]): the places that code jumps to through a register are
+/// often multiples of 64, and 256 KiB apart is not far in a large
+/// program. An entry of zeros is for no block, except the first, which is
+/// where the guest address 0 has its place: fresh memory is an empty
+/// table once the first entry says [`NO_JUMP`].
 ///
 /// Translated code looks here before it enters the nucleus for a jump
 /// through a register. The supervisor writes the table, in the last
@@ -163,7 +166,7 @@ pub const NO_JUMP: u64 = 2;
 /// Guest address of the entry of the table of jumps for the guest address
 /// `pc`.
 pub const fn jump_slot(pc: u64) -> u64 {
-    JUMPS + ((pc & 0x3_FFFC) << 2)
+    JUMPS + (((pc ^ (pc & 0xFFFF_FFFF) >> 14) & 0x3_FFFC) << 2)
 }
 /// Guest address of the SIMD and floating-point registers `v0` to `v31`,
 /// 16 bytes each.
@@ -197,6 +200,10 @@ pub struct Entries {
     /// The supervisor emulates the instruction at `CTX_PC`, then the guest
     /// continues behind it.
     pub emulate: u64,
+    /// Continue at `CTX_PC`, which a jump through a register did not find
+    /// in the table of jumps, or that came when the thread's count of
+    /// jumps had run out.
+    pub jump: u64,
 }
 
 /// The guest registers that are in host registers: `x0` to `x15`, `x19` to
@@ -618,6 +625,7 @@ const NO_ENTRIES: Entries = Entries {
     resolve: 0,
     unsupported: 0,
     emulate: 0,
+    jump: 0,
 };
 
 /// A block of guest code, translated.
@@ -711,6 +719,7 @@ pub fn fate(w: u32) -> Fate {
         resolve: 0x1004,
         unsupported: 0x1008,
         emulate: 0x100c,
+        jump: 0x1010,
     };
     let mut o = Out {
         exits: Vec::new(),
@@ -1568,8 +1577,10 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         // entry for the address is for this address, jump to its block,
         // and enter the nucleus otherwise. No flags are touched.
         o.load_ctx(T0, CTX_PC);
-        // and w17, w16, #0x3fffc; lsl w17, w17, #2; orr w17, w17, #0xfff00000
-        o.emit(0x121E_3C00 | T0 << 5 | T1);
+        // eor w17, w16, w16, lsr #14; and w17, w17, #0x3fffc;
+        // lsl w17, w17, #2; orr w17, w17, #0xfff00000
+        o.emit(0x4A40_0000 | T0 << 16 | 14 << 10 | T0 << 5 | T1);
+        o.emit(0x121E_3C00 | T1 << 5 | T1);
         o.emit(0x531E_7400 | T1 << 5 | T1);
         o.emit(0x320C_2C00 | T1 << 5 | T1);
         o.guard(T1);
@@ -1582,7 +1593,7 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
         o.emit(0x8B20_4800 | T1 << 16 | RC << 5 | RT);
         o.emit(0xD61F_0000 | RT << 5);
         o.words[branch] = 0xB400_0000 | ((o.words.len() - branch) as u32) << 5 | T0;
-        o.b(o.entries.resolve);
+        o.b(o.entries.jump);
         return false;
     }
     // crc32b to crc32x, crc32cb to crc32cx: checksums in general registers,

@@ -120,26 +120,30 @@ fn a_limit_has_to_be_one() {
 fn a_program_has_no_more_of_a_processor_than_its_share() {
     // About half a second of work for a whole processor.
     let program = guests().join("spins");
+    // What the program used of the processor, as the system counted it
+    // for this one child, and the time that passed.
     let used = |share: Option<&str>| {
-        let mut before: libc::rusage = unsafe { core::mem::zeroed() };
-        let mut after = before;
         let start = Instant::now();
-        unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, &mut before) };
         let mut command = Command::new(env!("CARGO_BIN_EXE_keep"));
         if let Some(share) = share {
             command.args(["--cpus", share]);
         }
-        let out = command.arg(&program).arg("600").output().unwrap();
-        assert!(out.status.success());
-        unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, &mut after) };
+        let child = command
+            .arg(&program)
+            .arg("600")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut usage: libc::rusage = unsafe { core::mem::zeroed() };
+        let mut status = 0;
+        let pid = unsafe { libc::wait4(child.id() as i32, &mut status, 0, &mut usage) };
+        assert_eq!((pid, status), (child.id() as i32, 0));
         let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
-        let processor = seconds(after.ru_utime) + seconds(after.ru_stime)
-            - seconds(before.ru_utime)
-            - seconds(before.ru_stime);
+        let processor = seconds(usage.ru_utime) + seconds(usage.ru_stime);
         (processor, start.elapsed().as_secs_f64())
     };
-    // The other tests of this file run at the same time and are children
-    // of this process too: only this test starts programs while it runs.
+    // The tests of containers take a processor each: not while this one
+    // measures.
     let _alone = ALONE.lock().unwrap();
     let (processor, passed) = used(Some("0.25"));
     // A quarter, one period of a tenth of a second more at most, and what

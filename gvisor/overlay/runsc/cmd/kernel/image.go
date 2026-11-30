@@ -124,6 +124,56 @@ func layers(image *os.File) (*config, []*io.SectionReader, bool, error) {
 	return &described.Config, all, compressed, nil
 }
 
+// buffered reads a layer some kilobytes at a time, and seeks in it. The
+// reader of a tar archive reads a header of 512 bytes for each file and
+// then seeks past the file's bytes: without this, three small reads of
+// the image for every file of it, each a call to outside the sandbox.
+type buffered struct {
+	r *io.SectionReader
+	// Where the next read begins.
+	pos int64
+	// The layer's bytes from at on.
+	buf []byte
+	at  int64
+}
+
+// Read implements io.Reader.Read.
+func (b *buffered) Read(p []byte) (int, error) {
+	if b.pos < b.at || b.pos >= b.at+int64(len(b.buf)) {
+		if len(p) >= cap(b.buf) {
+			n, err := b.r.ReadAt(p, b.pos)
+			b.pos += int64(n)
+			return n, err
+		}
+		n, err := b.r.ReadAt(b.buf[:cap(b.buf)], b.pos)
+		b.buf, b.at = b.buf[:n], b.pos
+		if n == 0 {
+			if err == nil {
+				err = io.EOF
+			}
+			return 0, err
+		}
+	}
+	n := copy(p, b.buf[b.pos-b.at:])
+	b.pos += int64(n)
+	return n, nil
+}
+
+// Seek implements io.Seeker.Seek.
+func (b *buffered) Seek(offset int64, whence int) (int64, error) {
+	switch whence {
+	case io.SeekCurrent:
+		offset += b.pos
+	case io.SeekEnd:
+		offset += b.r.Size()
+	}
+	if offset < 0 {
+		return 0, fmt.Errorf("a seek to before the layer's start")
+	}
+	b.pos = offset
+	return offset, nil
+}
+
 // unpack puts the files of the layers into fs: all of their bytes, in
 // memory. For an image whose layers are compressed.
 func unpack(all []*io.SectionReader, fs *files) error {
@@ -189,7 +239,8 @@ func index(all []*io.SectionReader) (*imagefs.Node, error) {
 		put(parent, base, n, layer)
 		return n
 	}
-	for i, layer := range all {
+	for i, section := range all {
+		layer := &buffered{r: section, buf: make([]byte, 0, 16<<10)}
 		archive := tar.NewReader(layer)
 		for {
 			h, err := archive.Next()
@@ -238,7 +289,7 @@ func index(all []*io.SectionReader) (*imagefs.Node, error) {
 					return nil, err
 				}
 				// Where the layer lies in the image, and so the file.
-				_, start, _ := layer.Outer()
+				_, start, _ := section.Outer()
 				put(parent, base, &imagefs.Node{
 					Mode: linux.ModeRegular | mode, UID: uint32(h.Uid), GID: uint32(h.Gid), Mtime: mtime,
 					Size: h.Size, At: start + at, Links: 1,

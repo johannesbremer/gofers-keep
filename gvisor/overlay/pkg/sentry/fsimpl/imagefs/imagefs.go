@@ -34,6 +34,7 @@ import (
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/safemem"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/kernfs"
+	"gvisor.dev/gvisor/pkg/sentry/fsutil"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
@@ -318,9 +319,10 @@ func (s *symlinkInode) Getlink(context.Context, *vfs.Mount) (vfs.VirtualDentry, 
 	return vfs.VirtualDentry{}, s.node.Target, nil
 }
 
-// fileInode is a regular file. Its bytes are read from the image. When it
-// is first mapped into memory, all of it is copied into the kernel's
-// memory once, and every mapping maps that copy.
+// fileInode is a regular file. Its bytes are read from the image. The
+// parts of it that are mapped into memory and touched are copied into the
+// kernel's memory once, a megabyte or so at a time, and every mapping maps
+// those copies.
 type fileInode struct {
 	common
 	kernfs.InodeNotDirectory
@@ -332,8 +334,7 @@ type fileInode struct {
 	locks vfs.FileLocks
 
 	mu       sync.Mutex
-	copied   bool
-	copy     memmap.FileRange
+	cache    fsutil.FileRangeSet
 	mappings memmap.MappingSet
 }
 
@@ -433,43 +434,71 @@ func (f *fileInode) CopyMapping(ctx context.Context, ms memmap.MappingSpace, src
 	return f.AddMapping(ctx, ms, dstAR, offset, writable)
 }
 
+// readahead is how much of a file is copied into memory around a page
+// that is touched. A fault costs the application a trip to its kernel;
+// the file's bytes are in this machine's memory already, most of the time.
+const readahead = 1 << 20
+
+// fillRange is what to copy for a fault on required: no more than
+// optional, and no more than readahead if required is less.
+func fillRange(required, optional memmap.MappableRange) memmap.MappableRange {
+	if required.Length() >= readahead {
+		return required
+	}
+	if optional.Length() <= readahead {
+		return optional
+	}
+	start := max(required.Start&^(readahead-1), optional.Start)
+	end := min(max(start+readahead, required.End), optional.End)
+	return memmap.MappableRange{Start: start, End: end}
+}
+
 // Translate implements memmap.Mappable.Translate.
 func (f *fileInode) Translate(ctx context.Context, required, optional memmap.MappableRange, at hostarch.AccessType) ([]memmap.Translation, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	pgend, ok := hostarch.PageRoundUp(uint64(f.node.Size))
+	size := uint64(f.node.Size)
+	pgend, ok := hostarch.PageRoundUp(size)
 	if !ok {
 		return nil, &memmap.BusError{Err: linuxerr.EFBIG}
 	}
 	if required.Start >= pgend {
 		return nil, &memmap.BusError{Err: io.EOF}
 	}
-	if !f.copied {
-		r := &reader{f: f, end: int64(pgend)}
-		fr, err := f.fs.mf.Allocate(pgend, pgalloc.AllocOpts{
-			Kind:       usage.PageCache,
-			ReaderFunc: r.ReadToBlocks,
+	beyond := required.End > pgend
+	if beyond {
+		required.End = pgend
+	}
+	if optional.End > pgend {
+		optional.End = pgend
+	}
+	_, cerr := f.cache.Fill(ctx, required, fillRange(required, optional), size, f.fs.mf, pgalloc.AllocOpts{
+		Kind: usage.PageCache,
+		Mode: pgalloc.AllocateAndWritePopulate,
+	}, func(ctx context.Context, dsts safemem.BlockSeq, offset uint64) (uint64, error) {
+		r := &reader{f: f, off: int64(offset), end: int64(size)}
+		return r.ReadToBlocks(dsts)
+	})
+	var ts []memmap.Translation
+	var done uint64
+	for seg := f.cache.FindSegment(required.Start); seg.Ok() && seg.Start() < required.End; seg, _ = seg.NextNonEmpty() {
+		mr := seg.Range().Intersect(optional)
+		ts = append(ts, memmap.Translation{
+			Source: mr,
+			File:   f.fs.mf,
+			Offset: seg.FileRangeOf(mr).Start,
+			Perms:  hostarch.AnyAccess,
 		})
-		if err != nil {
-			if fr.Length() != 0 {
-				f.fs.mf.DecRef(fr)
-			}
-			return nil, &memmap.BusError{Err: err}
-		}
-		f.copy, f.copied = fr, true
+		done = mr.End
 	}
-	end := min(optional.End, pgend)
-	start := optional.Start
-	t := memmap.Translation{
-		Source: memmap.MappableRange{Start: start, End: end},
-		File:   f.fs.mf,
-		Offset: f.copy.Start + start,
-		Perms:  hostarch.AnyAccess,
+	// An error of the copying counts only if it is in what was asked for.
+	if done < required.End && cerr != nil {
+		return ts, &memmap.BusError{Err: cerr}
 	}
-	if required.End > pgend {
-		return []memmap.Translation{t}, &memmap.BusError{Err: io.EOF}
+	if beyond {
+		return ts, &memmap.BusError{Err: io.EOF}
 	}
-	return []memmap.Translation{t}, nil
+	return ts, nil
 }
 
 // InvalidateUnsavable implements memmap.Mappable.InvalidateUnsavable.

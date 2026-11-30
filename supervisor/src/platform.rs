@@ -238,15 +238,16 @@ impl Supervisor {
         if !gate.map_object(addr, len, *object, offset, access & WRITE != 0) {
             return err(ENOMEM);
         }
-        // What was translated from there is not good any more.
+        // What was translated from there is good only if the same code
+        // is there as before.
         let space = &mut self.spaces[k];
-        space.forget(gate, addr, len);
         if let Some(x) = &mut space.executable {
             x.remove(addr, end);
             if access & EXEC != 0 {
                 x.add(addr, end);
             }
         }
+        space.forget(gate, addr, len);
         0
     }
 
@@ -270,10 +271,10 @@ impl Supervisor {
             return err(EINVAL);
         }
         let space = &mut self.spaces[k];
-        space.forget(gate, addr, len);
         if let Some(x) = &mut space.executable {
             x.remove(addr, end);
         }
+        space.forget(gate, addr, len);
         0
     }
 
@@ -400,6 +401,10 @@ impl Supervisor {
             // A system call: the kernel's to answer.
             0 => self.leave_app(boxes, SYSCALL, 0, 0),
             1 => Ok(()),
+            5 => {
+                self.spaces[k].jumped(pc);
+                Ok(())
+            }
             // An instruction to emulate.
             3 => {
                 let gate = boxes.gate(k).ok_or(Stop::Denied)?;
