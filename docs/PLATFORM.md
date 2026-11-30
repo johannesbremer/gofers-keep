@@ -634,6 +634,32 @@ Each step ends with a test in the repository, and none needs the next.
        are asked for, and copies a file into memory only when it is
        mapped; gVisor's overlay has what the container writes in memory
        above it. `gcc` and `ghost` run now; all thirty-seven images do.
+   - Done: the Java servers start in half the time or less (2026-11-30,
+     [IMAGES.md](IMAGES.md)). A profile counted the entries into the
+     nucleus: most were jumps through a register that the table of 2048
+     places did not hold, and turns of 256 blocks that had run out.
+     - The table of jumps is the last megabyte of a sandbox's region,
+       65536 places, so a kernel in the sandbox can map up to
+       0xFFF00000 for its applications (`MaxUserAddress`). Only jumps
+       through a register fill it; they have a stub of their own.
+     - A turn is 4096 counted jumps. A block has no code before its
+       first instruction; a jump that does not go forward and a jump
+       through a register take one off the count. The scheduler counts
+       an entry and every 64 counted jumps before it as a step, and its
+       slices and the clock of a program by itself go by steps.
+     - A block remembers the instruction words it was made from. Where
+       code may have changed (`ic ivau`, a page mapped anew), a block
+       whose words are as they were stays.
+     - imagefs fills a mapped file a megabyte at a time (gVisor's
+       `fsutil.FileRangeSet`), and the index of an image is read through
+       a buffer of 16 KiB.
+     - `KEEP_COUNTS=1` says how often the nucleus was entered and what
+       for, how many blocks were translated, and how many words the
+       guest's instructions became (3.9 for one, on average, most of
+       them the ways out of a block that are not taken).
+     - Not done: translated code itself. It takes 1.4 to 1.9 times
+       native in C, more where the guest uses the registers that are the
+       sandbox's own.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor

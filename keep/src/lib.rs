@@ -237,9 +237,10 @@ impl Keep {
         self.supervisor.counts
     }
 
-    /// How many blocks were translated in all sandboxes, and how many
-    /// were dropped because their code changed.
-    pub fn blocks(&self) -> (u64, u64) {
+    /// How many blocks were translated in all sandboxes, how many were
+    /// dropped because their code changed, and how many instructions
+    /// became how many words.
+    pub fn blocks(&self) -> [u64; 4] {
         self.supervisor.blocks()
     }
 

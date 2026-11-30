@@ -65,6 +65,14 @@ impl Ranges {
             .is_some_and(|(_, end)| a < *end)
     }
 
+    /// Is all of `lo..hi` in one of the stretches?
+    pub fn covers(&self, lo: u64, hi: u64) -> bool {
+        self.0
+            .range(..=lo)
+            .next_back()
+            .is_some_and(|(_, end)| hi <= *end)
+    }
+
     pub fn clear(&mut self) {
         self.0.clear();
     }
@@ -142,6 +150,10 @@ pub struct Space {
     /// one because the code they were made from changed.
     pub made: u64,
     pub dropped: u64,
+    /// How many instructions of the guest's were translated, and into
+    /// how many words.
+    pub instructions: u64,
+    pub words: u64,
 }
 
 impl Space {
@@ -174,6 +186,8 @@ impl Space {
             free: false,
             made: 0,
             dropped: 0,
+            instructions: 0,
+            words: 0,
         };
         let at = s.next;
         s.entries.syscall = s.place(gate, &translator::save_stub(at, 0, slot))?;
@@ -248,6 +262,8 @@ impl Space {
         };
         let at = self.place(gate, &block.words)?;
         self.made += 1;
+        self.instructions += block.starts.len() as u64;
+        self.words += block.words.len() as u64;
         self.blocks.insert(pc, at);
         self.recent[place_of(pc)] = (pc, at);
         let len = block.words.len() as u32;
@@ -312,10 +328,18 @@ impl Space {
                     return true;
                 };
                 let count = span.starts.len();
-                if **pc + 4 * count as u64 <= addr {
+                let behind = **pc + 4 * count as u64;
+                if behind <= addr {
                     return false;
                 }
-                (0..count).any(|i| self.code(gate, **pc + 4 * i as u64) != span.source.get(i).copied())
+                // Most blocks lie in one stretch of code, which need not
+                // be asked about for each of their words.
+                let code = self.executable.as_ref().is_none_or(|x| x.covers(**pc, behind));
+                (0..count).any(|i| {
+                    let g = **pc + 4 * i as u64;
+                    let now = if code { read_u32(gate, g) } else { self.code(gate, g) };
+                    now != span.source.get(i).copied()
+                })
             })
             .map(|(pc, _)| *pc)
             .collect();

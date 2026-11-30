@@ -1243,12 +1243,18 @@ impl Supervisor {
         self.threads.real = Some(start.saturating_sub(self.threads.clock));
     }
 
-    /// How many blocks were translated in all sandboxes, and how many
-    /// were dropped one by one because their code changed.
-    pub fn blocks(&self) -> (u64, u64) {
-        self.spaces
-            .iter()
-            .fold((0, 0), |(m, d), s| (m + s.made, d + s.dropped))
+    /// How many blocks were translated in all sandboxes, how many were
+    /// dropped one by one because their code changed, and how many
+    /// instructions of the guests' became how many words.
+    pub fn blocks(&self) -> [u64; 4] {
+        self.spaces.iter().fold([0; 4], |n, s| {
+            [
+                n[0] + s.made,
+                n[1] + s.dropped,
+                n[2] + s.instructions,
+                n[3] + s.words,
+            ]
+        })
     }
 
     /// What the guest's threads are doing, one line each, and the time.

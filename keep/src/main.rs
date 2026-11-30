@@ -475,8 +475,11 @@ fn main() {
         ] {
             eprintln!("keep: entries for {what}: {} and {}", n[0], n[1]);
         }
-        let (made, dropped) = keep.blocks();
-        eprintln!("keep: {made} blocks translated, {dropped} dropped because their code changed");
+        let [made, dropped, instructions, words] = keep.blocks();
+        eprintln!(
+            "keep: {made} blocks translated, {instructions} instructions into {words} words; \
+             {dropped} blocks dropped because their code changed"
+        );
     }
     if let Some(n) = emulated {
         for (w, count) in keep.emulated().into_iter().take(n) {
