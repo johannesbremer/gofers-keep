@@ -1,0 +1,59 @@
+# Every push and every pull request: the proofs are checked in Lean, and
+# the tests run. What each job does is in tools/ci.sh, so that it is the
+# same on a developer's machine.
+#
+# The runners are Apple Silicon Macs: `keep` runs there, and the pinned
+# environment (flake.nix) is set up for aarch64-darwin only. Everything
+# comes from that environment; nothing is installed besides Nix.
+#
+# The mutation suites (tools/*_mutants.py) are not run here: they take
+# hours.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to a branch or pull request replaces the run for the older
+# one. On main every push is checked to the end.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  proofs:
+    name: Proofs (Lean)
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      # The development environment, kept between runs: Lean, Rust, Charon
+      # and Aeneas, the last two built from source.
+      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
+      - name: Check every proof, and that the translation of the Rust code is current
+        run: nix develop --command tools/ci.sh proofs
+
+  tests:
+    name: Tests (Rust, programs, containers)
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
+      - name: Test every crate, run the programs and start the containers
+        run: nix develop --command tools/ci.sh tests

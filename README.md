@@ -175,7 +175,19 @@ tools/core_mutants.py                   # mutation tests for the core, about 1.5
 tools/proof_mutants.py                  # mutation tests for the refinement proof, about 25 min
 cd contract && cargo test               # call contract and decoder
 cd contract && UPDATE_ABI=1 cargo test  # accept a reviewed contract change
+
+tools/ci.sh proofs                      # every proof in Lean, and that the translation of the Rust code is current
+tools/ci.sh tests                       # every crate's tests, the programs and the containers
 ```
+
+GitHub runs the last two on every push and every pull request
+(`.github/workflows/ci.yml`), on an Apple Silicon Mac, in the same pinned
+environment. `proofs` fails if a proof does not check, if a main theorem
+comes to rest on another axiom, if a `sorry` is anywhere, or if the
+checked-in Lean translation of the Rust code is not the current one.
+Mathlib comes built from its own cache and is not checked again;
+everything else is built from source. The mutation suites are not run
+there: they take hours.
 
 ## The sandbox result
 
