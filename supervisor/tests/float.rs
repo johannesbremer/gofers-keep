@@ -84,6 +84,27 @@ impl Host for Page {
     fn net(&mut self, _op: u32, _handle: u64, _addr: u64, _len: u64, _arg: u64) -> u64 {
         0
     }
+    fn named(
+        &mut self,
+        _op: u32,
+        _handle: u64,
+        _name: &[u8],
+        _other: &[u8],
+        _addr: u64,
+        _len: u64,
+        _arg: u64,
+    ) -> u64 {
+        0
+    }
+    fn network(&self) -> bool {
+        false
+    }
+    fn loopback(&self) -> bool {
+        false
+    }
+    fn connect(&mut self, _address: [u8; 4], _port: u16, _kind: u64) -> u64 {
+        0
+    }
     fn account(&mut self) -> &mut Account {
         &mut self.1
     }

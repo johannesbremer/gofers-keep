@@ -208,7 +208,12 @@ Of the count of memory: the gate has counted two pages of code memory, the
 nucleus's page and the first page of the code cache, and none of the
 region's pages is the tenant's own. On the account the limit and the
 marks are as they were, the limit is not passed, and exactly those two
-pages were taken. -/
+pages were taken.
+
+Of the other sandboxes of the tenant: the new sandbox lies apart from
+every sandbox that the account had noted, and the account has noted the
+new one behind them. `setup` has asked the Rust `apart` for each
+(`place_spec`); nobody else has to. -/
 theorem setup_spec {H : Type} {inst : Host H} {mem : H → Memory} (hs : SetupOk inst mem)
     (h0 : H) (handler : U64) :
     Gate.setup inst h0 handler ⦃ o => ∀ g, o = some g →
@@ -217,7 +222,9 @@ theorem setup_spec {H : Type} {inst : Host H} {mem : H → Memory} (hs : SetupOk
       g.code.val = 2 ∧ g.own.val = List.replicate checker.gate.PAGES.val 0#u8 ∧
       ∀ acct, AccountKept inst acct →
         (acct g.host).limit = (acct h0).limit ∧ (acct g.host).marks = (acct h0).marks ∧
-        InLimit (acct g.host) ∧ (acct g.host).used.val = (acct h0).used.val + 2 ⦄ := by
+        InLimit (acct g.host) ∧ (acct g.host).used.val = (acct h0).used.val + 2 ∧
+        (acct g.host).places.val = (acct h0).places.val ++ [g.layout] ∧
+        ∀ l0 ∈ (acct h0).places.val, ApartR l0 g.layout ⦄ := by
   unfold Gate.setup
   have hds : checker.DATA_SIZE.val = 4294967296 := by simp [checker.DATA_SIZE]
   have hcs : checker.CODE_SIZE.val = 17179869184 := by simp [checker.CODE_SIZE]
@@ -252,18 +259,28 @@ theorem setup_spec {H : Type} {inst : Host H} {mem : H → Memory} (hs : SetupOk
           rw [SfiArm64.toNat_add_ofNat _ _ (by simp; omega)]
           simp
         step with hs.account_spec h2 as ⟨ac, back, eacc, hmb⟩
-        step as ⟨tk, a1, t1, t2, t3, t4, t5, t6⟩
+        step as ⟨tk, a1, t1, t2, t3, t4, t5, t6, t7⟩
         split
         swap
         · step with hs.over_spec (back a1) as ⟨h3⟩
           intro g hg
           cases hg
         rename_i htk
+        step with hs.account_spec (back a1) as ⟨ac2, back2, eacc2, hmb2⟩
+        step with place_spec ac2 l as ⟨pl, a3, n1, n2, n3, n4, n5, n6⟩
+        split
+        swap
+        · step with hs.account_spec (back2 a3) as ⟨ac3, back3, eacc3, hmb3⟩
+          step as ⟨a4, hgive⟩
+          intro g hg
+          cases hg
+        rename_i hpl
+        have hmB : mem (back2 a3) = mem h2 := by rw [hmb2 a3, hmb a1]
         have hx3 : ∀ k, k < 180 →
-            (mem (back a1)).perm (page.bv + BitVec.ofNat 64 k) = some Perm.rx := fun k hk => by
-          rw [hmb a1]
+            (mem (back2 a3)).perm (page.bv + BitVec.ofNat 64 k) = some Perm.rx := fun k hk => by
+          rw [hmB]
           exact (pc _ (by rw [hpg k (by omega)]; omega) (by rw [hpg k (by omega)]; omega)).1
-        step with hs.page_spec (back a1) page checker.gate.PAGE hx3 as ⟨h3, q3, m3⟩
+        step with hs.page_spec (back2 a3) page checker.gate.PAGE hx3 as ⟨h3, q3, m3⟩
         step as ⟨i2, hi2⟩
         have hx4 : ∀ k, k < 8 →
             (mem h3).perm (i2.bv + BitVec.ofNat 64 k) = some Perm.rx := by
@@ -271,7 +288,7 @@ theorem setup_spec {H : Type} {inst : Host H} {mem : H → Memory} (hs : SetupOk
           have e : (i2.bv + BitVec.ofNat 64 k).toNat = page.val + 96 + k := by
             rw [SfiArm64.toNat_add_ofNat _ _ (by simp; omega)]
             simp; omega
-          rw [m3, SfiArm64.perm_writeWords, hmb a1]
+          rw [m3, SfiArm64.perm_writeWords, hmB]
           exact (pc _ (by rw [e]; omega) (by rw [e]; omega)).1
         step with hs.addr_spec h3 i2 handler hx4 as ⟨h4, q4, m4⟩
         have hx5 : ∀ k, k < 4 →
@@ -280,7 +297,7 @@ theorem setup_spec {H : Type} {inst : Host H} {mem : H → Memory} (hs : SetupOk
           have e : (l.code_base.bv + BitVec.ofNat 64 k).toNat = page.val + 16384 + k := by
             rw [SfiArm64.toNat_add_ofNat _ _ (by simp; omega)]
             simp; omega
-          rw [m4, SfiArm64.perm_write64, m3, SfiArm64.perm_writeWords, hmb a1]
+          rw [m4, SfiArm64.perm_write64, m3, SfiArm64.perm_writeWords, hmB]
           exact (pc _ (by rw [e]; omega) (by rw [e]; omega)).1
         step with hs.word_spec h4 l.code_base checker.gate.SLOT hx5 as ⟨h5, q5, m5⟩
         step as ⟨v, hv, hvl⟩
@@ -292,21 +309,30 @@ theorem setup_spec {H : Type} {inst : Host H} {mem : H → Memory} (hs : SetupOk
         · obtain ⟨s1, s2⟩ := hk.account h2 ac back eacc
           have s0 := s1.trans ((hk.reserve_code h1 i1 _ h2 q2).trans
             (hk.reserve_region h0 i _ h1 q1))
+          obtain ⟨s4, s5⟩ := hk.account (back a1) ac2 back2 eacc2
           have s3 := (hk.write_code h4 l.code_base checker.gate.SLOT h5 q5).trans
             ((hk.write_addr h3 i2 handler h4 q4).trans
-              ((hk.write_page (back a1) page checker.gate.PAGE h3 q3).trans (s2 a1)))
+              ((hk.write_page (back2 a3) page checker.gate.PAGE h3 q3).trans (s5 a3)))
+          have s6 := s4.trans (s2 a1)
           have hu := t5 htk
           have hc := t4.mp htk
-          refine ⟨by rw [s3.1, t1, s0.1], by rw [s3.2.2, t3, s0.2.2], ?_, ?_⟩
+          obtain ⟨hnoted, hapart⟩ := n5 hpl
+          refine ⟨by rw [s3.1, n1, s6.1, t1, s0.1], by rw [s3.2.2.1, n4, s6.2.2.1, t3, s0.2.2.1],
+            ?_, ?_, ?_, ?_⟩
           · unfold InLimit
-            rw [s3.used_val, s3.limit_val, hu, t1]
+            rw [s3.used_val, s3.limit_val, n3, n1, s6.used_val, s6.limit_val, hu, t1]
             scalar_tac
-          · rw [s3.used_val, hu, s0.used_val]
+          · rw [s3.used_val, n3, s6.used_val, hu, s0.used_val]
+          · rw [s3.2.2.2, hnoted, s6.2.2.2, t7, s0.2.2.2]
+          · intro l0 hl0
+            apply hapart
+            rw [s6.2.2.2, t7, s0.2.2.2]
+            exact hl0
         · show Ready L handler.bv (mem h5)
           have e2 : i2.bv = BitVec.ofNat 64 page.val + 96#64 := by
             rw [u64_bv, hi2, hho, BitVec.ofNat_add]
           have e3 : l.code_base.bv = BitVec.ofNat 64 L.codeBase := by rw [u64_bv, hlc]
-          rw [m5, m4, m3, hmb a1, page_words, slot_word, e2, e3, u64_bv page]
+          rw [m5, m4, m3, hmB, page_words, slot_word, e2, e3, u64_bv page]
           exact SfiArm64.ready_of_setup hp.fits hLc hap handler.bv
             (fun x a b => p1a x (by omega) (by omega))
             (fun x a b => pc x a (by omega))
@@ -317,7 +343,7 @@ theorem setup_spec {H : Type} {inst : Host H} {mem : H → Memory} (hs : SetupOk
           simp only [Foot, hds', hcs', hLb, hLg, ← hLc] at hx
           have hcb : l.code_base.val = page.val + 16384 := by omega
           rw [m5, SfiArm64.cells_write32, m4, SfiArm64.cells_write64, m3,
-            SfiArm64.cells_writeWords, hmb a1, pr x (by omega), p1r x (by omega)]
+            SfiArm64.cells_writeWords, hmB, pr x (by omega), p1r x (by omega)]
           · intro k hk heq
             have hk' : k < 180 := by simpa using hk
             have e := congrArg BitVec.toNat heq

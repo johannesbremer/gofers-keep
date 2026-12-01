@@ -27,6 +27,7 @@
 
 extern crate alloc;
 
+pub mod calls;
 pub mod elf;
 pub mod emulate;
 pub mod loader;
@@ -1091,30 +1092,27 @@ impl Supervisor {
             // if it has one: file(op, handle, addr, len, arg). The gate
             // and the host layer say what it may do. Not one of Linux's
             // calls: a kernel in the sandbox makes it for its container.
-            FILE_CALL => match gate.file(a0 as u32, a1, a2, a3, a4) {
-                Some(result) => Outcome::Value(result),
-                None => err(EFAULT),
-            },
+            FILE_CALL => Outcome::Value(calls::file(gate, a0 as u32, a1, a2, a3, a4)),
             // A call on the tenant's sockets, if it has a network:
             // net(op, handle, addr, len, arg). As for files, the gate and
             // the host layer say what it may do. No call waits but the one
             // that asks which sockets are ready: it is made again until
-            // one is, or until another thread wakes it.
+            // one is, or until another thread wakes it. To connect, the
+            // address goes to the gate as a value (`calls::net`).
             NET_CALL if a0 == NET_WAKE => {
                 self.net_woken = true;
                 self.threads.wake_network();
                 Outcome::Value(0)
             }
-            NET_CALL => match gate.net(a0 as u32, a1, a2, a3, a4) {
-                Some(0) if a0 == NET_WAIT && a4 != 0 => {
+            NET_CALL => match calls::net(gate, a0 as u32, a1, a2, a3, a4) {
+                0 if a0 == NET_WAIT && a4 != 0 => {
                     if core::mem::take(&mut self.net_woken) {
                         Outcome::Value(0)
                     } else {
                         Outcome::Again(Wait::Network)
                     }
                 }
-                Some(result) => Outcome::Value(result),
-                None => err(EFAULT),
+                result => Outcome::Value(result),
             },
             // getrandom(buf, len, flags). With the host's time the bytes
             // are the host's random bytes too. Without, they are the same

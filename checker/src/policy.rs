@@ -1,12 +1,13 @@
 //! What a tenant may name, and where it may connect.
 //!
 //! The host layer makes the host's system calls for a tenant. Two things
-//! in it are decisions and not calls: whether some bytes are one name of
-//! a file, and whether an address is one a tenant may connect to. They
-//! are here, in the proven crate, so that what they let through is a
-//! theorem and not a reading of the code (`refinement/CheckerProof/
-//! Policy.lean`). That the host layer asks them before it acts is still
-//! the host layer's to do.
+//! are decisions and not calls: whether some bytes are one name of a
+//! file, and whether an address is one a tenant may connect to. They are
+//! here, in the proven crate, so that what they let through is a theorem
+//! and not a reading of the code (`refinement/CheckerProof/Policy.lean`).
+//! The gate asks them before it hands a name or an address to the host
+//! layer (`Gate::named`, `Gate::connect`), and that it does is a theorem
+//! too (`named_asks`, `connect_asks`).
 
 /// `..namedfork`, in small letters.
 const FORK: [u8; 11] = [

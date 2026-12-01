@@ -654,6 +654,32 @@ impl Host for HostLayer {
         crate::files::call(op, handle, memory, arg)
     }
 
+    fn named(
+        &mut self,
+        op: u32,
+        handle: u64,
+        name: &[u8],
+        other: &[u8],
+        addr: u64,
+        len: u64,
+        arg: u64,
+    ) -> u64 {
+        const EFAULT: u64 = 14;
+        // The gate has checked that the range lies in the region, that
+        // `name` is one name, and that `other` is one name or empty.
+        if !self.committed(addr, len, crate::files::writes_memory(op)) {
+            return EFAULT.wrapping_neg();
+        }
+        // No thread of the guest runs while this does: the memory is this
+        // call's alone.
+        let memory: &mut [u8] = if len == 0 {
+            &mut []
+        } else {
+            unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len as usize) }
+        };
+        crate::files::named(op, handle, name, other, memory, arg)
+    }
+
     fn net(&mut self, op: u32, handle: u64, addr: u64, len: u64, arg: u64) -> u64 {
         const EFAULT: u64 = 14;
         // The gate has checked that the range lies in the region. It has
@@ -669,6 +695,19 @@ impl Host for HostLayer {
             unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len as usize) }
         };
         crate::net::call(op, handle, memory, arg)
+    }
+
+    fn network(&self) -> bool {
+        crate::net::network()
+    }
+
+    fn loopback(&self) -> bool {
+        crate::net::loopback()
+    }
+
+    fn connect(&mut self, address: [u8; 4], port: u16, kind: u64) -> u64 {
+        // The gate has asked whether the tenant may connect there.
+        crate::net::connect(address, port, kind)
     }
 
     fn account(&mut self) -> &mut Account {

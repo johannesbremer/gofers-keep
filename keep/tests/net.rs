@@ -1,12 +1,17 @@
-//! The trusted socket calls (`keep/src/net.rs`) on real sockets of this
-//! machine: what they do, and which addresses they refuse.
+//! The socket calls on real sockets of this machine, as a tenant makes
+//! them: through the gate, which decides where a tenant may connect, to
+//! the trusted host layer (`keep/src/net.rs`). What they do, and which
+//! addresses are refused.
+
+mod tenant;
 
 use keep::net::{
     ACCEPT, CLOSE, CONNECT, DATAGRAMS, FINISH, OVER, READABLE, RECEIVE, SEND, STATE, STREAM, WAIT,
-    WRITABLE, allow, call, publish,
+    WRITABLE, allow, publish,
 };
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
+use tenant::net as call;
 
 const EBADF: u64 = -9i64 as u64;
 const EAGAIN: u64 = -11i64 as u64;

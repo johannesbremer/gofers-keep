@@ -1,14 +1,18 @@
 //! The tenant's directory: one directory of the host that a tenant may be
 //! given, with what is in it. Trusted, as the rest of the host layer; the
-//! gate passes its calls on to here (`Gate::file`), and has checked that
-//! the memory of a call lies in the tenant's region.
+//! gate passes its calls on to here (`Gate::file`, `Gate::named`), and has
+//! checked that the memory of a call lies in the tenant's region.
 //!
 //! What keeps a tenant inside the directory:
 //!
 //! * No call takes a path. A file is named by a handle for an open
 //!   directory and one name in it. A name is not empty, has no `/` in it,
 //!   and is none of `.`, `..` and `..namedfork`, which macOS reads in a
-//!   path as something else than a name.
+//!   path as something else than a name. Whether some bytes are one name
+//!   is not decided here: the names come from the gate (`named`), which
+//!   gives none that the proven `checker::policy::one_name` does not
+//!   accept (`named_asks` in `refinement/CheckerProof/Gate.lean`). The
+//!   calls of `call` take no name.
 //! * Nothing is opened through a symbolic link, whoever made the link: every
 //!   open refuses one (`O_NOFOLLOW`). So every handle is for something
 //!   that was reached from the directory step by step, each step one name
@@ -35,8 +39,8 @@ use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::Mutex;
 
-/// Open the file or directory with the name in the call's memory, in the
-/// directory `handle`. `arg` says how: the flags below, and from bit 16 on
+/// Open the file or directory with the name `name`, in the directory
+/// `handle`. `arg` says how: the flags below, and from bit 16 on
 /// the permission bits for what is made. Returns the new handle.
 pub const OPEN: u32 = 1;
 /// Copy bytes of the file `handle`, from its byte `arg` on, into the call's
@@ -56,38 +60,36 @@ pub const STAT: u32 = 4;
 /// say), eight bytes for the number the host knows it by, and the name.
 /// Returns how many bytes were written: 0 when there are no more.
 pub const LIST: u32 = 5;
-/// Remove the file or the empty directory with the name in the call's
-/// memory from the directory `handle`.
+/// Remove the file or the empty directory with the name `name` from the
+/// directory `handle`.
 pub const REMOVE: u32 = 6;
 /// Forget `handle`.
 pub const CLOSE: u32 = 7;
 /// Make the file `handle` `arg` bytes long.
 pub const TRUNCATE: u32 = 8;
-/// Write what the name in the first `arg` bytes of the call's memory is,
-/// in the directory `handle`, into the call's memory, as `STAT` does. It is
-/// not opened for this. A symbolic link is itself, and is 3; anything else
+/// Write what the name `name` is, in the directory `handle`, into the
+/// call's memory, as `STAT` does. It is not opened for this. A symbolic link is itself, and is 3; anything else
 /// that is neither a file nor a directory is 0.
 pub const LOOK: u32 = 9;
-/// Give a new name to what is in the directory `handle`. The call's memory
-/// holds its name, a `/`, and the new name, which is one in the directory
-/// with the handle `arg`. What has the new name already is replaced.
+/// Give what has the name `name` in the directory `handle` the new name
+/// `other`, which is one in the directory with the handle `arg`. What has
+/// the new name already is replaced.
 pub const RENAME: u32 = 10;
-/// Copy what the symbolic link says, whose name is in the first `arg` bytes
-/// of the call's memory and which is in the directory `handle`, into the
-/// call's memory. Returns how many bytes. The link is not followed: what
+/// Copy what the symbolic link with the name `name` in the directory
+/// `handle` says into the call's memory. Returns how many bytes. The link is not followed: what
 /// it says is for the tenant to make something of, among its own files.
 pub const READ_LINK: u32 = 11;
-/// Make a symbolic link in the directory `handle`. The call's memory holds
-/// its name, a `/`, and what the link says. No call here follows a link,
+/// Make a symbolic link with the name `name` in the directory `handle`.
+/// The call's memory holds what the link says. No call here follows a link,
 /// this one or any other.
 pub const MAKE_LINK: u32 = 12;
-/// Set the permission bits to `arg`: of the name in the call's memory, in
-/// the directory `handle`, or of `handle` itself if the memory is empty.
+/// Set the permission bits to `arg`: of the name `name` in the directory
+/// `handle` (`named`), or of `handle` itself (`call`).
 /// Not of the tenant's directory itself: that is as it was given.
 pub const SET_MODE: u32 = 13;
 /// Set when it was last changed to `arg`, in nanoseconds since 1970: for
-/// the name in the call's memory, in the directory `handle`, or for
-/// `handle` itself if the memory is empty. Not for the tenant's directory
+/// the name `name` in the directory `handle` (`named`), or for `handle`
+/// itself (`call`). Not for the tenant's directory
 /// itself.
 pub const SET_TIMES: u32 = 14;
 /// Have the host write the file `handle` to where it keeps files.
@@ -157,30 +159,9 @@ pub fn set_directory(directory: std::fs::File) {
     }
 }
 
-/// The one name in `memory`, if it is one: not empty, not too long, without
-/// `/` and without a zero byte, and none of `.`, `..` and `..namedfork`.
-/// macOS reads a path that ends in `..namedfork/rsrc` as another part of
-/// the file before it. No call here takes a path, so that reading is
-/// never asked for; but a directory of this name would hold files that no
-/// program of the host reaches by their paths, not even to remove them.
-fn name(memory: &[u8]) -> Option<CString> {
-    // What one name is, is decided in the proven crate, and proven there
-    // to be this (`refinement/CheckerProof/Policy.lean`).
-    if !checker::policy::one_name(memory) {
-        return None;
-    }
-    CString::new(memory).ok()
-}
-
-/// The two parts of `memory` around its first `/`.
-fn halves(memory: &[u8]) -> Option<(&[u8], &[u8])> {
-    let at = memory.iter().position(|b| *b == b'/')?;
-    Some((&memory[..at], &memory[at + 1..]))
-}
-
-/// A call. `memory` is the memory of the call, which the caller knows to
-/// be memory of the tenant that may be read, and written if
-/// `writes_memory(op)`.
+/// A call that takes no name. `memory` is the memory of the call, which
+/// the caller knows to be memory of the tenant that may be read, and
+/// written if `writes_memory(op)`.
 pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
     let Ok(mut handles) = HANDLES.lock() else {
         return err(EIO);
@@ -194,10 +175,130 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
         return err(EBADF);
     };
     match op {
-        OPEN => {
-            let Some(name) = name(memory) else {
+        READ => {
+            let Ok(offset) = libc::off_t::try_from(arg) else {
+                return 0;
+            };
+            let n = unsafe { libc::pread(fd, memory.as_mut_ptr().cast(), memory.len(), offset) };
+            if n < 0 { last() } else { n as u64 }
+        }
+        WRITE => {
+            let Ok(offset) = libc::off_t::try_from(arg) else {
                 return err(EINVAL);
             };
+            let n = unsafe { libc::pwrite(fd, memory.as_ptr().cast(), memory.len(), offset) };
+            if n < 0 {
+                return last();
+            }
+            changed(&mut handles, handle);
+            n as u64
+        }
+        STAT => {
+            let Some(is) = stat(fd) else {
+                return last();
+            };
+            say(memory, is)
+        }
+        LIST => list(fd, memory, arg),
+        CLOSE => {
+            // The directory itself stays.
+            if handle == 0 {
+                return err(EBADF);
+            }
+            handles[handle as usize] = None;
+            0
+        }
+        TRUNCATE => {
+            let Ok(size) = libc::off_t::try_from(arg) else {
+                return err(EINVAL);
+            };
+            if unsafe { libc::ftruncate(fd, size) } != 0 {
+                return last();
+            }
+            changed(&mut handles, handle);
+            0
+        }
+        SET_MODE => {
+            // The directory itself is as whoever gave it made it.
+            if handle == 0 {
+                return err(EPERM);
+            }
+            let mut st: libc::stat = unsafe { core::mem::zeroed() };
+            if unsafe { libc::fstat(fd, &mut st) } != 0 {
+                return last();
+            }
+            if unsafe { libc::fchmod(fd, mode(st.st_mode, arg)) } == 0 {
+                0
+            } else {
+                last()
+            }
+        }
+        SET_TIMES => {
+            // The directory itself is as whoever gave it made it.
+            if handle == 0 {
+                return err(EPERM);
+            }
+            if unsafe { libc::futimens(fd, times(arg).as_ptr()) } == 0 {
+                0
+            } else {
+                last()
+            }
+        }
+        SYNC => {
+            if unsafe { libc::fsync(fd) } == 0 {
+                0
+            } else {
+                last()
+            }
+        }
+        _ => err(EINVAL),
+    }
+}
+
+/// The nine permission bits of `arg`, and the others as they are on the
+/// host, in `now`.
+fn mode(now: libc::mode_t, arg: u64) -> libc::mode_t {
+    (now & 0o7000) | (arg & 0o777) as libc::mode_t
+}
+
+/// The two times for a file that was last changed `arg` nanoseconds after
+/// the start of 1970. When it was last read stays as it is.
+fn times(arg: u64) -> [libc::timespec; 2] {
+    [
+        libc::timespec {
+            tv_sec: 0,
+            tv_nsec: libc::UTIME_OMIT,
+        },
+        libc::timespec {
+            tv_sec: (arg / 1_000_000_000) as libc::time_t,
+            tv_nsec: (arg % 1_000_000_000) as libc::c_long,
+        },
+    ]
+}
+
+/// A call on what has the name `name` in the directory `handle`, with
+/// `other` as a second name where a call takes two. The caller knows
+/// `name` to be one name, and `other` to be one name or empty: the gate
+/// gives nothing else (`Gate::named`). These are the only names that the
+/// calls here give to the host. `memory` is the memory of the call, as
+/// for `call`.
+pub fn named(op: u32, handle: u64, name: &[u8], other: &[u8], memory: &mut [u8], arg: u64) -> u64 {
+    let Ok(mut handles) = HANDLES.lock() else {
+        return err(EIO);
+    };
+    let Some(fd) = usize::try_from(handle)
+        .ok()
+        .and_then(|i| handles.get(i))
+        .and_then(|h| h.as_ref())
+        .map(|h| h.fd.as_raw_fd())
+    else {
+        return err(EBADF);
+    };
+    let Ok(name) = CString::new(name) else {
+        return err(EINVAL);
+    };
+    match op {
+        OPEN => {
             // Room for a handle first: nothing is made that cannot be
             // handed out.
             if handles.len() >= MAX_HANDLES && handles.iter().all(|h| h.is_some()) {
@@ -273,35 +374,7 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
                 None => err(EMFILE),
             }
         }
-        READ => {
-            let Ok(offset) = libc::off_t::try_from(arg) else {
-                return 0;
-            };
-            let n = unsafe { libc::pread(fd, memory.as_mut_ptr().cast(), memory.len(), offset) };
-            if n < 0 { last() } else { n as u64 }
-        }
-        WRITE => {
-            let Ok(offset) = libc::off_t::try_from(arg) else {
-                return err(EINVAL);
-            };
-            let n = unsafe { libc::pwrite(fd, memory.as_ptr().cast(), memory.len(), offset) };
-            if n < 0 {
-                return last();
-            }
-            changed(&mut handles, handle);
-            n as u64
-        }
-        STAT => {
-            let Some(is) = stat(fd) else {
-                return last();
-            };
-            say(memory, is)
-        }
-        LIST => list(fd, memory, arg),
         REMOVE => {
-            let Some(name) = name(memory) else {
-                return err(EINVAL);
-            };
             // A file first. macOS says of a directory that removing it
             // so is not permitted: then as a directory.
             if unsafe { libc::unlinkat(fd, name.as_ptr(), 0) } == 0 {
@@ -320,32 +393,7 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
                 _ => last(),
             }
         }
-        CLOSE => {
-            // The directory itself stays.
-            if handle == 0 {
-                return err(EBADF);
-            }
-            handles[handle as usize] = None;
-            0
-        }
-        TRUNCATE => {
-            let Ok(size) = libc::off_t::try_from(arg) else {
-                return err(EINVAL);
-            };
-            if unsafe { libc::ftruncate(fd, size) } != 0 {
-                return last();
-            }
-            changed(&mut handles, handle);
-            0
-        }
         LOOK => {
-            let Some(name) = usize::try_from(arg)
-                .ok()
-                .and_then(|n| memory.get(..n))
-                .and_then(name)
-            else {
-                return err(EINVAL);
-            };
             let mut st: libc::stat = unsafe { core::mem::zeroed() };
             let flags = libc::AT_SYMLINK_NOFOLLOW;
             if unsafe { libc::fstatat(fd, name.as_ptr(), &mut st, flags) } != 0 {
@@ -354,10 +402,7 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             say(memory, what(&st))
         }
         RENAME => {
-            let Some((from, to)) = halves(memory) else {
-                return err(EINVAL);
-            };
-            let (Some(from), Some(to)) = (name(from), name(to)) else {
+            let Ok(to) = CString::new(other) else {
                 return err(EINVAL);
             };
             let Some(into) = usize::try_from(arg)
@@ -369,32 +414,21 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
                 return err(EBADF);
             };
             // The name itself gets the new name, link or not.
-            if unsafe { libc::renameat(fd, from.as_ptr(), into, to.as_ptr()) } == 0 {
+            if unsafe { libc::renameat(fd, name.as_ptr(), into, to.as_ptr()) } == 0 {
                 0
             } else {
                 last()
             }
         }
         READ_LINK => {
-            let Some(name) = usize::try_from(arg)
-                .ok()
-                .and_then(|n| memory.get(..n))
-                .and_then(name)
-            else {
-                return err(EINVAL);
-            };
             let n = unsafe {
                 libc::readlinkat(fd, name.as_ptr(), memory.as_mut_ptr().cast(), memory.len())
             };
             if n < 0 { last() } else { n as u64 }
         }
         MAKE_LINK => {
-            let Some((link, says)) = halves(memory) else {
-                return err(EINVAL);
-            };
-            let Some(link) = name(link) else {
-                return err(EINVAL);
-            };
+            // What the link says is the call's memory.
+            let says = &*memory;
             if says.is_empty() {
                 return err(ENOENT);
             }
@@ -405,66 +439,27 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             let Ok(says) = CString::new(says) else {
                 return err(EINVAL);
             };
-            if unsafe { libc::symlinkat(says.as_ptr(), fd, link.as_ptr()) } == 0 {
+            if unsafe { libc::symlinkat(says.as_ptr(), fd, name.as_ptr()) } == 0 {
                 0
             } else {
                 last()
             }
         }
         SET_MODE => {
-            // The nine bits, and the others as they are on the host.
-            let bits = |now: libc::mode_t| (now & 0o7000) | (arg & 0o777) as libc::mode_t;
             let mut st: libc::stat = unsafe { core::mem::zeroed() };
-            let done = if memory.is_empty() {
-                // The directory itself is as whoever gave it made it.
-                if handle == 0 {
-                    return err(EPERM);
-                }
-                if unsafe { libc::fstat(fd, &mut st) } != 0 {
-                    return last();
-                }
-                unsafe { libc::fchmod(fd, bits(st.st_mode)) }
+            let flags = libc::AT_SYMLINK_NOFOLLOW;
+            if unsafe { libc::fstatat(fd, name.as_ptr(), &mut st, flags) } != 0 {
+                return last();
+            }
+            if unsafe { libc::fchmodat(fd, name.as_ptr(), mode(st.st_mode, arg), flags) } == 0 {
+                0
             } else {
-                let Some(name) = name(memory) else {
-                    return err(EINVAL);
-                };
-                let flags = libc::AT_SYMLINK_NOFOLLOW;
-                if unsafe { libc::fstatat(fd, name.as_ptr(), &mut st, flags) } != 0 {
-                    return last();
-                }
-                unsafe { libc::fchmodat(fd, name.as_ptr(), bits(st.st_mode), flags) }
-            };
-            if done == 0 { 0 } else { last() }
+                last()
+            }
         }
         SET_TIMES => {
-            // When it was last read stays as it is.
-            let times = [
-                libc::timespec {
-                    tv_sec: 0,
-                    tv_nsec: libc::UTIME_OMIT,
-                },
-                libc::timespec {
-                    tv_sec: (arg / 1_000_000_000) as libc::time_t,
-                    tv_nsec: (arg % 1_000_000_000) as libc::c_long,
-                },
-            ];
-            let done = if memory.is_empty() {
-                // The directory itself is as whoever gave it made it.
-                if handle == 0 {
-                    return err(EPERM);
-                }
-                unsafe { libc::futimens(fd, times.as_ptr()) }
-            } else {
-                let Some(name) = name(memory) else {
-                    return err(EINVAL);
-                };
-                let flags = libc::AT_SYMLINK_NOFOLLOW;
-                unsafe { libc::utimensat(fd, name.as_ptr(), times.as_ptr(), flags) }
-            };
-            if done == 0 { 0 } else { last() }
-        }
-        SYNC => {
-            if unsafe { libc::fsync(fd) } == 0 {
+            let flags = libc::AT_SYMLINK_NOFOLLOW;
+            if unsafe { libc::utimensat(fd, name.as_ptr(), times(arg).as_ptr(), flags) } == 0 {
                 0
             } else {
                 last()

@@ -22,8 +22,8 @@
   gate's values into the machine and keeps the other registers the sandbox
   relies on (`Started`, `Resumed`).
 -/
-import CheckerProof.Layout
-import CheckerProof.Account
+import CheckerProof.Places
+import CheckerProof.Policy
 import SfiArm64.Install
 
 open Aeneas Aeneas.Std Result
@@ -59,7 +59,12 @@ not said here: the engine's memory has no such thing. It is the move
 Each is assumed only for the arguments the gate is meant to pass: an
 address of the code cache, eight bytes of the region, a range of the region
 and one of the two output streams. If the gate passed anything else, the
-proofs below would fail. -/
+proofs below would fail. So it is with names and addresses: `named` is
+assumed only for a name that is one name (`IsName`) with a second one that
+is one name or empty, and `connect` only for an address that a tenant may
+connect to (`MayConnect`), with what the host layer itself says of the
+network and the loopback. A gate that handed the host layer any other name
+or address would not pass `named_spec` and `connect_spec`. -/
 structure HostOk {H : Type} (inst : Host H) (mem : H → Memory) (L : Sfi.Layout) : Prop where
   write_code : ∀ h (a : U64) (w : U32), Sfi.validPc L a.val →
     ∃ h', inst.write_code h a w = ok h' ∧ mem h' = (mem h).write32 a.bv w.bv
@@ -110,15 +115,31 @@ structure HostOk {H : Type} (inst : Host H) (mem : H → Memory) (L : Sfi.Layout
     ∃ r h', inst.net h op hd a len arg = ok (r, h') ∧
       (∀ x, (mem h').perm x = (mem h).perm x) ∧
       (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)
+  named : ∀ h (op : U32) (hd : U64) (nm other : Slice U8) (a len arg : U64),
+    IsName nm.val → (other.val = [] ∨ IsName other.val) → L.base ≤ a.val →
+    a.val + len.val ≤ L.base + Sfi.dataSize →
+    ∃ r h', inst.named h op hd nm other a len arg = ok (r, h') ∧
+      (∀ x, (mem h').perm x = (mem h).perm x) ∧
+      (∀ x : BitVec 64, ¬ Sfi.validAddr L x.toNat → (mem h').cells x = (mem h).cells x)
+  network : ∀ h, ∃ r, inst.network h = ok r
+  loopback : ∀ h, ∃ r, inst.loopback h = ok r
+  connect : ∀ h (address : Array U8 4#usize) (port : U16) (kind : U64) (n l : Bool),
+    inst.network h = ok n → inst.loopback h = ok l →
+    MayConnect address.val[0]!.val n l →
+    ∃ r h', inst.connect h address port kind = ok (r, h') ∧ mem h' = mem h
   account : ∀ h, ∃ a back, inst.account h = ok (a, back) ∧ ∀ a', mem (back a') = mem h
   over : ∀ h, ∃ h', inst.over h = ok h' ∧ mem h' = mem h
 
-/-- Two accounts with the same limit, the same count and the same marks.
-What the host layer holds for the tenant itself may differ. -/
-def Same (a b : Account) : Prop := a.limit = b.limit ∧ a.used = b.used ∧ a.marks = b.marks
+/-- Two accounts with the same limit, the same count, the same marks and
+the same sandboxes noted. What the host layer holds for the tenant itself
+may differ. -/
+def Same (a b : Account) : Prop :=
+  a.limit = b.limit ∧ a.used = b.used ∧ a.marks = b.marks ∧ a.places = b.places
 
 theorem Same.trans {a b c : Account} (h1 : Same a b) (h2 : Same b c) : Same a c :=
-  ⟨h1.1.trans h2.1, h1.2.1.trans h2.2.1, h1.2.2.trans h2.2.2⟩
+  ⟨h1.1.trans h2.1, h1.2.1.trans h2.2.1, h1.2.2.1.trans h2.2.2.1, h1.2.2.2.trans h2.2.2.2⟩
+
+theorem Same.places_eq {a b : Account} (h : Same a b) : a.places = b.places := h.2.2.2
 
 theorem Same.used_val {a b : Account} (h : Same a b) : a.used.val = b.used.val := by
   rw [h.2.1]
@@ -129,7 +150,8 @@ theorem Same.limit_val {a b : Account} (h : Same a b) : a.limit.val = b.limit.va
 /-- What the proofs of the count of memory assume of the host layer.
 `acct` says which account a state of the host layer keeps. The host layer
 hands out that account, and keeps what the gate gives back; and none of
-its calls changes the account's limit, its count or its marks. What the host layer holds for the tenant
+its calls changes the account's limit, its count, its marks or the
+sandboxes it has noted. What the host layer holds for the tenant
 itself, it may change at any time.
 
 The proofs that a tenant stays in its sandbox do not need this. -/
@@ -159,6 +181,10 @@ structure AccountKept {H : Type} (inst : Host H) (acct : H → Account) : Prop w
     Same (acct h') (acct h)
   net : ∀ h op hd a len arg r h', inst.net h op hd a len arg = ok (r, h') →
     Same (acct h') (acct h)
+  named : ∀ h op hd nm other a len arg r h',
+    inst.named h op hd nm other a len arg = ok (r, h') → Same (acct h') (acct h)
+  connect : ∀ h address port kind r h', inst.connect h address port kind = ok (r, h') →
+    Same (acct h') (acct h)
 
 /-- A call of the gate that leaves the count of memory alone: the gate's
 table of the tenant's own pages and its count of code pages are as they
@@ -169,7 +195,7 @@ def Uncounted {H : Type} (inst : Host H) (g g' : Gate H) : Prop :=
     ∀ acct, AccountKept inst acct → Same (acct g'.host) (acct g.host)
 
 @[simp]
-theorem Same.refl (a : Account) : Same a a := ⟨rfl, rfl, rfl⟩
+theorem Same.refl (a : Account) : Same a a := ⟨rfl, rfl, rfl, rfl⟩
 
 @[simp]
 theorem Uncounted.refl {H : Type} (inst : Host H) (g : Gate H) : Uncounted inst g g :=
@@ -290,6 +316,7 @@ theorem install_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.La
       g.code.val ≤ g'.code.val ∧
       ∀ acct, AccountKept inst acct →
         (acct g'.host).limit = (acct g.host).limit ∧
+        (acct g'.host).places = (acct g.host).places ∧
         (acct g'.host).marks = (acct g.host).marks ∧
         (InLimit (acct g.host) → InLimit (acct g'.host)) ∧
         (acct g'.host).used.val + g.code.val = (acct g.host).used.val + g'.code.val ⦄ := by
@@ -315,7 +342,7 @@ theorem install_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.La
       split
       · step with hok.account_eq g.host as ⟨ac, back, eacc, hmemb⟩
         step as ⟨i2, hi2⟩
-        step as ⟨b1, a1, t1, t2, t3, t4, t5, t6⟩
+        step as ⟨b1, a1, t1, t2, t3, t4, t5, t6, t7⟩
         split
         · rename_i hb1
           have hu := t5 hb1
@@ -325,7 +352,8 @@ theorem install_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.La
             fun acct hk => ?_⟩
           obtain ⟨s1, s2⟩ := hk.account g.host ac back eacc
           have s3 := (hk.write_code (back a1) a w h1 ew).trans (s2 a1)
-          refine ⟨by rw [s3.1, t1, s1.1], by rw [s3.2.2, t3, s1.2.2], fun _ => ?_, ?_⟩
+          refine ⟨by rw [s3.1, t1, s1.1], by rw [s3.2.2.2, t7, s1.2.2.2],
+            by rw [s3.2.2.1, t3, s1.2.2.1], fun _ => ?_, ?_⟩
           · unfold InLimit
             rw [s3.used_val, s3.limit_val, hu, t1]
             omega
@@ -338,13 +366,13 @@ theorem install_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.La
           refine ⟨Or.inr (by rw [hmo, hmemb]), Nat.le_refl _, fun acct hk => ?_⟩
           obtain ⟨s1, s2⟩ := hk.account g.host ac back eacc
           have s3 := ((hk.over (back a1) h1 eo).trans (s2 a1)).trans (ha ▸ s1)
-          exact ⟨s3.1, s3.2.2,
+          exact ⟨s3.1, s3.2.2.2, s3.2.2.1,
             fun hw => by unfold InLimit at *; rw [s3.used_val, s3.limit_val]; exact hw,
             by rw [s3.used_val]⟩
       · step with hok.write_code_eq g.host a w hv as ⟨h1, ew, hm⟩
         refine ⟨Or.inl ⟨hne', hv, hw, hm, by scalar_tac⟩, Nat.le_refl _, fun acct hk => ?_⟩
         have s3 := hk.write_code g.host a w h1 ew
-        exact ⟨s3.1, s3.2.2,
+        exact ⟨s3.1, s3.2.2.2, s3.2.2.1,
           fun hw => by unfold InLimit at *; rw [s3.used_val, s3.limit_val]; exact hw,
           by rw [s3.used_val]⟩
     · simp
@@ -432,6 +460,7 @@ theorem map_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout
         (g'.own.val[j]!).val = 1) ∧
       ∀ acct, AccountKept inst acct →
         (acct g'.host).limit = (acct g.host).limit ∧
+        (acct g'.host).places = (acct g.host).places ∧
         (acct g'.host).marks = (acct g.host).marks ∧
         (InLimit (acct g.host) → InLimit (acct g'.host)) ∧
         (owned g.own.val ≤ (acct g.host).used.val →
@@ -457,7 +486,7 @@ theorem map_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout
   have hhp := cnt_le g.own.val lo.val hi.val
   step with hok.account_eq g.host as ⟨a, back, eacc, hmemb⟩
   step as ⟨i5, hi5⟩
-  step as ⟨b2, a1, t1, t2, t3, t4, t5, t6⟩
+  step as ⟨b2, a1, t1, t2, t3, t4, t5, t6, t7⟩
   rw [hps] at pages_post
   split
   · rename_i hb2
@@ -478,14 +507,15 @@ theorem map_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout
         have hown := owned_outside g.own.val v.val lo.val hi.val hle hlen ⟨hv1, hv3⟩
         have hall := cnt_all v.val lo.val hi.val (fun j j1 j2 => by
           rw [hv2 j j1 j2]; decide)
-        refine ⟨by rw [s3.1, t1, s1.1], by rw [s3.2.2, t3, s1.2.2], fun _ => ?_, fun _ => ?_⟩
+        refine ⟨by rw [s3.1, t1, s1.1], by rw [s3.2.2.2, t7, s1.2.2.2],
+          by rw [s3.2.2.1, t3, s1.2.2.1], fun _ => ?_, fun _ => ?_⟩
         · unfold InLimit
           rw [s3.used_val, s3.limit_val, hu, t1]
           omega
         · rw [s3.used_val, hu, ← s1.used_val]
           omega
     · step with hok.account_eq h1 as ⟨a2, back1, eacc2, hmemb2⟩
-      step as ⟨a3, u1, u2, u3, u4⟩
+      step as ⟨a3, u1, u2, u3, u4, u5⟩
       step with note_spec g.own lo hi 0#u8 hle hlen as ⟨v, hv1, hv2, hv3⟩
       have hout : Elsewhere g.own.val v.val (x.val / 16384) ((x.val + len.val) / 16384) := by
         rw [← hlo, ← hhi]; exact ⟨hv1, hv3⟩
@@ -498,7 +528,8 @@ theorem map_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout
       have hown := owned_outside g.own.val v.val lo.val hi.val hle hlen ⟨hv1, hv3⟩
       have hnone := cnt_none v.val lo.val hi.val (fun j j1 j2 => by
         rw [hv2 j j1 j2]; rfl)
-      refine ⟨by rw [s6.1, u1, s3.1, t1, s1.1], by rw [s6.2.2, u3, s3.2.2, t3, s1.2.2],
+      refine ⟨by rw [s6.1, u1, s3.1, t1, s1.1], by rw [s6.2.2.2, u5, s3.2.2.2, t7, s1.2.2.2],
+        by rw [s6.2.2.1, u3, s3.2.2.1, t3, s1.2.2.1],
         fun _ => ?_, fun _ => ?_⟩
       · unfold InLimit
         rw [s6.used_val, s6.limit_val, u4, u1, s3.used_val, s3.limit_val, hu, t1]
@@ -514,7 +545,7 @@ theorem map_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout
       fun acct hk => ?_⟩
     obtain ⟨s1, s2⟩ := hk.account g.host a back eacc
     have s3 := ((hk.over (back a1) h1 eover).trans (s2 a1)).trans (ha ▸ s1)
-    exact ⟨s3.1, s3.2.2, fun hw => by unfold InLimit at *; rw [s3.used_val, s3.limit_val]; exact hw,
+    exact ⟨s3.1, s3.2.2.2, s3.2.2.1, fun hw => by unfold InLimit at *; rw [s3.used_val, s3.limit_val]; exact hw,
       fun _ => by rw [s3.used_val]⟩
 
 /-- `unmap` does not panic. Outside the tenant's region it changes no byte
@@ -532,6 +563,7 @@ theorem unmap_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
       Elsewhere g.own.val g'.own.val (x.val / 16384) ((x.val + len.val) / 16384) ∧
       ∀ acct, AccountKept inst acct →
         (acct g'.host).limit = (acct g.host).limit ∧
+        (acct g'.host).places = (acct g.host).places ∧
         (acct g'.host).marks = (acct g.host).marks ∧
         (InLimit (acct g.host) → InLimit (acct g'.host)) ∧
         (owned g.own.val ≤ (acct g.host).used.val →
@@ -557,7 +589,7 @@ theorem unmap_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
   step with hok.unmap_eq g.host i5 len (by rw [hl.base]; scalar_tac)
     (by rw [hl.base]; simp only [Sfi.dataSize]; scalar_tac) as ⟨did, h1, eun, hcells⟩
   step with hok.account_eq h1 as ⟨a, back, eacc, hmemb⟩
-  step as ⟨a1, u1, u2, u3, u4⟩
+  step as ⟨a1, u1, u2, u3, u4, u5⟩
   step with note_spec g.own lo hi 0#u8 hle hlen as ⟨v, hv1, hv2, hv3⟩
   have hout : Elsewhere g.own.val v.val (x.val / 16384) ((x.val + len.val) / 16384) := by
     rw [← hlo, ← hhi]; exact ⟨hv1, hv3⟩
@@ -568,7 +600,8 @@ theorem unmap_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
   have hown := owned_outside g.own.val v.val lo.val hi.val hle hlen ⟨hv1, hv3⟩
   have hnone := cnt_none v.val lo.val hi.val (fun j j1 j2 => by
     rw [hv2 j j1 j2]; rfl)
-  refine ⟨by rw [s6.1, u1, sa.1], by rw [s6.2.2, u3, sa.2.2], fun hw => ?_, fun _ => ?_⟩
+  refine ⟨by rw [s6.1, u1, sa.1], by rw [s6.2.2.2, u5, sa.2.2.2], by rw [s6.2.2.1, u3, sa.2.2.1],
+    fun hw => ?_, fun _ => ?_⟩
   · unfold InLimit at *
     rw [s6.used_val, s6.limit_val, u4, u1, sa.used_val, sa.limit_val]
     omega
@@ -605,6 +638,7 @@ theorem map_object_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi
       Elsewhere g.own.val g'.own.val (x.val / 16384) ((x.val + len.val) / 16384) ∧
       ∀ acct, AccountKept inst acct →
         (acct g'.host).limit = (acct g.host).limit ∧
+        (acct g'.host).places = (acct g.host).places ∧
         (∀ j, j ≠ obj.val → (acct g'.host).marks.val[j]! = (acct g.host).marks.val[j]!) ∧
         ((acct g.host).marks.val[obj.val]!).val ≤ ((acct g'.host).marks.val[obj.val]!).val ∧
         (b = true →
@@ -638,7 +672,7 @@ theorem map_object_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi
   step as ⟨i6, hi6⟩
   step as ⟨i7, hi7⟩
   rw [hps] at hi7
-  step with reach_spec a obj i7 hob as ⟨b3, a1, r1, r2, r3, r4, r5⟩
+  step with reach_spec a obj i7 hob as ⟨b3, a1, r1, r2, r3, r4, r5, r6⟩
   split
   · rename_i hb3
     obtain ⟨r41, r42, r43⟩ := r4 hb3
@@ -647,7 +681,7 @@ theorem map_object_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi
     step with hok.map_object_eq (back a1) i8 len obj off w (by rw [hl.base]; scalar_tac)
       (by rw [hl.base]; simp only [Sfi.dataSize]; scalar_tac) as ⟨did, h1, emo, hcells⟩
     step with hok.account_eq h1 as ⟨a2, back1, eacc2, hmemb2⟩
-    step as ⟨a3, u1, u2, u3, u4⟩
+    step as ⟨a3, u1, u2, u3, u4, u5⟩
     step with note_spec g.own lo hi 0#u8 hle hlen as ⟨v, hv1, hv2, hv3⟩
     have hout : Elsewhere g.own.val v.val (x.val / 16384) ((x.val + len.val) / 16384) := by
       rw [← hlo, ← hhi]; exact ⟨hv1, hv3⟩
@@ -656,13 +690,14 @@ theorem map_object_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi
     obtain ⟨s4, s5⟩ := hk.account h1 a2 back1 eacc2
     have s3 := s4.trans ((hk.map_object (back a1) i8 len obj off w _ h1 emo).trans (s2 a1))
     have s6 := s5 a3
-    have hm' : (acct (back1 a3)).marks = a1.marks := by rw [s6.2.2, u3, s3.2.2]
-    have hm0 : (acct g.host).marks = a.marks := s1.2.2.symm
+    have hm' : (acct (back1 a3)).marks = a1.marks := by rw [s6.2.2.1, u3, s3.2.2.1]
+    have hm0 : (acct g.host).marks = a.marks := s1.2.2.1.symm
     have hown := owned_outside g.own.val v.val lo.val hi.val hle hlen ⟨hv1, hv3⟩
     have hnone := cnt_none v.val lo.val hi.val (fun j j1 j2 => by
       rw [hv2 j j1 j2]; rfl)
     have hreach := r3.mp hb3
-    refine ⟨by rw [s6.1, u1, s3.1, r1, s1.1], fun j hj => by rw [hm', hm0]; exact r43 j hj,
+    refine ⟨by rw [s6.1, u1, s3.1, r1, s1.1], by rw [s6.2.2.2, u5, s3.2.2.2, r6, s1.2.2.2],
+      fun j hj => by rw [hm', hm0]; exact r43 j hj,
       by rw [hm', hm0, r42]; omega, fun _ => by rw [hm', r42]; omega, fun hw => ?_,
       fun _ => ?_⟩
     · unfold InLimit at *
@@ -679,9 +714,9 @@ theorem map_object_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi
     refine ⟨fun y hr => by rw [hmo, hmemb], ⟨rfl, fun _ _ => rfl⟩, fun acct hk => ?_⟩
     obtain ⟨s1, s2⟩ := hk.account g.host a back eacc
     have s3 := ((hk.over (back a1) h1 eover).trans (s2 a1)).trans (ha ▸ s1)
-    exact ⟨s3.1, fun j _ => by rw [s3.2.2], by rw [s3.2.2], fun h => by simp at h,
+    exact ⟨s3.1, s3.2.2.2, fun j _ => by rw [s3.2.2.1], by rw [s3.2.2.1], fun h => by simp at h,
       fun hw => by unfold InLimit at *; rw [s3.used_val, s3.limit_val]; exact hw,
-      fun _ => by rw [s3.used_val, s3.2.2]⟩
+      fun _ => by rw [s3.used_val, s3.2.2.1]⟩
 
 /-- `image_size` does not panic. It has no effect. -/
 theorem image_size_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
@@ -808,6 +843,198 @@ theorem net_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout
   exact ⟨hperm, hcells, uncounted_host fun acct hk => hk.net _ _ _ _ _ _ _ _ he⟩
   all_goals simp
 
+/-- `named` does not panic. Whatever the call on the tenant's files is, it
+changes no permission and no byte outside the tenant's region. The host
+layer's `named` is assumed for names only (`HostOk.named`): the proof goes
+through because the gate has asked `one_name`. -/
+theorem named_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) {g : Gate H} (hl : LayoutRel g.layout L) (hp : Placed L)
+    (op : U32) (hd : U64) (nm other : Slice U8) (x len arg : U64) :
+    Gate.named inst g op hd nm other x len arg ⦃ _ g' => g'.layout = g.layout ∧
+      (∀ a, (mem g'.host).perm a = (mem g.host).perm a) ∧
+      (∀ a : BitVec 64, ¬ Sfi.validAddr L a.toNat →
+        (mem g'.host).cells a = (mem g.host).cells a) ∧
+      Uncounted inst g g' ⦄ := by
+  unfold Gate.named
+  have hds : checker.DATA_SIZE.val = 4294967296 := by simp [checker.DATA_SIZE]
+  have hlim := hp.dataLimit
+  simp only [Sfi.dataSize, hl.base, hl.guard] at hlim
+  split
+  swap
+  · simp
+  step as ⟨i, hi⟩
+  split
+  swap
+  · simp
+  step with one_name_spec nm as ⟨b, hb⟩
+  split
+  swap
+  · simp
+  rename_i hbt
+  have hnm : IsName nm.val := hb.mp hbt
+  simp only [Slice.len]
+  split
+  · rename_i h0
+    have hoth : other.val = [] := by
+      have : other.val.length = 0 := by scalar_tac
+      exact List.length_eq_zero_iff.mp this
+    step as ⟨i2, hi2⟩
+    obtain ⟨r, h', he, hperm, hcells⟩ := hok.named g.host op hd nm other i2 len arg hnm
+      (Or.inl hoth) (by rw [hl.base]; scalar_tac)
+      (by rw [hl.base]; simp only [Sfi.dataSize]; scalar_tac)
+    simp only [he]
+    simp
+    exact ⟨hperm, hcells, uncounted_host fun acct hk => hk.named _ _ _ _ _ _ _ _ _ _ he⟩
+  · step with one_name_spec other as ⟨b1, hb1⟩
+    split
+    swap
+    · simp
+    rename_i hb1t
+    step as ⟨i2, hi2⟩
+    obtain ⟨r, h', he, hperm, hcells⟩ := hok.named g.host op hd nm other i2 len arg hnm
+      (Or.inr (hb1.mp hb1t)) (by rw [hl.base]; scalar_tac)
+      (by rw [hl.base]; simp only [Sfi.dataSize]; scalar_tac)
+    simp only [he]
+    simp
+    exact ⟨hperm, hcells, uncounted_host fun acct hk => hk.named _ _ _ _ _ _ _ _ _ _ he⟩
+
+/-- A computation that is followed by another returns a value only if it
+returns one itself, with which the other returns that value. -/
+theorem bind_eq_ok {α β : Type} {m : Result α} {f : α → Result β} {y : β}
+    (h : (do let x ← m; f x) = ok y) : ∃ x, m = ok x ∧ f x = ok y := by
+  cases m with
+  | ret x => exact ⟨x, rfl, by simpa using h⟩
+  | vis e k =>
+    have hs : WP.spec (ok y : Result β) (fun _ => True) := by simp
+    rw [← h] at hs
+    simp at hs
+  | div =>
+    have hs : WP.spec (ok y : Result β) (fun _ => True) := by simp
+    rw [← h] at hs
+    simp at hs
+
+theorem ok_pair_eq {α β : Type} {a a' : α} {b b' : β}
+    (h : (ok (a, b) : Result (α × β)) = ok (a', b')) : a = a' ∧ b = b' :=
+  Prod.mk.inj (Result.ok_injective h)
+
+/-- The gate asks before it hands the host layer a name. Whenever `named`
+returns, either the host layer was not called and nothing has changed, or
+it was called once, with a name that is one name of a file (`IsName`) and
+a second name that is one name or empty.
+
+Nothing is assumed of the host layer here. `Gate::named` is the only
+method of the gate that calls the host layer's `named`, and a gate is the
+only way to the host layer for code without `unsafe`. So the host layer
+gets no name of a file from untrusted code that is not one name: none with
+a `/` in it, and none of `.`, `..` and `..namedfork`. -/
+theorem named_asks {H : Type} {inst : Host H} {g g' : Gate H} (op : U32) (hd : U64)
+    (nm other : Slice U8) (x len arg : U64) (r : Option U64)
+    (h : Gate.named inst g op hd nm other x len arg = ok (r, g')) :
+    (r = none ∧ g' = g) ∨
+      (IsName nm.val ∧ (other.val = [] ∨ IsName other.val) ∧
+        ∃ (a v : U64) (h' : H), g.layout.base + x = ok a ∧
+          inst.named g.host op hd nm other a len arg = ok (v, h') ∧
+          r = some v ∧ g' = { g with host := h' }) := by
+  have no : ∀ {q : Result (Option U64 × Gate H)}, q = ok (none, g) → q = ok (r, g') →
+      r = none ∧ g' = g := fun e1 e2 => by
+    obtain ⟨e3, e4⟩ := ok_pair_eq (e1.symm.trans e2)
+    exact ⟨e3.symm, e4.symm⟩
+  unfold Gate.named at h
+  split at h
+  swap
+  · exact Or.inl (no rfl h)
+  obtain ⟨i, -, h⟩ := bind_eq_ok h
+  split at h
+  swap
+  · exact Or.inl (no rfl h)
+  obtain ⟨b, hbe, h⟩ := bind_eq_ok h
+  have hb := one_name_spec nm
+  rw [hbe] at hb
+  simp only [WP.spec_ok] at hb
+  split at h
+  swap
+  · exact Or.inl (no rfl h)
+  rename_i hbt
+  have hnm : IsName nm.val := hb.mp hbt
+  simp only [Slice.len] at h
+  split at h
+  · rename_i h0
+    have hoth : other.val = [] := by
+      have : other.val.length = 0 := by scalar_tac
+      exact List.length_eq_zero_iff.mp this
+    obtain ⟨a, ha, h⟩ := bind_eq_ok h
+    obtain ⟨⟨v, h'⟩, hcall, h⟩ := bind_eq_ok h
+    obtain ⟨e1, e2⟩ := ok_pair_eq h
+    exact Or.inr ⟨hnm, Or.inl hoth, a, v, h', ha, hcall, e1.symm, e2.symm⟩
+  · obtain ⟨b1, hb1e, h⟩ := bind_eq_ok h
+    have hb1 := one_name_spec other
+    rw [hb1e] at hb1
+    simp only [WP.spec_ok] at hb1
+    split at h
+    swap
+    · exact Or.inl (no rfl h)
+    rename_i hb1t
+    obtain ⟨a, ha, h⟩ := bind_eq_ok h
+    obtain ⟨⟨v, h'⟩, hcall, h⟩ := bind_eq_ok h
+    obtain ⟨e1, e2⟩ := ok_pair_eq h
+    exact Or.inr ⟨hnm, Or.inr (hb1.mp hb1t), a, v, h', ha, hcall, e1.symm, e2.symm⟩
+
+/-- `connect` does not panic and changes no memory. The host layer's
+`connect` is assumed only for an address that a tenant may connect to
+(`HostOk.connect`): the proof goes through because the gate has asked
+`may_connect`. -/
+theorem connect_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
+    (hok : HostOk inst mem L) (g : Gate H) (address : Array U8 4#usize) (port : U16)
+    (kind : U64) :
+    Gate.connect inst g address port kind ⦃ _ g' => g'.layout = g.layout ∧
+      mem g'.host = mem g.host ∧ Uncounted inst g g' ⦄ := by
+  unfold Gate.connect
+  obtain ⟨n, hn⟩ := hok.network g.host
+  obtain ⟨l, hlo⟩ := hok.loopback g.host
+  simp only [hn, hlo, bind_tc_ok]
+  step with may_connect_spec address n l as ⟨b, hb⟩
+  split
+  · rename_i hbt
+    obtain ⟨r, h', he, hm⟩ := hok.connect g.host address port kind n l hn hlo (hb.mp hbt)
+    simp only [he]
+    simp [hm]
+    exact uncounted_host fun acct hk => hk.connect _ _ _ _ _ _ he
+  · simp
+
+/-- The gate asks before it has the host layer connect. Whenever `connect`
+returns, either the host layer was not asked to connect and nothing has
+changed, or it was asked once, for an address that a tenant may connect to
+(`MayConnect`) by what the host layer itself said of the network and the
+loopback: there is a network, the address is neither "this network" (0)
+nor one for many machines (224 and above), and it is the machine's own
+loopback (127) only if that was allowed.
+
+Nothing is assumed of the host layer here. `Gate::connect` is the only
+method of the gate that calls the host layer's `connect`. So untrusted
+code has the host layer connect nowhere else. -/
+theorem connect_asks {H : Type} {inst : Host H} {g g' : Gate H}
+    (address : Array U8 4#usize) (port : U16) (kind : U64) (r : Option U64)
+    (h : Gate.connect inst g address port kind = ok (r, g')) :
+    (r = none ∧ g' = g) ∨
+      ∃ (n l : Bool) (v : U64) (h' : H), inst.network g.host = ok n ∧
+        inst.loopback g.host = ok l ∧ MayConnect address.val[0]!.val n l ∧
+        inst.connect g.host address port kind = ok (v, h') ∧
+        r = some v ∧ g' = { g with host := h' } := by
+  unfold Gate.connect at h
+  obtain ⟨n, hn, h⟩ := bind_eq_ok h
+  obtain ⟨l, hlo, h⟩ := bind_eq_ok h
+  obtain ⟨b, hbe, h⟩ := bind_eq_ok h
+  have hb := may_connect_spec address n l
+  rw [hbe] at hb
+  simp only [WP.spec_ok] at hb
+  split at h
+  · rename_i hbt
+    obtain ⟨⟨v, h'⟩, hcall, h⟩ := bind_eq_ok h
+    obtain ⟨e1, e2⟩ := ok_pair_eq h
+    exact Or.inr ⟨n, l, v, h', hn, hlo, hb.mp hbt, hcall, e1.symm, e2.symm⟩
+  · obtain ⟨e1, e2⟩ := ok_pair_eq h
+    exact Or.inl ⟨e1.symm, e2.symm⟩
+
 /-- `wait` does not panic and changes no memory. -/
 theorem wait_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layout}
     (hok : HostOk inst mem L) (g : Gate H) (ns : U64) (w : U32) :
@@ -876,6 +1103,14 @@ inductive Calls {H : Type} (inst : Host H) : Gate H → Gate H → Prop where
       Calls inst g g''
   | net {g g' g'' : Gate H} (op : U32) (hd x len arg : U64) (r : Option U64)
       (h : Gate.net inst g op hd x len arg = ok (r, g')) (hr : Calls inst g' g'') :
+      Calls inst g g''
+  | named {g g' g'' : Gate H} (op : U32) (hd : U64) (nm other : Slice U8) (x len arg : U64)
+      (r : Option U64)
+      (h : Gate.named inst g op hd nm other x len arg = ok (r, g')) (hr : Calls inst g' g'') :
+      Calls inst g g''
+  | connect {g g' g'' : Gate H} (address : Array U8 4#usize) (port : U16) (kind : U64)
+      (r : Option U64)
+      (h : Gate.connect inst g address port kind = ok (r, g')) (hr : Calls inst g' g'') :
       Calls inst g g''
 
 /-- Whatever is called on the gate: the layout stays, the code cache still
@@ -1031,6 +1266,23 @@ theorem calls_keep {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
     exact ⟨i1.trans hlay, i2, fun b hr => by rw [i3 b hr, hperm b],
       fun b hb hr => by rw [i4 b hb hr, hcells b hr],
       fun i hi => by rw [i5 i hi, hcells _ (hslot i hi)]⟩
+  | named op hd nm other x len arg r h _ ih =>
+    have hs := named_spec hok hl hp op hd nm other x len arg
+    rw [h] at hs
+    simp only [WP.spec_ok, WP.uncurry'_pair] at hs
+    obtain ⟨hlay, hperm, hcells, -⟩ := hs
+    obtain ⟨i1, i2, i3, i4, i5⟩ := ih (hlay ▸ hl) (hc.of_outside hp.fits hcells)
+    exact ⟨i1.trans hlay, i2, fun b hr => by rw [i3 b hr, hperm b],
+      fun b hb hr => by rw [i4 b hb hr, hcells b hr],
+      fun i hi => by rw [i5 i hi, hcells _ (hslot i hi)]⟩
+  | @connect g1 _ _ address port kind r h _ ih =>
+    have hs := connect_spec hok g1 address port kind
+    rw [h] at hs
+    simp only [WP.spec_ok, WP.uncurry'_pair] at hs
+    obtain ⟨hlay, hm, -⟩ := hs
+    obtain ⟨i1, i2, i3, i4, i5⟩ := ih (hlay ▸ hl) (hm ▸ hc)
+    exact ⟨i1.trans hlay, i2, fun b hr => by rw [i3 b hr, hm],
+      fun b hb hr => by rw [i4 b hb hr, hm], fun i hi => by rw [i5 i hi, hm]⟩
   | @signals g1 _ _ r h _ ih =>
     have hs := signals_spec hok g1
     rw [h] at hs
@@ -1052,23 +1304,25 @@ theorem calls_keep {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
 
 /-- From one state of a gate to a later one: the tenant's limit is as it
 was, an account that was within its limit still is, the gate counts no
-fewer pages of code memory, and no memory object is counted less far. -/
+fewer pages of code memory, no memory object is counted less far, and the
+sandboxes that the account has noted are the same. -/
 def Counted {H : Type} (acct : H → Account) (g g' : Gate H) : Prop :=
   (acct g'.host).limit = (acct g.host).limit ∧
     (InLimit (acct g.host) → InLimit (acct g'.host)) ∧
     g.code.val ≤ g'.code.val ∧
-    ∀ j : Nat, ((acct g.host).marks.val[j]!).val ≤ ((acct g'.host).marks.val[j]!).val
+    (∀ j : Nat, ((acct g.host).marks.val[j]!).val ≤ ((acct g'.host).marks.val[j]!).val) ∧
+    (acct g'.host).places = (acct g.host).places
 
 theorem Counted.trans {H : Type} {acct : H → Account} {g g' g'' : Gate H}
     (h1 : Counted acct g g') (h2 : Counted acct g' g'') : Counted acct g g'' :=
   ⟨h2.1.trans h1.1, fun hw => h2.2.1 (h1.2.1 hw), Nat.le_trans h1.2.2.1 h2.2.2.1,
-    fun j => Nat.le_trans (h1.2.2.2 j) (h2.2.2.2 j)⟩
+    fun j => Nat.le_trans (h1.2.2.2.1 j) (h2.2.2.2.1 j), h2.2.2.2.2.trans h1.2.2.2.2⟩
 
 theorem Uncounted.counted {H : Type} {inst : Host H} {acct : H → Account}
     (hk : AccountKept inst acct) {g g' : Gate H} (hu : Uncounted inst g g') :
     Counted acct g g' := by
   have s := hu.2.2 acct hk
-  refine ⟨s.1, fun hw => ?_, by rw [hu.2.1], fun j => by rw [s.2.2]⟩
+  refine ⟨s.1, fun hw => ?_, by rw [hu.2.1], fun j => by rw [s.2.2.1], s.2.2.2⟩
   unfold InLimit at *
   rw [s.used_val, s.limit_val]
   exact hw
@@ -1085,14 +1339,14 @@ theorem calls_account {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.L
     (hk : AccountKept inst acct) {g g' : Gate H} (hl : LayoutRel g.layout L)
     (h : Calls inst g g') : Counted acct g g' := by
   induction h with
-  | refl g => exact ⟨rfl, id, Nat.le_refl _, fun _ => Nat.le_refl _⟩
+  | refl g => exact ⟨rfl, id, Nat.le_refl _, fun _ => Nat.le_refl _, rfl⟩
   | install a w b h _ ih =>
     have hs := install_spec hok hl a w
     rw [h] at hs
     simp only [WP.spec_ok, WP.uncurry'_pair] at hs
     obtain ⟨hlay, -, -, hcode, hacc⟩ := hs
-    obtain ⟨a1, a2, a3, -⟩ := hacc acct hk
-    exact Counted.trans ⟨a1, a3, hcode, fun j => by rw [a2]⟩ (ih (hlay ▸ hl))
+    obtain ⟨a1, ap, a2, a3, -⟩ := hacc acct hk
+    exact Counted.trans ⟨a1, a3, hcode, fun j => by rw [a2], ap⟩ (ih (hlay ▸ hl))
   | write x v b h _ ih =>
     have hs := write_spec hok hl hp x v
     rw [h] at hs
@@ -1110,15 +1364,15 @@ theorem calls_account {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.L
     rw [h] at hs
     simp only [WP.spec_ok, WP.uncurry'_pair] at hs
     obtain ⟨hlay, -, hcode, -, -, hacc⟩ := hs
-    obtain ⟨a1, a2, a3, -⟩ := hacc acct hk
-    exact Counted.trans ⟨a1, a3, by rw [hcode], fun j => by rw [a2]⟩ (ih (hlay ▸ hl))
+    obtain ⟨a1, ap, a2, a3, -⟩ := hacc acct hk
+    exact Counted.trans ⟨a1, a3, by rw [hcode], fun j => by rw [a2], ap⟩ (ih (hlay ▸ hl))
   | unmap x len b h _ ih =>
     have hs := unmap_spec hok hl hp x len
     rw [h] at hs
     simp only [WP.spec_ok, WP.uncurry'_pair] at hs
     obtain ⟨hlay, -, hcode, -, hacc⟩ := hs
-    obtain ⟨a1, a2, a3, -⟩ := hacc acct hk
-    exact Counted.trans ⟨a1, a3, by rw [hcode], fun j => by rw [a2]⟩ (ih (hlay ▸ hl))
+    obtain ⟨a1, ap, a2, a3, -⟩ := hacc acct hk
+    exact Counted.trans ⟨a1, a3, by rw [hcode], fun j => by rw [a2], ap⟩ (ih (hlay ▸ hl))
   | @new_object g1 _ _ r h _ ih =>
     have hs := new_object_spec hok g1
     rw [h] at hs
@@ -1130,8 +1384,8 @@ theorem calls_account {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.L
     rw [h] at hs
     simp only [WP.spec_ok, WP.uncurry'_pair] at hs
     obtain ⟨hlay, -, hcode, -, hacc⟩ := hs
-    obtain ⟨a1, m1, m2, -, a3, -⟩ := hacc acct hk
-    refine Counted.trans ⟨a1, a3, by rw [hcode], fun j => ?_⟩ (ih (hlay ▸ hl))
+    obtain ⟨a1, ap, m1, m2, -, a3, -⟩ := hacc acct hk
+    refine Counted.trans ⟨a1, a3, by rw [hcode], fun j => ?_, ap⟩ (ih (hlay ▸ hl))
     by_cases hj : j = obj.val
     · rw [hj]; exact m2
     · rw [m1 j hj]
@@ -1164,6 +1418,18 @@ theorem calls_account {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.L
     rw [h] at hs
     simp only [WP.spec_ok, WP.uncurry'_pair] at hs
     obtain ⟨hlay, -, -, hu⟩ := hs
+    exact (hu.counted hk).trans (ih (hlay ▸ hl))
+  | named op hd nm other x len arg r h _ ih =>
+    have hs := named_spec hok hl hp op hd nm other x len arg
+    rw [h] at hs
+    simp only [WP.spec_ok, WP.uncurry'_pair] at hs
+    obtain ⟨hlay, -, -, hu⟩ := hs
+    exact (hu.counted hk).trans (ih (hlay ▸ hl))
+  | @connect g1 _ _ address port kind r h _ ih =>
+    have hs := connect_spec hok g1 address port kind
+    rw [h] at hs
+    simp only [WP.spec_ok, WP.uncurry'_pair] at hs
+    obtain ⟨hlay, -, hu⟩ := hs
     exact (hu.counted hk).trans (ih (hlay ▸ hl))
   | @signals g1 _ _ r h _ ih =>
     have hs := signals_spec hok g1
@@ -1248,6 +1514,22 @@ theorem resume_inv {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.Layo
     hs.pc ▸ hv, ?_, hmem' ▸ hc⟩
   rw [hmem']
   exact (hmem ▸ hi.mem).of_outside hp.fits hperm
+
+/-- info: 'CheckerProof.named_asks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms named_asks
+
+/-- info: 'CheckerProof.connect_asks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms connect_asks
+
+/-- info: 'CheckerProof.named_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms named_spec
+
+/-- info: 'CheckerProof.connect_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms connect_spec
 
 /-- info: 'CheckerProof.resume_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

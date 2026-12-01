@@ -123,11 +123,18 @@ theorem disjoint_spec (x n y m : U64) (hx : x.val + n.val ≤ 140737488355328)
   unfold checker.gate.disjoint
   step*
 
-/-- `apart` does not panic. If it says yes, the two sandboxes lie apart:
-no byte of the region, guard zone, nucleus's page or code cache of the one
-is such a byte of the other. -/
-theorem apart_spec {a b : checker.Layout} {A B : Sfi.Layout} (ha : LayoutRel a A)
-    (hb : LayoutRel b B) : checker.gate.apart a b ⦃ r => r = true → Apart A B ⦄ := by
+/-- Two sandboxes with the Rust layouts `a` and `b` lie apart. -/
+def ApartR (a b : checker.Layout) : Prop :=
+  ∀ A B : Sfi.Layout, LayoutRel a A → LayoutRel b B → Apart A B
+
+theorem ApartR.symm {a b : checker.Layout} (h : ApartR a b) : ApartR b a :=
+  fun B A hb ha => (h A B ha hb).symm
+
+/-- `apart` does not panic, whatever the two layouts are. If it says yes,
+the two sandboxes lie apart: no byte of the region, guard zone, nucleus's
+page or code cache of the one is such a byte of the other. -/
+theorem apart_total (a b : checker.Layout) :
+    checker.gate.apart a b ⦃ r => r = true → ApartR a b ⦄ := by
   unfold checker.gate.apart
   have hds : checker.DATA_SIZE.val = 4294967296 := by simp [checker.DATA_SIZE]
   have hcs : checker.CODE_SIZE.val = 17179869184 := by simp [checker.CODE_SIZE]
@@ -160,7 +167,7 @@ theorem apart_spec {a b : checker.Layout} {A B : Sfi.Layout} (ha : LayoutRel a A
             have q2 := hd2 e2
             have q3 := hd3 e3
             have q4 := hd4 e4
-            intro x hx hy
+            intro A B ha hb x hx hy
             simp only [Foot, Sfi.dataSize, Sfi.codeSize, ha.base, ha.guard, ha.codeBase,
               hb.base, hb.guard, hb.codeBase] at hx hy
             scalar_tac
@@ -169,6 +176,11 @@ theorem apart_spec {a b : checker.Layout} {A B : Sfi.Layout} (ha : LayoutRel a A
       · simp
     · simp
   · simp
+
+/-- `apart` does not panic. If it says yes, the two sandboxes lie apart. -/
+theorem apart_spec {a b : checker.Layout} {A B : Sfi.Layout} (ha : LayoutRel a A)
+    (hb : LayoutRel b B) : checker.gate.apart a b ⦃ r => r = true → Apart A B ⦄ :=
+  WP.spec_mono (apart_total a b) fun _ h e => h e A B ha hb
 
 /-- `may_install` does not panic and says yes exactly for the addresses of
 the code cache at which the rules accept the word. -/

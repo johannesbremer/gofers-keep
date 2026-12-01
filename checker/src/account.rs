@@ -18,14 +18,27 @@
 //! `Gate.lean` that the gate takes and gives back what it maps and
 //! unmaps, and that no call of it passes the limit (`calls_account`).
 //!
+//! The account also notes where the sandboxes of the tenant lie: the
+//! layout of each one that [`crate::gate::Gate::setup`] gave. `setup`
+//! gives a sandbox only where it shares no byte with one that is noted,
+//! so two sandboxes of a tenant never share memory, whoever asks for
+//! them (`place_spec` and `setup_spec`).
+//!
 //! The host layer keeps the one account of a tenant and hands it to the
 //! gate ([`crate::gate::Host::account`]). That it is the same account at
 //! every call, and that the host layer changes nothing in it but what it
 //! holds for the tenant itself, is assumed.
 
+use crate::Layout;
+use crate::gate::apart;
+use alloc::vec::Vec;
+
 /// How many memory objects an account counts. The gate maps no object
 /// with a number from here on.
 pub const OBJECTS: u64 = 256;
+
+/// How many sandboxes an account notes. A tenant gets no more.
+pub const SANDBOXES: usize = 64;
 
 /// A tenant's account of memory, in pages of the host.
 pub struct Account {
@@ -39,6 +52,21 @@ pub struct Account {
     /// For each memory object, how many of its pages are counted: all
     /// below the highest that was asked to be mapped.
     marks: [u64; 256],
+    /// Where the sandboxes of the tenant lie: the layout of each that
+    /// the gate's `setup` gave. Any two of them lie apart.
+    places: Vec<Layout>,
+}
+
+/// Does the sandbox with the layout `l` lie apart from each of `places`,
+/// from its entry `i` on?
+fn clear(places: &Vec<Layout>, l: &Layout, mut i: usize) -> bool {
+    while i < places.len() {
+        if !apart(&places[i], l) {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 impl Account {
@@ -50,6 +78,7 @@ impl Account {
             rest: 0,
             used: 0,
             marks: [0; 256],
+            places: Vec::new(),
         }
     }
 
@@ -96,6 +125,23 @@ impl Account {
         } else {
             self.used = 0;
         }
+    }
+
+    /// Note that a sandbox of the tenant lies at `l`, if it lies apart
+    /// from every sandbox that is noted already and there are not
+    /// [`SANDBOXES`] of them. Returns whether it did.
+    pub(crate) fn place(&mut self, l: &Layout) -> bool {
+        if self.places.len() < SANDBOXES && clear(&self.places, l, 0) {
+            self.places.push(*l);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// How many sandboxes of the tenant are noted.
+    pub fn sandboxes(&self) -> usize {
+        self.places.len()
     }
 
     /// Count the memory object `object`, whose number is below

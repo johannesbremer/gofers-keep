@@ -6,7 +6,7 @@
 //! against a count that is kept the simple way.
 
 use checker::DATA_SIZE;
-use checker::account::{Account, OBJECTS};
+use checker::account::{Account, OBJECTS, SANDBOXES};
 use checker::gate::{Gate, Host, PAGE_SIZE};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -106,6 +106,27 @@ impl Host for Counting {
     fn net(&mut self, _op: u32, _handle: u64, _addr: u64, len: u64, _arg: u64) -> u64 {
         len
     }
+    fn named(
+        &mut self,
+        _op: u32,
+        _handle: u64,
+        _name: &[u8],
+        _other: &[u8],
+        _addr: u64,
+        _len: u64,
+        _arg: u64,
+    ) -> u64 {
+        0
+    }
+    fn network(&self) -> bool {
+        false
+    }
+    fn loopback(&self) -> bool {
+        false
+    }
+    fn connect(&mut self, _address: [u8; 4], _port: u16, _kind: u64) -> u64 {
+        0
+    }
     fn account(&mut self) -> &mut Account {
         &mut self.world().account
     }
@@ -167,6 +188,88 @@ fn a_sandbox_is_two_pages_of_code_memory() {
     assert!(sandbox(w, 2).is_none());
     assert_eq!((used(w), over(w)), (4, 1));
     assert_eq!(unsafe { (*w).account.limit() }, 5);
+}
+
+/// A sandbox of the tenant with its region at `region` and its code
+/// cache at `code`, if it gets one.
+fn sandbox_at(world: *mut World, region: u64, code: u64) -> Option<Gate<Counting>> {
+    Gate::setup(
+        Counting {
+            world,
+            region,
+            code,
+        },
+        0,
+    )
+}
+
+fn sandboxes(world: *mut World) -> usize {
+    unsafe { (*world).account.sandboxes() }
+}
+
+/// `setup` gives no sandbox that shares a byte with another one of the
+/// tenant: the account notes where they lie, and nobody else has to ask.
+#[test]
+fn a_sandbox_that_shares_a_byte_with_another_is_not_given() {
+    const REGION: u64 = 1 << 36;
+    const CODE: u64 = 1 << 42;
+    // What a sandbox takes: its region with the guard zone, and the
+    // nucleus's page with the code cache.
+    let data = DATA_SIZE + checker::gate::GUARD;
+    let code = PAGE_SIZE + checker::CODE_SIZE;
+    let w = tenant(100);
+    assert!(sandbox_at(w, REGION, CODE).is_some());
+    assert_eq!((sandboxes(w), used(w)), (1, 2));
+    // The same place again.
+    assert!(sandbox_at(w, REGION, CODE).is_none());
+    // The region one byte into the first one's guard zone, from below and
+    // from above.
+    assert!(sandbox_at(w, REGION + data - 1, CODE + (1 << 40)).is_none());
+    assert!(sandbox_at(w, REGION - data + 1, CODE + (1 << 40)).is_none());
+    // The code cache one word into the first one's, and the nucleus's
+    // page one word into the first one's code cache.
+    assert!(sandbox_at(w, REGION + (1 << 38), CODE - code + 4).is_none());
+    assert!(sandbox_at(w, REGION + (1 << 38), CODE + code - 4).is_none());
+    // The region in the first one's code cache, and the code cache over
+    // the first one's region.
+    assert!(sandbox_at(w, CODE + PAGE, CODE + (1 << 40)).is_none());
+    assert!(sandbox_at(w, REGION + (1 << 38), REGION + PAGE).is_none());
+    // None of these was noted, none took memory, and none was over the
+    // limit.
+    assert_eq!((sandboxes(w), used(w), over(w)), (1, 2, 0));
+    // Right behind the first one, and right before it.
+    assert!(sandbox_at(w, REGION + data, CODE + code).is_some());
+    assert!(sandbox_at(w, REGION - data, CODE - code).is_some());
+    assert_eq!((sandboxes(w), used(w), over(w)), (3, 6, 0));
+    // Each of the three is in the way now.
+    assert!(sandbox_at(w, REGION + data, CODE + (1 << 40)).is_none());
+    assert!(sandbox_at(w, REGION + (1 << 38), CODE - code).is_none());
+    assert_eq!((sandboxes(w), used(w), over(w)), (3, 6, 0));
+}
+
+/// Two tenants have two accounts, and neither knows the other's
+/// sandboxes: that they share no memory is the host's to see to.
+#[test]
+fn an_account_notes_its_own_tenants_sandboxes_only() {
+    let (v, w) = (tenant(100), tenant(100));
+    assert!(sandbox(v, 0).is_some());
+    assert!(sandbox(w, 0).is_some());
+    assert!(sandbox(v, 0).is_none());
+    assert_eq!((sandboxes(v), sandboxes(w)), (1, 1));
+}
+
+#[test]
+fn a_tenant_has_no_more_sandboxes_than_the_account_notes() {
+    let w = tenant(u64::MAX);
+    for n in 0..SANDBOXES as u64 {
+        assert!(sandbox(w, n).is_some(), "sandbox {n}");
+    }
+    assert_eq!(sandboxes(w), SANDBOXES);
+    assert!(sandbox(w, SANDBOXES as u64).is_none());
+    assert_eq!(
+        (sandboxes(w), used(w), over(w)),
+        (SANDBOXES, 2 * SANDBOXES as u64, 0)
+    );
 }
 
 #[test]
@@ -518,6 +621,27 @@ impl Host for Fickle {
         0
     }
     fn net(&mut self, _op: u32, _handle: u64, _addr: u64, _len: u64, _arg: u64) -> u64 {
+        0
+    }
+    fn named(
+        &mut self,
+        _op: u32,
+        _handle: u64,
+        _name: &[u8],
+        _other: &[u8],
+        _addr: u64,
+        _len: u64,
+        _arg: u64,
+    ) -> u64 {
+        0
+    }
+    fn network(&self) -> bool {
+        false
+    }
+    fn loopback(&self) -> bool {
+        false
+    }
+    fn connect(&mut self, _address: [u8; 4], _port: u16, _kind: u64) -> u64 {
         0
     }
     fn account(&mut self) -> &mut Account {

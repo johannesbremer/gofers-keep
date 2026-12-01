@@ -143,6 +143,27 @@ impl Host for Pages {
     fn net(&mut self, _op: u32, _handle: u64, _addr: u64, _len: u64, _arg: u64) -> u64 {
         0
     }
+    fn named(
+        &mut self,
+        _op: u32,
+        _handle: u64,
+        _name: &[u8],
+        _other: &[u8],
+        _addr: u64,
+        _len: u64,
+        _arg: u64,
+    ) -> u64 {
+        0
+    }
+    fn network(&self) -> bool {
+        false
+    }
+    fn loopback(&self) -> bool {
+        false
+    }
+    fn connect(&mut self, _address: [u8; 4], _port: u16, _kind: u64) -> u64 {
+        0
+    }
     fn account(&mut self) -> &mut Account {
         &mut self.3.0
     }
@@ -287,7 +308,10 @@ fn a_full_arena_takes_what_brk_has_not_used() {
     assert!(!has(&g, b));
     assert_eq!(m.mmap(&mut g, 0, PAGE, RW, ANON), b);
     assert_eq!(m.mmap(&mut g, 0, (ARENA - LO) - 3 * PAGE, RW, ANON), ENOMEM);
-    assert_eq!(m.mmap(&mut g, 0, (ARENA - LO) - 4 * PAGE, RW, ANON), b + PAGE);
+    assert_eq!(
+        m.mmap(&mut g, 0, (ARENA - LO) - 4 * PAGE, RW, ANON),
+        b + PAGE
+    );
 }
 
 /// Memory the guest says it does not need any more is given anew where it

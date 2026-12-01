@@ -80,6 +80,27 @@ impl Host for Yes {
     fn net(&mut self, op: u32, handle: u64, _addr: u64, len: u64, arg: u64) -> u64 {
         op as u64 + handle + len + arg + 1
     }
+    fn named(
+        &mut self,
+        _op: u32,
+        _handle: u64,
+        _name: &[u8],
+        _other: &[u8],
+        _addr: u64,
+        _len: u64,
+        _arg: u64,
+    ) -> u64 {
+        0
+    }
+    fn network(&self) -> bool {
+        false
+    }
+    fn loopback(&self) -> bool {
+        false
+    }
+    fn connect(&mut self, _address: [u8; 4], _port: u16, _kind: u64) -> u64 {
+        0
+    }
     fn account(&mut self) -> &mut Account {
         &mut self.0
     }
@@ -155,6 +176,27 @@ impl Host for Only {
     }
     fn net(&mut self, op: u32, handle: u64, addr: u64, len: u64, arg: u64) -> u64 {
         (op == 2 && handle == 9 && addr == BASE + 0xC000 && len == 0x8000 && arg == 55) as u64
+    }
+    fn named(
+        &mut self,
+        _op: u32,
+        _handle: u64,
+        _name: &[u8],
+        _other: &[u8],
+        _addr: u64,
+        _len: u64,
+        _arg: u64,
+    ) -> u64 {
+        0
+    }
+    fn network(&self) -> bool {
+        false
+    }
+    fn loopback(&self) -> bool {
+        false
+    }
+    fn connect(&mut self, _address: [u8; 4], _port: u16, _kind: u64) -> u64 {
+        0
     }
     fn account(&mut self) -> &mut Account {
         &mut self.0
@@ -250,6 +292,27 @@ impl Host for Places {
         0
     }
     fn net(&mut self, _op: u32, _handle: u64, _addr: u64, _len: u64, _arg: u64) -> u64 {
+        0
+    }
+    fn named(
+        &mut self,
+        _op: u32,
+        _handle: u64,
+        _name: &[u8],
+        _other: &[u8],
+        _addr: u64,
+        _len: u64,
+        _arg: u64,
+    ) -> u64 {
+        0
+    }
+    fn network(&self) -> bool {
+        false
+    }
+    fn loopback(&self) -> bool {
+        false
+    }
+    fn connect(&mut self, _address: [u8; 4], _port: u16, _kind: u64) -> u64 {
         0
     }
     fn account(&mut self) -> &mut Account {
@@ -537,6 +600,218 @@ fn a_file_call_has_its_memory_in_the_region_only() {
     assert_eq!(g.file(3, 5, 0xC000, 0x4000, 77), Some(0));
     assert_eq!(g.file(3, 5, 0x8000, 0x8000, 77), Some(0));
     assert_eq!(g.file(3, 5, 0x8000, 0x4000, 78), Some(0));
+}
+
+/// What the gate asked of the host layer by name or by address.
+#[derive(Default)]
+struct Noted {
+    named: Vec<(u32, u64, Vec<u8>, Vec<u8>, u64, u64, u64)>,
+    connected: Vec<([u8; 4], u16, u64)>,
+}
+
+/// A host layer that notes the names and the addresses the gate gives
+/// it, with a network or without.
+struct Notes {
+    account: Account,
+    noted: Rc<RefCell<Noted>>,
+    network: bool,
+    loopback: bool,
+}
+
+impl Host for Notes {
+    fn reserve_region(&mut self, _len: u64) -> Option<u64> {
+        Some(BASE)
+    }
+    fn reserve_code(&mut self, _len: u64) -> Option<u64> {
+        Some(CODE - PAGE_SIZE)
+    }
+    fn write_page(&mut self, _addr: u64, _words: &[u32; 45]) {}
+    fn write_addr(&mut self, _addr: u64, _value: u64) {}
+    fn write_code(&mut self, _addr: u64, _word: u32) {}
+    fn read(&self, _addr: u64) -> Option<u64> {
+        None
+    }
+    fn write(&mut self, _addr: u64, _value: u64) -> bool {
+        false
+    }
+    fn output(&mut self, _fd: u32, _addr: u64, _len: u64) -> u64 {
+        0
+    }
+    fn map(&mut self, _addr: u64, _len: u64) -> bool {
+        false
+    }
+    fn unmap(&mut self, _addr: u64, _len: u64) -> bool {
+        false
+    }
+    fn new_object(&mut self) -> Option<u64> {
+        None
+    }
+    fn map_object(&mut self, _a: u64, _l: u64, _o: u64, _f: u64, _w: bool) -> bool {
+        false
+    }
+    fn image_size(&self) -> u64 {
+        0
+    }
+    fn read_image(&mut self, _addr: u64, _len: u64, _offset: u64) -> u64 {
+        0
+    }
+    fn clock(&self, _which: u32) -> u64 {
+        0
+    }
+    fn input(&mut self, _addr: u64, _len: u64) -> u64 {
+        0
+    }
+    fn wait(&mut self, _ns: u64, _what: u32) {}
+    fn terminal(&self) -> u64 {
+        0
+    }
+    fn signals(&mut self) -> u64 {
+        0
+    }
+    fn random(&mut self, _addr: u64, _len: u64) -> bool {
+        false
+    }
+    fn file(&mut self, _op: u32, _handle: u64, _addr: u64, _len: u64, _arg: u64) -> u64 {
+        0
+    }
+    fn net(&mut self, _op: u32, _handle: u64, _addr: u64, _len: u64, _arg: u64) -> u64 {
+        0
+    }
+    fn named(
+        &mut self,
+        op: u32,
+        handle: u64,
+        name: &[u8],
+        other: &[u8],
+        addr: u64,
+        len: u64,
+        arg: u64,
+    ) -> u64 {
+        let mut noted = self.noted.borrow_mut();
+        noted
+            .named
+            .push((op, handle, name.to_vec(), other.to_vec(), addr, len, arg));
+        noted.named.len() as u64
+    }
+    fn network(&self) -> bool {
+        self.network
+    }
+    fn loopback(&self) -> bool {
+        self.loopback
+    }
+    fn connect(&mut self, address: [u8; 4], port: u16, kind: u64) -> u64 {
+        let mut noted = self.noted.borrow_mut();
+        noted.connected.push((address, port, kind));
+        noted.connected.len() as u64
+    }
+    fn account(&mut self) -> &mut Account {
+        &mut self.account
+    }
+    fn over(&mut self) {}
+}
+
+/// A gate over a host layer that notes names and addresses.
+fn noting(network: bool, loopback: bool) -> (Gate<Notes>, Rc<RefCell<Noted>>) {
+    let noted = Rc::new(RefCell::new(Noted::default()));
+    let host = Notes {
+        account: free(),
+        noted: noted.clone(),
+        network,
+        loopback,
+    };
+    (Gate::setup(host, 0).unwrap(), noted)
+}
+
+/// The host layer gets a name only from `named`, and only one that is
+/// one name: nothing that leads out of a directory.
+#[test]
+fn the_host_gets_no_name_that_is_not_one_name() {
+    let (mut g, noted) = noting(false, false);
+    let long = [b'a'; 256];
+    let bad: [&[u8]; 12] = [
+        b"",
+        b".",
+        b"..",
+        b"a/b",
+        b"/",
+        b"/etc",
+        b"../x",
+        b"a\0b",
+        b"..namedfork",
+        b"..NamedFork",
+        b"..NAMEDFORK",
+        &long,
+    ];
+    for name in bad {
+        // As the name, and as the second name.
+        assert_eq!(g.named(1, 0, name, b"", 0, 0, 0), None, "{name:?}");
+        if !name.is_empty() {
+            assert_eq!(g.named(10, 0, b"fine", name, 0, 0, 0), None, "{name:?}");
+        }
+        assert_eq!(g.named(10, 0, name, b"fine", 0, 0, 0), None, "{name:?}");
+    }
+    // The host was asked nothing.
+    assert!(noted.borrow().named.is_empty());
+
+    // A name, and a name with a second one, reach the host as they are,
+    // with the address in the region.
+    assert_eq!(g.named(1, 3, b"file", b"", 0x8000, 0x4000, 7), Some(1));
+    assert_eq!(g.named(10, 4, b"..a", b"...", 0, 0, 9), Some(2));
+    assert_eq!(g.named(9, 0, &long[..255], b"", DATA_SIZE, 0, 0), Some(3));
+    assert_eq!(
+        noted.borrow().named,
+        vec![
+            (1, 3, b"file".to_vec(), vec![], BASE + 0x8000, 0x4000, 7),
+            (10, 4, b"..a".to_vec(), b"...".to_vec(), BASE, 0, 9),
+            (9, 0, long[..255].to_vec(), vec![], BASE + DATA_SIZE, 0, 0),
+        ]
+    );
+
+    // The memory of such a call is in the region only.
+    assert_eq!(g.named(1, 0, b"file", b"", DATA_SIZE - 5, 6, 0), None);
+    assert_eq!(g.named(1, 0, b"file", b"", DATA_SIZE + 1, 0, 0), None);
+    assert_eq!(g.named(1, 0, b"file", b"", 0x4000, u64::MAX, 0), None);
+    assert_eq!(g.named(1, 0, b"file", b"", u64::MAX, 0x4000, 0), None);
+    assert_eq!(g.named(1, 0, b"file", b"", CODE - BASE, 0x4000, 0), None);
+    assert_eq!(noted.borrow().named.len(), 3);
+}
+
+/// The host layer is asked to connect only where the tenant may connect.
+#[test]
+fn the_host_connects_only_where_the_tenant_may() {
+    // Without a network, nowhere.
+    let (mut g, noted) = noting(false, true);
+    for first in 0..=255 {
+        assert_eq!(g.connect([first, 0, 0, 1], 80, 1), None, "{first}");
+    }
+    assert!(noted.borrow().connected.is_empty());
+
+    // With one, to addresses for one machine that is not this one.
+    let (mut g, noted) = noting(true, false);
+    let mut asked = 0;
+    for first in 0..=255 {
+        let may = first != 0 && first != 127 && first < 224;
+        let got = g.connect([first, 2, 3, 4], 443, 2);
+        if may {
+            asked += 1;
+            assert_eq!(got, Some(asked), "{first}");
+            assert_eq!(
+                noted.borrow().connected.last(),
+                Some(&([first, 2, 3, 4], 443, 2))
+            );
+        } else {
+            assert_eq!(got, None, "{first}");
+        }
+    }
+    assert_eq!(noted.borrow().connected.len(), 222);
+
+    // To this machine's own loopback only if that was allowed too.
+    let (mut g, noted) = noting(true, true);
+    assert_eq!(g.connect([127, 0, 0, 1], 8080, 1), Some(1));
+    assert_eq!(g.connect([0, 0, 0, 0], 8080, 1), None);
+    assert_eq!(g.connect([224, 0, 0, 1], 8080, 1), None);
+    assert_eq!(g.connect([255, 255, 255, 255], 8080, 1), None);
+    assert_eq!(noted.borrow().connected, vec![([127, 0, 0, 1], 8080, 1)]);
 }
 
 #[test]

@@ -62,6 +62,10 @@ def toyHost : Host (Memory × Account) where
   random h _ _ := ok (false, h)
   file h _ _ _ _ _ := ok (0#u64, h)
   net h _ _ _ _ _ := ok (0#u64, h)
+  named h _ _ _ _ _ _ _ := ok (0#u64, h)
+  network _ := ok true
+  loopback _ := ok false
+  connect h _ _ _ := ok (0#u64, h)
   account h := ok (h.2, fun a => (h.1, a))
   over h := ok h
 
@@ -94,19 +98,22 @@ theorem toy_hostOk (L : Sfi.Layout) : HostOk toyHost Prod.fst L :=
     fun _ _ _ _ _ => ⟨_, _, rfl, fun _ => rfl, fun _ _ => rfl⟩,
     fun _ _ _ _ _ _ _ _ => ⟨_, _, rfl, fun _ => rfl, fun _ _ => rfl⟩,
     fun _ _ _ _ _ _ _ _ => ⟨_, _, rfl, fun _ => rfl, fun _ _ => rfl⟩,
+    fun _ _ _ _ _ _ _ _ _ _ _ _ => ⟨_, _, rfl, fun _ => rfl, fun _ _ => rfl⟩,
+    fun _ => ⟨_, rfl⟩, fun _ => ⟨_, rfl⟩, fun _ _ _ _ _ _ _ _ _ => ⟨_, _, rfl, rfl⟩,
     fun _ => ⟨_, _, rfl, fun _ => rfl⟩, fun _ => ⟨_, rfl, rfl⟩⟩
 
 /-- The toy host keeps the account as the count of memory assumes. -/
 theorem toy_accountKept : AccountKept toyHost Prod.snd := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    ?_⟩
   · intro h a back e
     cases Result.ok_injective e
-    exact ⟨⟨rfl, rfl, rfl⟩, fun _ => ⟨rfl, rfl, rfl⟩⟩
+    exact ⟨⟨rfl, rfl, rfl, rfl⟩, fun _ => ⟨rfl, rfl, rfl, rfl⟩⟩
   all_goals
     intros
     rename_i e
     cases Result.ok_injective e
-    exact ⟨rfl, rfl, rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl⟩
 
 /-- info: 'CheckerProof.toy_setupOk' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

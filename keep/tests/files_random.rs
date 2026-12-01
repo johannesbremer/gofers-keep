@@ -1,15 +1,19 @@
-//! The trusted file calls (`keep/src/files.rs`) under calls made at random:
+//! The file calls, through the gate to the trusted host layer
+//! (`keep/src/files.rs`), under calls made at random:
 //! whatever a tenant asks for, in whatever order, nothing outside its
 //! directory changes. The calls of `tests/files.rs` are chosen; these are
 //! not, and there are many of them.
 
+mod tenant;
+
 use keep::files::{
     CLOSE, LIST, LOOK, MAKE_LINK, OPEN, READ, READ_LINK, RENAME, SET_MODE, SET_TIMES, STAT,
-    TRUNCATE, WRITE, call, set_directory,
+    TRUNCATE, WRITE, set_directory,
 };
 use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use tenant::file as call;
 
 struct XorShift(u64);
 

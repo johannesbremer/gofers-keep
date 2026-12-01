@@ -277,30 +277,31 @@ tenant may have. -/
 def InLimit (a : Account) : Prop := a.used.val ≤ a.limit.val
 
 /-- A new account has the limit it was given, and nothing is taken from it:
-no page, and no memory object is counted. -/
+no page, and no memory object is counted. No sandbox is noted. -/
 theorem new_spec (limit : U64) :
     account.Account.new limit ⦃ a => a.limit = limit ∧ a.rest = 0#u64 ∧ a.used = 0#u64 ∧
-      a.marks = Array.repeat 256#usize 0#u64 ⦄ := by
+      a.marks = Array.repeat 256#usize 0#u64 ∧ a.places.val = [] ⦄ := by
   unfold account.Account.new
   simp [WP.spec_ok]
 
 /-- `set_rest` notes what the host layer holds, and changes nothing else. -/
 theorem set_rest_spec (a : Account) (pages : U64) :
     account.Account.set_rest a pages ⦃ a' => a'.rest = pages ∧ a'.limit = a.limit ∧
-      a'.used = a.used ∧ a'.marks = a.marks ⦄ := by
+      a'.used = a.used ∧ a'.marks = a.marks ∧ a'.places = a.places ⦄ := by
   unfold account.Account.set_rest
   simp [WP.spec_ok]
 
 /-- `take` does not panic. It takes exactly if the tenant then has no more
 than it may, with what the host layer holds for it; then it takes exactly
-what was asked, and otherwise nothing. -/
+what was asked, and otherwise nothing. The sandboxes that are noted stay
+as they are, here and in `give` and `reach`. -/
 @[step]
 theorem take_spec (a : Account) (pages : U64) :
     account.Account.take a pages ⦃ b a' =>
       a'.limit = a.limit ∧ a'.rest = a.rest ∧ a'.marks = a.marks ∧
       (b = true ↔ a.used.val + a.rest.val + pages.val ≤ a.limit.val) ∧
       (b = true → a'.used.val = a.used.val + pages.val) ∧
-      (b = false → a' = a) ⦄ := by
+      (b = false → a' = a) ∧ a'.places = a.places ⦄ := by
   unfold account.Account.take
   step*
 
@@ -309,7 +310,7 @@ theorem take_spec (a : Account) (pages : U64) :
 theorem give_spec (a : Account) (pages : U64) :
     account.Account.give a pages ⦃ a' =>
       a'.limit = a.limit ∧ a'.rest = a.rest ∧ a'.marks = a.marks ∧
-      a'.used.val = a.used.val - pages.val ⦄ := by
+      a'.used.val = a.used.val - pages.val ∧ a'.places = a.places ⦄ := by
   unfold account.Account.give
   step*
 
@@ -327,7 +328,7 @@ theorem reach_spec (a : Account) (object e : U64) (ho : object.val < 256) :
           a.used.val + max (a.marks.val[object.val]!).val e.val ∧
         (a'.marks.val[object.val]!).val = max (a.marks.val[object.val]!).val e.val ∧
         ∀ j, j ≠ object.val → a'.marks.val[j]! = a.marks.val[j]!) ∧
-      (b = false → a' = a) ⦄ := by
+      (b = false → a' = a) ∧ a'.places = a.places ⦄ := by
   unfold account.Account.reach
   have hi := cast_usize object (by omega)
   have hlen : a.marks.val.length = 256 := by scalar_tac
@@ -341,7 +342,7 @@ theorem reach_spec (a : Account) (object e : U64) (ho : object.val < 256) :
   · simp only [WP.spec_ok, WP.uncurry'_pair]
     have : e.val ≤ mark.val := by scalar_tac
     refine ⟨trivial, trivial, ⟨fun _ => Or.inl (by omega), fun _ => trivial⟩,
-      fun _ => ⟨by omega, by omega, fun _ _ => trivial⟩, fun h => by simp at h⟩
+      fun _ => ⟨by omega, by omega, fun _ _ => trivial⟩, by simp⟩
   · have hlt : mark.val < e.val := by scalar_tac
     step
     step
@@ -353,7 +354,7 @@ theorem reach_spec (a : Account) (object e : U64) (ho : object.val < 256) :
       have hc := b_post3.mp hb
       subst hb
       refine ⟨b_post, b_post1, ⟨fun _ => Or.inr (by omega), fun _ => trivial⟩,
-        fun _ => ⟨by omega, ?_, ?_⟩, fun h => by simp at h⟩
+        fun _ => ⟨by omega, ?_, ?_⟩, fun h => by simp at h, b_post6⟩
       · rw [a_post, Array.set_val_eq, hio, get_set_eq64 _ _ _ (by omega)]
         omega
       · intro j hj
@@ -366,7 +367,7 @@ theorem reach_spec (a : Account) (object e : U64) (ho : object.val < 256) :
       subst hf
       simp only [WP.spec_ok, WP.uncurry'_pair]
       refine ⟨b_post, b_post1, ⟨fun h => by simp at h, fun q => absurd q (by omega)⟩,
-        fun h => by simp at h, fun _ => hsame⟩
+        fun h => by simp at h, fun _ => hsame, by rw [hsame]⟩
 
 /-- info: 'CheckerProof.new_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

@@ -35,13 +35,22 @@
 //!   memory. [`Gate::random`] fills memory of the region with random
 //!   bytes of the host.
 //!
-//! * [`Gate::file`] is every call on the files of the one directory of the
-//!   host that a tenant may be given. What such a call reads or writes of
-//!   memory is in the tenant's region and nowhere else.
+//! * [`Gate::file`] and [`Gate::named`] are every call on the files of
+//!   the one directory of the host that a tenant may be given. What such
+//!   a call reads or writes of memory is in the tenant's region and
+//!   nowhere else. A call that goes by a name goes through `named`, which
+//!   gives the host layer a name only if it is one name
+//!   ([`crate::policy::one_name`]).
+//!
+//! * [`Gate::net`] and [`Gate::connect`] are every call on a tenant's
+//!   sockets. `connect` asks the host layer to connect only to an address
+//!   that a tenant may connect to ([`crate::policy::may_connect`]).
 //!
 //! A tenant can have several sandboxes, each with a gate of its own.
-//! [`apart`] says whether two of them share no memory; the host asks it
-//! before it lets a new sandbox be used.
+//! [`apart`] says whether two of them share no memory. [`Gate::setup`]
+//! asks it for the new sandbox and every sandbox that the tenant's
+//! account has noted, and gives no gate for a sandbox that shares a byte
+//! with one of them.
 //!
 //! The gate counts the memory it gives, on the one [`Account`] of the
 //! tenant that the host layer keeps: the pages that [`Gate::map`] makes
@@ -60,6 +69,7 @@
 //! The host layer behind [`Host`] is trusted and assumed.
 
 use crate::account::{Account, OBJECTS};
+use crate::policy::{may_connect, one_name};
 use crate::{ADDR_LIMIT, CODE_SIZE, DATA_SIZE, Layout, layout, may_install, valid_pc};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -254,23 +264,56 @@ pub trait Host {
     fn random(&mut self, addr: u64, len: u64) -> bool;
     /// A call on a file or directory of the tenant's directory, which the
     /// host opened before the tenant started. `handle` names a file or
-    /// directory that an earlier call opened, 0 the directory itself. What
-    /// `op` and `arg` mean is the host layer's to say. The memory the call
-    /// reads or writes is the `len` bytes at host address `addr`: a name,
-    /// or the bytes of a file. The result is what Linux would return: a
-    /// number that is not negative, or an error. Nothing but those bytes
-    /// is written. The gate calls this only for ranges of the region.
+    /// directory that an earlier call opened, 0 the directory itself. The
+    /// call is on what `handle` names and on nothing else: it takes no
+    /// name. What `op` and `arg` mean is the host layer's to say. The
+    /// memory the call reads or writes is the `len` bytes at host address
+    /// `addr`: the bytes of a file, or what is said of one. The result is
+    /// what Linux would return: a number that is not negative, or an
+    /// error. Nothing but those bytes is written. The gate calls this only
+    /// for ranges of the region.
     fn file(&mut self, op: u32, handle: u64, addr: u64, len: u64, arg: u64) -> u64;
+    /// A call on what has the name `name` in the directory `handle` of
+    /// the tenant's directory. `other` is a second name, for a call that
+    /// takes two, or empty. These are the only names of files that the
+    /// host layer gets, and it looks for each in one directory that an
+    /// earlier call opened. The gate calls this only with a `name` that
+    /// is one name, and an `other` that is one name or empty
+    /// ([`crate::policy::one_name`]). The rest is as for `file`.
+    #[allow(clippy::too_many_arguments)]
+    fn named(
+        &mut self,
+        op: u32,
+        handle: u64,
+        name: &[u8],
+        other: &[u8],
+        addr: u64,
+        len: u64,
+        arg: u64,
+    ) -> u64;
     /// A call on a socket of the tenant: a connection to another machine,
     /// or a port of the host that the tenant was given before it started.
-    /// `handle` names a socket that an earlier call made. What `op` and
-    /// `arg` mean, and which addresses a tenant may reach, is the host
-    /// layer's to say. The memory the call reads or writes is the `len`
-    /// bytes at host address `addr`: an address, or bytes that are sent or
+    /// `handle` names a socket that an earlier call made. The call
+    /// connects to nothing: that is `connect`. What `op` and `arg` mean
+    /// is the host layer's to say. The memory the call reads or writes is
+    /// the `len` bytes at host address `addr`: bytes that are sent or
     /// received. The result is what Linux would return: a number that is
     /// not negative, or an error. Nothing but those bytes is written. The
     /// gate calls this only for ranges of the region.
     fn net(&mut self, op: u32, handle: u64, addr: u64, len: u64, arg: u64) -> u64;
+    /// Whether the tenant has a network, as whoever started it said.
+    fn network(&self) -> bool;
+    /// Whether the tenant may connect to this machine's own loopback, as
+    /// whoever started it said.
+    fn loopback(&self) -> bool;
+    /// Connect to the port `port` at the address `address` of the
+    /// Internet protocol, version 4, and to nothing else. What `kind`
+    /// means is the host layer's to say. The result is what Linux would
+    /// return: the handle of the new socket, or an error. Changes no
+    /// memory. The gate calls this only for an address that a tenant may
+    /// connect to ([`crate::policy::may_connect`]), with what `network`
+    /// and `loopback` say.
+    fn connect(&mut self, address: [u8; 4], port: u16, kind: u64) -> u64;
     /// The tenant's account of memory: one for all sandboxes of the
     /// tenant, and the same one at every call. The host layer keeps it,
     /// and changes nothing in it but what it holds for the tenant itself
@@ -402,7 +445,8 @@ impl<H: Host> Gate<H> {
     /// tenant's region with its guard zone, and the code cache with the
     /// nucleus's page before it and the entry slot at its start. `handler`
     /// is the address of the function the entry code calls. `None` if the
-    /// host has no memory, or put it where no layout is possible.
+    /// host has no memory, or put it where no layout is possible, or where
+    /// it shares a byte with another sandbox of the tenant.
     pub fn setup(mut host: H, handler: u64) -> Option<Gate<H>> {
         let Some(base) = host.reserve_region(DATA_SIZE + GUARD) else {
             return None;
@@ -417,6 +461,13 @@ impl<H: Host> Gate<H> {
         // written now: memory the tenant has.
         if !host.account().take(2) {
             host.over();
+            return None;
+        }
+        // Only a sandbox that lies apart from every other one of the
+        // tenant: the account notes where they lie, and notes this one
+        // if it is given.
+        if !host.account().place(&l) {
+            host.account().give(2);
             return None;
         }
         host.write_page(page, &PAGE);
@@ -647,9 +698,9 @@ impl<H: Host> Gate<H> {
     }
 
     /// A call on a file or directory of the tenant's directory of the
-    /// host, with the `len` bytes at guest address `g` as its memory. The
-    /// result is what Linux would return. `None` if the range is not the
-    /// tenant's.
+    /// host that takes no name, with the `len` bytes at guest address `g`
+    /// as its memory. The result is what Linux would return. `None` if
+    /// the range is not the tenant's.
     pub fn file(&mut self, op: u32, handle: u64, g: u64, len: u64, arg: u64) -> Option<u64> {
         if g <= DATA_SIZE && len <= DATA_SIZE - g {
             Some(self.host.file(op, handle, self.layout.base + g, len, arg))
@@ -658,9 +709,54 @@ impl<H: Host> Gate<H> {
         }
     }
 
-    /// A call on a socket of the tenant, with the `len` bytes at guest
-    /// address `g` as its memory. The result is what Linux would return.
-    /// `None` if the range is not the tenant's.
+    /// A call on what has the name `name` in a directory of the tenant's
+    /// directory of the host, with `other` as a second name if the call
+    /// takes two, and the `len` bytes at guest address `g` as its memory.
+    /// The result is what Linux would return. `None` if `name` is not one
+    /// name, `other` is neither empty nor one name, or the range is not
+    /// the tenant's: the host layer is not asked then.
+    #[allow(clippy::too_many_arguments)]
+    pub fn named(
+        &mut self,
+        op: u32,
+        handle: u64,
+        name: &[u8],
+        other: &[u8],
+        g: u64,
+        len: u64,
+        arg: u64,
+    ) -> Option<u64> {
+        if g <= DATA_SIZE
+            && len <= DATA_SIZE - g
+            && one_name(name)
+            && (other.len() == 0 || one_name(other))
+        {
+            Some(
+                self.host
+                    .named(op, handle, name, other, self.layout.base + g, len, arg),
+            )
+        } else {
+            None
+        }
+    }
+
+    /// Connect to the port `port` at the address `address`. The result is
+    /// what Linux would return. `None` if the address is not one the
+    /// tenant may connect to: the host layer is not asked to connect
+    /// then.
+    pub fn connect(&mut self, address: [u8; 4], port: u16, kind: u64) -> Option<u64> {
+        let network = self.host.network();
+        let loopback = self.host.loopback();
+        if may_connect(address, network, loopback) {
+            Some(self.host.connect(address, port, kind))
+        } else {
+            None
+        }
+    }
+
+    /// A call on a socket of the tenant that connects to nothing, with
+    /// the `len` bytes at guest address `g` as its memory. The result is
+    /// what Linux would return. `None` if the range is not the tenant's.
     pub fn net(&mut self, op: u32, handle: u64, g: u64, len: u64, arg: u64) -> Option<u64> {
         if g <= DATA_SIZE && len <= DATA_SIZE - g {
             Some(self.host.net(op, handle, self.layout.base + g, len, arg))

@@ -46,7 +46,7 @@ pub mod net;
 pub mod outside;
 
 use checker::DATA_SIZE;
-use checker::gate::{ENTER_OFFSET, EXIT_OFFSET, GUARD, Gate, PAGE_SIZE, Start, apart};
+use checker::gate::{ENTER_OFFSET, EXIT_OFFSET, GUARD, Gate, PAGE_SIZE, Start};
 use host::{HostLayer, PAGE};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 
@@ -84,8 +84,9 @@ impl Sandboxes<HostLayer> for Boxes {
 }
 
 /// How many sandboxes a tenant can have. Each takes 20 GiB of this
-/// process's address space, whatever is in it.
-const MOST_SANDBOXES: usize = 64;
+/// process's address space, whatever is in it. The account notes no
+/// more, and the gate then gives none.
+const MOST_SANDBOXES: usize = checker::account::SANDBOXES;
 
 impl Boxes {
     /// Set up one more sandbox, as the first one: the gate reserves and
@@ -96,18 +97,12 @@ impl Boxes {
             self.full = true;
             return;
         }
+        // The gate gives only a sandbox that shares no memory with the
+        // others: it asks the proven `apart` for each that the tenant's
+        // account has noted (`setup_spec`).
         match Gate::setup(HostLayer::new(), handler_entry as *const () as u64) {
-            // Only a sandbox that shares no memory with the others, which
-            // the proven `apart` decides.
-            Some(gate)
-                if self
-                    .gates
-                    .iter()
-                    .all(|g| apart(&g.layout(), &gate.layout())) =>
-            {
-                self.gates.push(gate)
-            }
-            _ => self.full = true,
+            Some(gate) => self.gates.push(gate),
+            None => self.full = true,
         }
     }
 }

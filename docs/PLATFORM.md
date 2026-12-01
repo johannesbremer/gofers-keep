@@ -270,8 +270,10 @@ What has to be added, in this order, each before the feature that needs it:
    its own region only), under the nucleus's instructions (they change the
    nucleus's stack only), and when the handler calls the gates of any of
    them (`handling_keep`). This needs the sandboxes to lie apart. The
-   proven `apart` decides that (`apart_spec`), and the host asks it for
-   every pair before it uses a new sandbox. A new sandbox is set up by
+   proven `apart` decides that (`apart_spec`), and the gate's `setup`
+   asks it for every sandbox that the tenant's account has noted, before
+   it gives a gate (`grow_apart`, since 2026-12-01; before that the host
+   asked, in three lines that were assumed). A new sandbox is set up by
    the same proven `setup`, which changes no byte outside the new sandbox
    (`grow`).
 4. **One theorem about a container.** Done as the three theorems above
@@ -535,7 +537,8 @@ Each step ends with a test in the repository, and none needs the next.
      README says (`refinement/CheckerProof/Policy.lean`, `one_name_spec`
      and `may_connect_spec`), tested at its edges on the compiled code,
      and 20 mutants of them fail both. That the host layer asks before
-     it acts is still the host layer's.
+     it acts was the host layer's then. Since 2026-12-01 the gate asks:
+     see "The gate asks" below.
      The count of a tenant's memory went into the gate
      (`checker/src/account.rs`, `checker/src/gate.rs`): the gate notes
      which pages of a region are the tenant's own, counts memory objects
@@ -660,6 +663,44 @@ Each step ends with a test in the repository, and none needs the next.
      - Not done: translated code itself. It takes 1.4 to 1.9 times
        native in C, more where the guest uses the registers that are the
        sandbox's own.
+   - Done: the gate asks (2026-12-01). Three checks were proven
+     functions that trusted code in `keep/` had to call, and that it
+     called them was read and not proven. Now the gate calls them, and
+     that it does is a theorem.
+     - Names of files. A call on the tenant's files that goes by a name
+       goes through `Gate::named`, with the name as a value and not as
+       memory. The gate hands the host layer no name that `one_name`
+       does not accept (`named_asks`, with nothing assumed of the host
+       layer). `keep/src/files.rs` decides nothing about names any more;
+       its calls without a name take none.
+     - Addresses. To connect goes through `Gate::connect`, with the
+       address as a value. The gate has the host layer connect only
+       where `may_connect` allows, by what the host layer says of the
+       network and the loopback (`connect_asks`).
+     - Sandboxes that lie apart. The tenant's account notes where its
+       sandboxes lie. `Gate::setup` asks `apart` for the new one and
+       each that is noted, and gives no gate otherwise (`setup_spec`,
+       `grow_apart`). No call of a gate changes what is noted
+       (`calls_account`). The three lines in `keep/` that asked are
+       gone, and so is the assumption about them.
+     - The supervisor takes a kernel's call apart for this
+       (`supervisor/src/calls.rs`, untrusted): the kernel in the sandbox
+       still makes file(op, handle, addr, len, arg) and net(...) with
+       names and addresses in its memory.
+     - The assumptions about the host layer are narrower for it:
+       `HostOk.named` is assumed for names that are one name only, and
+       `HostOk.connect` for addresses a tenant may connect to only. A
+       gate that did not ask would not pass `named_spec` and
+       `connect_spec`.
+     - Still assumed of the host layer: that it uses as a name only
+       what the gate handed it as one, connects only where the gate
+       said, and hands every gate of a tenant the same account.
+     - The tests of the host layer's file and socket calls go through
+       the gate now (`keep/tests/tenant/mod.rs`): what they try is what
+       a tenant can reach.
+     - Found on the way: a `setup` that was refused for the limit of
+       memory would have left its place noted. A place is noted only for
+       a sandbox that is given.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor

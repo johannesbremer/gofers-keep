@@ -2,16 +2,21 @@
   What a tenant may name, and where it may connect
   (`checker/src/policy.rs`).
 
-  The host layer asks two questions before it acts for a tenant: whether
+  Two questions are asked before the host layer acts for a tenant: whether
   some bytes are one name of a file, and whether an address is one a
   tenant may connect to. The theorems here say what the answers are, in
   both directions: `one_name` says yes exactly for the names `IsName`
   describes, and `may_connect` exactly for the addresses `MayConnect`
   describes. Neither panics.
 
-  Not said here: that the host layer asks before it acts, and that the
-  host's system calls do with a name what one expects of one name. That
-  is the host layer's (`keep/src/files.rs`, `keep/src/net.rs`).
+  The gate asks them, before it hands the host layer a name or an address:
+  `named_asks` and `connect_asks` in `Gate.lean`.
+
+  Not said here: that the host layer uses as names of files only what the
+  gate handed it as names, that it connects only where the gate told it
+  to, and that the host's system calls do with a name what one expects of
+  one name. That is the host layer's (`keep/src/files.rs`,
+  `keep/src/net.rs`).
 -/
 import Aeneas
 import Checker

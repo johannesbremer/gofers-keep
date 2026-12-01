@@ -20,17 +20,26 @@ set_option maxRecDepth 2048
 
 namespace checker
 
+/-- [checker::Layout]
+    Source: 'src/lib.rs', lines 55:0-62:1
+    Visibility: public -/
+structure Layout where
+  base : Std.U64
+  guard : Std.U64
+  code_base : Std.U64
+
 /-- [checker::account::Account]
-    Source: 'src/account.rs', lines 31:0-42:1
+    Source: 'src/account.rs', lines 44:0-58:1
     Visibility: public -/
 structure account.Account where
   limit : Std.U64
   rest : Std.U64
   used : Std.U64
   marks : Array Std.U64 256#usize
+  places : alloc.vec.Vec Layout
 
 /-- Trait declaration: [checker::gate::Host]
-    Source: 'src/gate.rs', lines 160:0-283:1
+    Source: 'src/gate.rs', lines 170:0-326:1
     Visibility: public -/
 structure gate.Host (Self : Type _) where
   reserve_region : Self → Std.U64 → Result ((Option Std.U64) × Self)
@@ -58,21 +67,19 @@ structure gate.Host (Self : Type _) where
   random : Self → Std.U64 → Std.U64 → Result (Bool × Self)
   file : Self → Std.U32 → Std.U64 → Std.U64 → Std.U64 → Std.U64 →
     Result (Std.U64 × Self)
+  named : Self → Std.U32 → Std.U64 → Slice Std.U8 → Slice Std.U8 →
+    Std.U64 → Std.U64 → Std.U64 → Result (Std.U64 × Self)
   net : Self → Std.U32 → Std.U64 → Std.U64 → Std.U64 → Std.U64 →
     Result (Std.U64 × Self)
+  network : Self → Result Bool
+  loopback : Self → Result Bool
+  connect : Self → Array Std.U8 4#usize → Std.U16 → Std.U64 → Result
+    (Std.U64 × Self)
   account : Self → Result (account.Account × (account.Account → Self))
   over : Self → Result Self
 
-/-- [checker::Layout]
-    Source: 'src/lib.rs', lines 55:0-62:1
-    Visibility: public -/
-structure Layout where
-  base : Std.U64
-  guard : Std.U64
-  code_base : Std.U64
-
 /-- [checker::gate::Gate]
-    Source: 'src/gate.rs', lines 292:0-302:1
+    Source: 'src/gate.rs', lines 335:0-345:1
     Visibility: public -/
 structure gate.Gate (H : Type _) where
   layout : Layout
@@ -81,7 +88,7 @@ structure gate.Gate (H : Type _) where
   code : Std.U64
 
 /-- [checker::gate::Start]
-    Source: 'src/gate.rs', lines 332:0-343:1
+    Source: 'src/gate.rs', lines 375:0-386:1
     Visibility: public -/
 structure gate.Start where
   rt : Std.U64

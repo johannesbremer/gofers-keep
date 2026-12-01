@@ -1,13 +1,17 @@
-//! The trusted file calls (`keep/src/files.rs`) on a real directory: what
-//! they do, and what they refuse so that a tenant stays inside its
-//! directory.
+//! The file calls on a real directory, as a tenant makes them: through the
+//! gate, which lets only one name through as a name, to the trusted host
+//! layer (`keep/src/files.rs`). What they do, and what is refused so
+//! that a tenant stays inside its directory.
+
+mod tenant;
 
 use keep::files::{
     CLOSE, CREATE, DIRECTORY, EXCLUSIVE, LIST, LOOK, MAKE_LINK, OPEN, READ, READ_LINK, REMOVE,
-    RENAME, SET_MODE, SET_TIMES, STAT, SYNC, TO_WRITE, TRUNCATE, WRITE, call, set_directory,
+    RENAME, SET_MODE, SET_TIMES, STAT, SYNC, TO_WRITE, TRUNCATE, WRITE, set_directory,
 };
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
+use tenant::file as call;
 
 const EPERM: u64 = -1i64 as u64;
 const ENOENT: u64 = -2i64 as u64;

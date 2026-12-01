@@ -1,8 +1,11 @@
 //! The tenant's sockets: connections that the host makes for a tenant to
 //! other machines, and ports of the host that a tenant was given. Trusted,
 //! as the rest of the host layer; the gate passes its calls on to here
-//! (`Gate::net`), and has checked that the memory of a call lies in the
-//! tenant's region.
+//! (`Gate::net`, `Gate::connect`). It has checked that the memory of a
+//! call lies in the tenant's region, and that an address to connect to
+//! is one the tenant may connect to (`checker::policy::may_connect`,
+//! with what `network` and `loopback` say here): nothing here decides
+//! that.
 //!
 //! What a tenant can do with them:
 //!
@@ -35,11 +38,12 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Connect to the address in the call's memory: four bytes of address and
-/// two of port, the first byte first. `arg` says what kind: `STREAM` or
+/// Connect to an address and a port. `arg` says what kind: `STREAM` or
 /// `DATAGRAMS`. Returns the new handle. A stream is not connected yet when
 /// the call returns: it is when it can be written to, and `STATE` then
-/// says how it went.
+/// says how it went. This one is not among the calls of `call`: the gate
+/// has it by itself (`connect`), with the address as a value and not in
+/// memory.
 pub const CONNECT: u32 = 1;
 /// Send the bytes in the call's memory on `handle`. Returns how many were
 /// taken.
@@ -111,6 +115,17 @@ static WAITED_FOR: Mutex<Vec<libc::pollfd>> = Mutex::new(Vec::new());
 static ALLOWED: AtomicBool = AtomicBool::new(false);
 /// Whether it may connect to this machine's own loopback.
 static LOOPBACK: AtomicBool = AtomicBool::new(false);
+
+/// Whether the tenant has a network. The gate asks.
+pub fn network() -> bool {
+    ALLOWED.load(Ordering::SeqCst)
+}
+
+/// Whether the tenant may connect to this machine's own loopback. The
+/// gate asks.
+pub fn loopback() -> bool {
+    LOOPBACK.load(Ordering::SeqCst)
+}
 
 /// Give the tenant a network; with `loopback`, this machine's own
 /// loopback too.
@@ -225,10 +240,46 @@ fn ready(mut p: libc::pollfd) -> u16 {
     is
 }
 
-/// A call. `memory` is the memory of the call, which the caller knows to
-/// be memory of the tenant that may be read, and written if
-/// `writes_memory(op)`.
-pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
+/// Connect to the port `port` at `address`, and to nothing else, as a
+/// stream (`STREAM`) or for datagrams (`DATAGRAMS`). The caller knows
+/// that the tenant may connect there: the gate has asked the proven
+/// `may_connect` (`connect_asks` in `refinement/CheckerProof/Gate.lean`).
+/// Returns the new handle.
+pub fn connect(address: [u8; 4], port: u16, kind: u64) -> u64 {
+    let Ok(mut sockets) = SOCKETS.lock() else {
+        return err(EIO);
+    };
+    let (kind, of) = match kind {
+        STREAM => (Kind::Stream, libc::SOCK_STREAM),
+        DATAGRAMS => (Kind::Datagrams, libc::SOCK_DGRAM),
+        _ => return err(EINVAL),
+    };
+    let Some(fd) = socket(of) else {
+        return last();
+    };
+    let mut name: libc::sockaddr_in = unsafe { core::mem::zeroed() };
+    name.sin_len = core::mem::size_of::<libc::sockaddr_in>() as u8;
+    name.sin_family = libc::AF_INET as libc::sa_family_t;
+    name.sin_port = port.to_be();
+    name.sin_addr.s_addr = u32::from_ne_bytes(address);
+    let done = unsafe {
+        libc::connect(
+            fd.as_raw_fd(),
+            (&name as *const libc::sockaddr_in).cast(),
+            core::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+        )
+    };
+    // A stream connects while the tenant goes on.
+    if done != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINPROGRESS) {
+        return last();
+    }
+    keep(&mut sockets, Socket { fd, kind })
+}
+
+/// A call that connects to nothing. `memory` is the memory of the call,
+/// which the caller knows to be memory of the tenant that may be read,
+/// and written if `writes_memory(op)`.
+pub fn call(op: u32, handle: u64, memory: &mut [u8], _arg: u64) -> u64 {
     let network = ALLOWED.load(Ordering::SeqCst);
     let Ok(mut sockets) = SOCKETS.lock() else {
         return err(EIO);
@@ -246,46 +297,6 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
             .map(|s| (s.fd.as_raw_fd(), s.kind))
     };
     match op {
-        CONNECT => {
-            let Ok(to) = <[u8; 6]>::try_from(&*memory) else {
-                return err(EINVAL);
-            };
-            let address = [to[0], to[1], to[2], to[3]];
-            // Where a tenant may connect is decided in the proven crate,
-            // and proven there to be what it says
-            // (`refinement/CheckerProof/Policy.lean`).
-            let loopback = LOOPBACK.load(Ordering::SeqCst);
-            if !checker::policy::may_connect(address, network, loopback) {
-                return err(ENETUNREACH);
-            }
-            let (kind, of) = match arg {
-                STREAM => (Kind::Stream, libc::SOCK_STREAM),
-                DATAGRAMS => (Kind::Datagrams, libc::SOCK_DGRAM),
-                _ => return err(EINVAL),
-            };
-            let Some(fd) = socket(of) else {
-                return last();
-            };
-            let mut name: libc::sockaddr_in = unsafe { core::mem::zeroed() };
-            name.sin_len = core::mem::size_of::<libc::sockaddr_in>() as u8;
-            name.sin_family = libc::AF_INET as libc::sa_family_t;
-            name.sin_port = u16::from_be_bytes([to[4], to[5]]).to_be();
-            name.sin_addr.s_addr = u32::from_ne_bytes(address);
-            let done = unsafe {
-                libc::connect(
-                    fd.as_raw_fd(),
-                    (&name as *const libc::sockaddr_in).cast(),
-                    core::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-                )
-            };
-            // A stream connects while the tenant goes on.
-            if done != 0
-                && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINPROGRESS)
-            {
-                return last();
-            }
-            keep(&mut sockets, Socket { fd, kind })
-        }
         SEND => {
             let Some((fd, Kind::Stream | Kind::Datagrams)) = at(&sockets, handle) else {
                 return err(EBADF);

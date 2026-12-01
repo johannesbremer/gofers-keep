@@ -1,13 +1,16 @@
-//! The trusted socket calls (`keep/src/net.rs`) under calls made at
-//! random, for a tenant with a network: it connects to nothing of this
+//! The socket calls, through the gate to the trusted host layer
+//! (`keep/src/net.rs`), under calls made at random, for a tenant with a network: it connects to nothing of this
 //! machine's own, and to no address that is for many machines.
 //!
 //! The addresses tried here are only such as must be refused. A test
 //! that tried others would send packets to machines of strangers.
 
-use keep::net::{CONNECT, DATAGRAMS, STREAM, WAIT, allow, call};
+mod tenant;
+
+use keep::net::{CONNECT, DATAGRAMS, STREAM, WAIT, allow};
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::time::{Duration, Instant};
+use tenant::net as call;
 
 struct XorShift(u64);
 

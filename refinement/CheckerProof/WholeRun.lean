@@ -42,7 +42,8 @@
   itself (`Handling`). When a run is back in the
   host, every sandbox is still set up (`Good.done_setup`), and a run from
   the prologue of any of them is good again (`again`). `grow` is the step
-  in between that adds a sandbox.
+  in between that adds a sandbox, and `grow_apart` says that the new one
+  lies apart from the others: `setup` gives no other.
 
   Assumed: the host layer (`HostOk`, `SetupOk`), what the moves say about
   the handler and the fault handler, and the engine's model of the CPU.
@@ -1141,7 +1142,9 @@ theorem again {H : Type} {W W' : World H} (hW : W.Ok) (hW' : W'.Ok) {d s0 : Stat
 two runs. Then the new sandbox is set up, with a layout that is placed as
 the proofs assume. And a sandbox that was set up before and lies apart from
 the new one is still set up: the setup has changed no byte of it. That it
-lies apart is what the Rust `apart` decides (`apart_spec`). -/
+lies apart is what the Rust `apart` decides (`apart_spec`), and `setup`
+has asked it for every sandbox the tenant's account has noted
+(`grow_apart`). -/
 theorem grow {H : Type} {inst : Host H} {mem : H → Memory} (hs : SetupOk inst mem)
     {h0 : H} {handler : U64} {g : Gate H}
     (hsetup : Gate.setup inst h0 handler = ok (some g)) :
@@ -1164,6 +1167,41 @@ theorem grow {H : Type} {inst : Host H} {mem : H → Memory} (hs : SetupOk inst 
     BitVec.eq_of_toNat_eq (hc.trans (by rw [BitVec.toNat_ofNat]; omega))
   subst hS
   simp [slotProg_at] at ha
+
+/-- One more sandbox lies apart from every sandbox the tenant has. The
+account of the tenant has noted where its sandboxes lie, and they lie
+apart, each from each other (`PlacesApart`). Then the sandbox of a gate
+that `setup` gives lies apart from each of them, it is noted with them,
+and what is noted still lies apart. Whatever is called on the gate
+afterwards, the same sandboxes stay noted (`calls_account`, the last part
+of `Counted`).
+
+So a sandbox lies apart from the others because `setup` gave it, and not
+because whoever called `setup` asked: with `grow` and
+`PlacesApart.apart`, this is the `apart` that `World.Ok` wants.
+
+Assumed: the host layer keeps the account (`AccountKept`), and hands the
+same one to every gate of a tenant. -/
+theorem grow_apart {H : Type} {inst : Host H} {mem : H → Memory} (hs : SetupOk inst mem)
+    {acct : H → checker.account.Account} (hk : AccountKept inst acct)
+    {h0 : H} {handler : U64} {g : Gate H}
+    (hsetup : Gate.setup inst h0 handler = ok (some g)) :
+    (∀ l0 ∈ (acct h0).places.val, ApartR l0 g.layout) ∧
+      (acct g.host).places.val = (acct h0).places.val ++ [g.layout] ∧
+      (PlacesApart (acct h0) → PlacesApart (acct g.host)) := by
+  have hspec := setup_spec hs h0 handler
+  rw [hsetup] at hspec
+  simp only [WP.spec_ok] at hspec
+  obtain ⟨-, -, -, -, hnoted, hapart⟩ := (hspec g rfl).2.2.2 acct hk
+  refine ⟨hapart, hnoted, fun h => ?_⟩
+  unfold PlacesApart
+  rw [hnoted, List.pairwise_append]
+  exact ⟨h, List.pairwise_singleton _ _, fun x hx y hy => by
+    rw [List.mem_singleton] at hy; subst hy; exact hapart x hx⟩
+
+/-- info: 'CheckerProof.grow_apart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms grow_apart
 
 /-- info: 'CheckerProof.grow' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

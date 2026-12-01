@@ -587,8 +587,8 @@ machine at hand.
      memory without a name.
 
    - **A kernel in the sandbox runs applications.** A tenant can have
-     several sandboxes, each set up by the same proven `setup`, and the
-     host asks the proven `apart` that they share no memory. A kernel in
+     several sandboxes, each set up by the same proven `setup`, which
+     asks the proven `apart` that they share no memory. A kernel in
      the first one gets the others with six calls: a sandbox, memory
      objects mapped into it, and a thread of its own that goes on there
      until the application makes a system call or faults. Sandboxed code
