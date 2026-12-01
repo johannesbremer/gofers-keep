@@ -17,7 +17,8 @@
 //!
 //! How a word is run: a piece of machine code (the frame, [`frame`]) loads
 //! every register from a block of memory, runs the word, and stores every
-//! register back. `x18` is the exception: the system may own it, so it is
+//! register back. `x18` is the exception: the system may own it (on
+//! Windows it points at what the system keeps of the thread), so it is
 //! never loaded, and no word that would write it is run. Behind the word
 //! and before it lie places to land, so that a branch shows where it went.
 //! A load or a store gets a base register that points into 64 KiB of
@@ -424,6 +425,7 @@ pub fn case(r: &mut Random, (mask, value): (u32, u32), places: &Places) -> Optio
                 return None;
             }
         }
+        Instr::Ldr { t: 18, .. } => return None,
         Instr::Ldr { m, .. } | Instr::Str { m, .. } => {
             memory = true;
             match m {
