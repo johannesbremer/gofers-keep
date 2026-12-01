@@ -25,9 +25,10 @@ permissions:
   contents: read
 
 # A newer push to a branch or pull request replaces the run for the older
-# one. On main every push is checked to the end.
+# one. On main every push is checked to the end: each has a group of its
+# own, so that none waits for another and none is dropped while it waits.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'latest' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
