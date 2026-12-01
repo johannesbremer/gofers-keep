@@ -14,6 +14,7 @@
 //! that never comes back to the nucleus, or keeps the supervisor busy for
 //! long, sleeps like any other.
 
+use crate::os;
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 /// The most that can be saved up: a share of this much time, in
@@ -32,15 +33,6 @@ static ACCOUNT: AtomicI64 = AtomicI64::new(0);
 static THEN: AtomicU64 = AtomicU64::new(0);
 static USED_THEN: AtomicU64 = AtomicU64::new(0);
 
-fn clock(which: libc::clockid_t) -> u64 {
-    let mut t = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    unsafe { libc::clock_gettime(which, &mut t) };
-    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
-}
-
 /// From now on the tenant gets `thousandths` thousandths of a processor,
 /// and one thousandth at least. A whole one or more is all it can use
 /// anyway: no limit.
@@ -51,37 +43,21 @@ pub fn set_processors(thousandths: u32) {
     let share = thousandths.max(1);
     SHARE.store(share, Ordering::SeqCst);
     ACCOUNT.store(PERIOD / 1000 * share as i64, Ordering::SeqCst);
-    THEN.store(clock(libc::CLOCK_MONOTONIC), Ordering::SeqCst);
-    USED_THEN.store(clock(libc::CLOCK_PROCESS_CPUTIME_ID), Ordering::SeqCst);
-    unsafe {
-        let mut action: libc::sigaction = core::mem::zeroed();
-        action.sa_sigaction = on_time_used as extern "C" fn(i32) as usize;
-        // A call of the system that the signal interrupts starts again.
-        action.sa_flags = libc::SA_RESTART;
-        libc::sigemptyset(&mut action.sa_mask);
-        libc::sigaction(libc::SIGPROF, &action, core::ptr::null_mut());
-        let every = libc::timeval {
-            tv_sec: 0,
-            tv_usec: EVERY,
-        };
-        let timer = libc::itimerval {
-            it_interval: every,
-            it_value: every,
-        };
-        libc::setitimer(libc::ITIMER_PROF, &timer, core::ptr::null_mut());
-    }
+    THEN.store(os::steady(), Ordering::SeqCst);
+    USED_THEN.store(os::processor_time(), Ordering::SeqCst);
+    os::on_processor_time(EVERY, on_time_used);
 }
 
 /// The process has used processor time: keep the account, and sleep if it
-/// is overdrawn. Makes only calls that a signal handler may make.
+/// is overdrawn. Makes only calls that may be made anywhere.
 extern "C" fn on_time_used(_signal: i32) {
-    let error = unsafe { *libc::__error() };
+    let error = os::error_now();
     let share = SHARE.load(Ordering::Relaxed) as i64;
     if share == 0 {
         return;
     }
-    let now = clock(libc::CLOCK_MONOTONIC);
-    let used = clock(libc::CLOCK_PROCESS_CPUTIME_ID);
+    let now = os::steady();
+    let used = os::processor_time();
     let passed = now.saturating_sub(THEN.swap(now, Ordering::Relaxed)) as i64;
     let spent = used.saturating_sub(USED_THEN.swap(used, Ordering::Relaxed)) as i64;
     let most = PERIOD / 1000 * share;
@@ -96,20 +72,15 @@ extern "C" fn on_time_used(_signal: i32) {
         // a sleep early: sleep on.
         let until = now + (-account / share).saturating_mul(1000) as u64;
         loop {
-            let at = clock(libc::CLOCK_MONOTONIC);
+            let at = os::steady();
             if at >= until {
                 THEN.store(at, Ordering::Relaxed);
                 break;
             }
-            let left = until - at;
-            let rest = libc::timespec {
-                tv_sec: (left / 1_000_000_000) as libc::time_t,
-                tv_nsec: (left % 1_000_000_000) as libc::c_long,
-            };
-            unsafe { libc::nanosleep(&rest, core::ptr::null_mut()) };
+            os::sleep(until - at);
         }
         account = 0;
     }
     ACCOUNT.store(account, Ordering::Relaxed);
-    unsafe { *libc::__error() = error };
+    os::set_error_now(error);
 }

@@ -468,7 +468,7 @@ Each step ends with a test in the repository, and none needs the next.
      pseudo-terminal of its own, and sends back what the process writes
      and its status. The gate did not change and nothing new is proven
      or to be proven; the trusted part is who gets to the socket
-     (`keep/src/control.rs`) and what `keep exec` makes of the answers
+     (`keep/src/os/macos_control.rs`, then `keep/src/control.rs`) and what `keep exec` makes of the answers
      (`keep/src/exec.rs`).
 
    - Done: a pass over what is trusted and not proven (2026-11-26):
@@ -730,6 +730,31 @@ Each step ends with a test in the repository, and none needs the next.
        word the checker's decoder reads, the model decodes.
      - The translator takes the surplus bits of such a rotation off, which
        is the same instruction.
+   - Done: the line between `keep` and the system it runs on
+     (2026-12-01), for Linux and Windows on arm64 to come.
+     - `keep/src/os/` is all of `keep` that names the system: its C
+       library, its descriptors, its signals. One file for each system,
+       with the same functions; `os/macos.rs` is the one so far, and
+       `os/macos_control.rs` the way in for a second command, which is
+       the system's as a whole.
+     - Outside it is what is the same everywhere: which pages of a region
+       a tenant has, the memory objects by number, the account
+       (`host.rs`); the table of handles and what a file call writes
+       (`files.rs`); the table of sockets (`net.rs`); the signals and the
+       terminal as a tenant is told of them (`outside.rs`); the account of
+       processor time (`limits.rs`); the messages of `keep exec`.
+     - The functions of `os/` are small and say what they have to do: an
+       open directory and one name in it, never a path; memory that is
+       reserved, mapped fresh or taken away; a fault with the address it
+       goes on at. They are what a second system has to supply, and what
+       the proofs' assumptions about the host layer are about.
+     - Nothing was to change in what `keep` does, and the tests are as
+       they were and pass. `tools/ci.sh` fails if a file outside `os/`
+       names the system.
+     - CI builds and tests what knows no system on arm64 Linux and
+       Windows as well: the checker, the translator, the supervisor and
+       the contract (`tools/ci.sh portable`). `keep` itself builds on
+       macOS only: the other two files of `os/` are not written.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor

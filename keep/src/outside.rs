@@ -18,11 +18,12 @@
 //! only passed on. The second one ends `keep` at once, whatever the tenant
 //! does.
 
+use crate::os;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 /// The terminal's settings as they were before `keep` changed them.
-static BEFORE: OnceLock<libc::termios> = OnceLock::new();
+static BEFORE: OnceLock<os::Terminal> = OnceLock::new();
 /// Whether the terminal is the tenant's now, with `keep`'s settings.
 static TAKEN: AtomicBool = AtomicBool::new(false);
 
@@ -32,40 +33,21 @@ static CAME: AtomicU64 = AtomicU64::new(0);
 /// How many signals asked `keep` to end.
 static ENDS: AtomicU32 = AtomicU32::new(0);
 /// A pipe that gets a byte with every signal, so that a wait ends.
-static WAKE: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
-
-/// The signals that are passed on. Their numbers are the same on macOS
-/// and on Linux: hang-up, interrupt, quit, terminate, and a change of the
-/// terminal's size.
-const PASSED_ON: [i32; 5] = [
-    libc::SIGHUP,
-    libc::SIGINT,
-    libc::SIGQUIT,
-    libc::SIGTERM,
-    libc::SIGWINCH,
-];
+static WAKE: [AtomicI32; 2] = [AtomicI32::new(os::NONE), AtomicI32::new(os::NONE)];
 
 /// If standard input and standard output are a terminal, make it the
 /// tenant's: no handling of lines and keys by the host. Returns whether it
 /// is. The terminal gets its settings back when `keep` ends.
 pub fn take_terminal() -> bool {
-    unsafe {
-        if libc::isatty(0) != 1 || libc::isatty(1) != 1 {
-            return false;
-        }
-        let mut settings: libc::termios = core::mem::zeroed();
-        if libc::tcgetattr(0, &mut settings) != 0 {
-            return false;
-        }
-        let before = *BEFORE.get_or_init(|| settings);
-        let mut raw = before;
-        libc::cfmakeraw(&mut raw);
-        if libc::tcsetattr(0, libc::TCSANOW, &raw) != 0 {
-            return false;
-        }
-        TAKEN.store(true, Ordering::SeqCst);
-        libc::atexit(at_exit);
+    let Some(settings) = os::terminal() else {
+        return false;
+    };
+    let before = *BEFORE.get_or_init(|| settings);
+    if !before.make_raw() {
+        return false;
     }
+    TAKEN.store(true, Ordering::SeqCst);
+    os::at_end(at_exit);
     true
 }
 
@@ -89,10 +71,7 @@ pub fn tidy_on_panic() {
 pub fn end(status: i32, message: &[u8]) -> ! {
     give_back_terminal();
     crate::control::take_away();
-    unsafe {
-        libc::write(2, message.as_ptr().cast(), message.len());
-        libc::_exit(status)
-    }
+    os::end(status, message)
 }
 
 extern "C" fn at_exit() {
@@ -105,7 +84,7 @@ pub fn give_back_terminal() {
     if TAKEN.swap(false, Ordering::SeqCst)
         && let Some(before) = BEFORE.get()
     {
-        unsafe { libc::tcsetattr(0, libc::TCSANOW, before) };
+        before.set();
     }
 }
 
@@ -116,9 +95,7 @@ pub fn terminal() -> u64 {
     if !TAKEN.load(Ordering::SeqCst) {
         return 0;
     }
-    let mut size: libc::winsize = unsafe { core::mem::zeroed() };
-    unsafe { libc::ioctl(0, libc::TIOCGWINSZ, &mut size) };
-    let (rows, columns) = match (size.ws_row, size.ws_col) {
+    let (rows, columns) = match os::terminal_size() {
         (0, _) | (_, 0) => (24, 80),
         both => both,
     };
@@ -127,29 +104,20 @@ pub fn terminal() -> u64 {
 
 /// From here on, signals are noted for the tenant.
 pub fn note_signals() {
-    unsafe {
-        let mut ends = [0i32; 2];
-        if WAKE[0].load(Ordering::SeqCst) < 0 && libc::pipe(ends.as_mut_ptr()) == 0 {
-            for (i, fd) in ends.iter().enumerate() {
-                libc::fcntl(*fd, libc::F_SETFL, libc::O_NONBLOCK);
-                libc::fcntl(*fd, libc::F_SETFD, libc::FD_CLOEXEC);
-                WAKE[i].store(*fd, Ordering::SeqCst);
-            }
-        }
-        let mut action: libc::sigaction = core::mem::zeroed();
-        action.sa_sigaction = on_signal as extern "C" fn(i32) as usize;
-        libc::sigemptyset(&mut action.sa_mask);
-        for signal in PASSED_ON {
-            libc::sigaction(signal, &action, core::ptr::null_mut());
-        }
+    if WAKE[0].load(Ordering::SeqCst) == os::NONE
+        && let Some((read, write)) = os::pipe()
+    {
+        WAKE[0].store(read, Ordering::SeqCst);
+        WAKE[1].store(write, Ordering::SeqCst);
     }
+    os::on_signals(on_signal);
 }
 
 extern "C" fn on_signal(signal: i32) {
     // What the interrupted code finds as the error of its last call is
     // not this handler's to change.
-    let error = unsafe { *libc::__error() };
-    if signal != libc::SIGWINCH {
+    let error = os::error_now();
+    if signal != os::SIZE_CHANGED {
         // The second one that asks `keep` to end does end it.
         if ENDS.fetch_add(1, Ordering::SeqCst) >= 1 {
             end(128 + signal, b"");
@@ -157,15 +125,15 @@ extern "C" fn on_signal(signal: i32) {
     }
     CAME.fetch_or(1 << (signal - 1), Ordering::SeqCst);
     let wake = WAKE[1].load(Ordering::SeqCst);
-    if wake >= 0 {
-        unsafe { libc::write(wake, [0u8].as_ptr().cast(), 1) };
+    if wake != os::NONE {
+        let _ = os::write(wake, &[0]);
     }
-    unsafe { *libc::__error() = error };
+    os::set_error_now(error);
 }
 
 /// A descriptor that can be read when a signal has come, for whoever
-/// waits for other things too. -1 before `note_signals`.
-pub fn wake_fd() -> i32 {
+/// waits for other things too. None before `note_signals`.
+pub fn wake_fd() -> os::Raw {
     WAKE[0].load(Ordering::SeqCst)
 }
 
@@ -183,11 +151,11 @@ pub fn signals() -> u64 {
     let came = CAME.swap(0, Ordering::SeqCst);
     let wake = WAKE[0].load(Ordering::SeqCst);
     let mut bytes = [0u8; 64];
-    while wake >= 0 && unsafe { libc::read(wake, bytes.as_mut_ptr().cast(), bytes.len()) } > 0 {}
+    while wake != os::NONE && matches!(os::read(wake, &mut bytes), Ok(n) if n > 0) {}
     if CAME.load(Ordering::SeqCst) != 0 {
         let wake = WAKE[1].load(Ordering::SeqCst);
-        if wake >= 0 {
-            unsafe { libc::write(wake, [0u8].as_ptr().cast(), 1) };
+        if wake != os::NONE {
+            let _ = os::write(wake, &[0]);
         }
     }
     came
@@ -203,11 +171,7 @@ pub fn wait(ns: u64, what: u32) {
     // long. A signal ends the sleep, unless it comes just before, and
     // then the sleep is short.
     if what == 0 && ns < 1_000_000 {
-        let t = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: ns as libc::c_long,
-        };
-        unsafe { libc::nanosleep(&t, core::ptr::null_mut()) };
+        os::sleep(ns);
         return;
     }
     // In milliseconds: rounded down, since whoever waits looks at the
@@ -219,21 +183,18 @@ pub fn wait(ns: u64, what: u32) {
         ns / 1_000_000
     };
     let ms = i32::try_from(ms).unwrap_or(-1);
-    // A descriptor below 0 is not looked at.
-    let mut fds = vec![
-        libc::pollfd {
-            fd: WAKE[0].load(Ordering::SeqCst),
-            events: libc::POLLIN,
-            revents: 0,
-        },
-        libc::pollfd {
-            fd: if what & WAIT_INPUT != 0 { 0 } else { -1 },
-            events: libc::POLLIN,
-            revents: 0,
-        },
+    // No descriptor is not looked at.
+    let input = if what & WAIT_INPUT != 0 {
+        os::INPUT
+    } else {
+        os::NONE
+    };
+    let mut waited = vec![
+        os::Waited::new(WAKE[0].load(Ordering::SeqCst), true, false),
+        os::Waited::new(input, true, false),
     ];
     if what & WAIT_NETWORK != 0 {
-        fds.extend(crate::net::waited_for());
+        waited.extend(crate::net::waited_for());
     }
-    unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+    os::wait_for(&mut waited, ms);
 }

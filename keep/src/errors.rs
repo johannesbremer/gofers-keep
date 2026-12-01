@@ -16,39 +16,8 @@ pub(crate) fn err(errno: u64) -> u64 {
     errno.wrapping_neg()
 }
 
-/// The host's error number `host` as Linux's number for it. The small
-/// numbers are the same on both; of the others, those a file call or a
-/// socket call can give are named here, and the rest are an error of
-/// input and output.
-pub(crate) fn linux(host: i32) -> u64 {
-    match host {
-        libc::EAGAIN => EAGAIN,
-        1..=34 => host as u64,
-        libc::ENAMETOOLONG => ENAMETOOLONG,
-        libc::ENOTEMPTY => 39,
-        libc::ELOOP => 40,
-        libc::EILSEQ => 84,
-        libc::EMSGSIZE => 90,
-        libc::ENOTSUP => 95,
-        libc::EADDRNOTAVAIL => 99,
-        libc::ENETDOWN => 100,
-        libc::ENETUNREACH => ENETUNREACH,
-        libc::ECONNABORTED => 103,
-        libc::ECONNRESET => 104,
-        libc::ENOBUFS => 105,
-        libc::EISCONN => 106,
-        libc::ENOTCONN => 107,
-        libc::ETIMEDOUT => 110,
-        libc::ECONNREFUSED => 111,
-        libc::EHOSTUNREACH => 113,
-        libc::EINPROGRESS => 115,
-        libc::EDQUOT => 122,
-        _ => EIO,
-    }
-}
-
-/// The error of the host's last call, as a call's result.
-pub(crate) fn last() -> u64 {
-    let host = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-    err(linux(host))
+/// The host's error number `host` as a call's result, with Linux's number
+/// for it.
+pub(crate) fn of(host: i32) -> u64 {
+    err(crate::os::linux_error(host))
 }

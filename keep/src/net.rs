@@ -33,8 +33,8 @@
 //! The connections are this process's own: what a tenant sends comes from
 //! this machine, as from any program of the user who started `keep`.
 
-use crate::errors::{EAGAIN, EBADF, EINVAL, EIO, EMFILE, ENETUNREACH, err, last, linux};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use crate::errors::{EAGAIN, EBADF, EINVAL, EIO, EMFILE, ENETUNREACH, err, of};
+use crate::os::{self, Raw};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -98,7 +98,7 @@ enum Kind {
 }
 
 struct Socket {
-    fd: OwnedFd,
+    fd: os::Owned,
     kind: Kind,
 }
 
@@ -109,7 +109,7 @@ static SOCKETS: Mutex<Vec<Option<Socket>>> = Mutex::new(Vec::new());
 
 /// The sockets the tenant waits for, as its last `WAIT` said, if none of
 /// them was ready then.
-static WAITED_FOR: Mutex<Vec<libc::pollfd>> = Mutex::new(Vec::new());
+static WAITED_FOR: Mutex<Vec<os::Waited>> = Mutex::new(Vec::new());
 
 /// Whether the tenant has a network at all.
 static ALLOWED: AtomicBool = AtomicBool::new(false);
@@ -142,7 +142,7 @@ pub fn publish(address: std::net::Ipv4Addr, port: u16) -> std::io::Result<u64> {
     listener.set_nonblocking(true)?;
     let mut sockets = SOCKETS.lock().map_err(|_| std::io::ErrorKind::Other)?;
     sockets.push(Some(Socket {
-        fd: OwnedFd::from(listener),
+        fd: os::listener(listener),
         kind: Kind::Published,
     }));
     Ok(sockets.len() as u64 - 1)
@@ -151,44 +151,19 @@ pub fn publish(address: std::net::Ipv4Addr, port: u16) -> std::io::Result<u64> {
 /// Let the tenant take the connections that come in on `listener`, a
 /// socket of this machine alone: the commands of `keep exec`. Returns its
 /// handle.
-pub fn control(listener: std::os::unix::net::UnixListener) -> std::io::Result<u64> {
+pub fn control(listener: os::LocalListener) -> std::io::Result<u64> {
     listener.set_nonblocking(true)?;
     let mut sockets = SOCKETS.lock().map_err(|_| std::io::ErrorKind::Other)?;
     sockets.push(Some(Socket {
-        fd: OwnedFd::from(listener),
+        fd: os::local_listener(listener),
         kind: Kind::Published,
     }));
     Ok(sockets.len() as u64 - 1)
 }
 
 /// The sockets the tenant waits for, for the host's wait.
-pub fn waited_for() -> Vec<libc::pollfd> {
+pub fn waited_for() -> Vec<os::Waited> {
     WAITED_FOR.lock().map(|w| w.clone()).unwrap_or_default()
-}
-
-fn socket(kind: libc::c_int) -> Option<OwnedFd> {
-    let fd = unsafe { libc::socket(libc::AF_INET, kind, 0) };
-    if fd < 0 {
-        return None;
-    }
-    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-    prepare(&fd).then_some(fd)
-}
-
-fn prepare(fd: &OwnedFd) -> bool {
-    let one: libc::c_int = 1;
-    let raw = fd.as_raw_fd();
-    unsafe {
-        libc::fcntl(raw, libc::F_SETFL, libc::O_NONBLOCK) == 0
-            && libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC) == 0
-            && libc::setsockopt(
-                raw,
-                libc::SOL_SOCKET,
-                libc::SO_NOSIGPIPE,
-                (&one as *const libc::c_int).cast(),
-                core::mem::size_of::<libc::c_int>() as libc::socklen_t,
-            ) == 0
-    }
 }
 
 /// Put `socket` into the table: its handle.
@@ -207,34 +182,22 @@ fn keep(sockets: &mut Vec<Option<Socket>>, socket: Socket) -> u64 {
 }
 
 /// What to ask the host about `fd`, for what `wanted` asks for.
-fn asks(fd: RawFd, wanted: u16) -> libc::pollfd {
-    let mut events = 0;
-    if wanted & READABLE != 0 {
-        events |= libc::POLLIN;
-    }
-    if wanted & WRITABLE != 0 {
-        events |= libc::POLLOUT;
-    }
-    libc::pollfd {
-        fd,
-        events,
-        revents: 0,
-    }
+fn asks(fd: Raw, wanted: u16) -> os::Waited {
+    os::Waited::new(fd, wanted & READABLE != 0, wanted & WRITABLE != 0)
 }
 
-/// What is the case now, of what `p` asks for.
-fn ready(mut p: libc::pollfd) -> u16 {
-    if unsafe { libc::poll(&mut p, 1, 0) } <= 0 {
-        return 0;
-    }
+/// What is the case now, of what `asked` asks for.
+fn ready(asked: os::Waited) -> u16 {
+    let mut now = [asked];
+    os::wait_for(&mut now, 0);
     let mut is = 0;
-    if p.revents & libc::POLLIN != 0 {
+    if now[0].is_readable {
         is |= READABLE;
     }
-    if p.revents & libc::POLLOUT != 0 {
+    if now[0].is_writable {
         is |= WRITABLE;
     }
-    if p.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+    if now[0].is_over {
         is |= OVER;
     }
     is
@@ -249,29 +212,18 @@ pub fn connect(address: [u8; 4], port: u16, kind: u64) -> u64 {
     let Ok(mut sockets) = SOCKETS.lock() else {
         return err(EIO);
     };
-    let (kind, of) = match kind {
-        STREAM => (Kind::Stream, libc::SOCK_STREAM),
-        DATAGRAMS => (Kind::Datagrams, libc::SOCK_DGRAM),
+    let kind = match kind {
+        STREAM => Kind::Stream,
+        DATAGRAMS => Kind::Datagrams,
         _ => return err(EINVAL),
     };
-    let Some(fd) = socket(of) else {
-        return last();
-    };
-    let mut name: libc::sockaddr_in = unsafe { core::mem::zeroed() };
-    name.sin_len = core::mem::size_of::<libc::sockaddr_in>() as u8;
-    name.sin_family = libc::AF_INET as libc::sa_family_t;
-    name.sin_port = port.to_be();
-    name.sin_addr.s_addr = u32::from_ne_bytes(address);
-    let done = unsafe {
-        libc::connect(
-            fd.as_raw_fd(),
-            (&name as *const libc::sockaddr_in).cast(),
-            core::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-        )
+    let fd = match os::socket(kind == Kind::Datagrams) {
+        Ok(fd) => fd,
+        Err(error) => return of(error),
     };
     // A stream connects while the tenant goes on.
-    if done != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINPROGRESS) {
-        return last();
+    if let Err(error) = os::connect(fd.raw(), address, port) {
+        return of(error);
     }
     keep(&mut sockets, Socket { fd, kind })
 }
@@ -294,38 +246,39 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], _arg: u64) -> u64 {
             .ok()
             .and_then(|i| sockets.get(i))
             .and_then(|s| s.as_ref())
-            .map(|s| (s.fd.as_raw_fd(), s.kind))
+            .map(|s| (s.fd.raw(), s.kind))
     };
     match op {
         SEND => {
             let Some((fd, Kind::Stream | Kind::Datagrams)) = at(&sockets, handle) else {
                 return err(EBADF);
             };
-            let n = unsafe { libc::send(fd, memory.as_ptr().cast(), memory.len(), 0) };
-            if n < 0 { last() } else { n as u64 }
+            match os::send(fd, memory) {
+                Ok(n) => n as u64,
+                Err(error) => of(error),
+            }
         }
         RECEIVE => {
             let Some((fd, Kind::Stream | Kind::Datagrams)) = at(&sockets, handle) else {
                 return err(EBADF);
             };
-            let n = unsafe { libc::recv(fd, memory.as_mut_ptr().cast(), memory.len(), 0) };
-            if n < 0 { last() } else { n as u64 }
+            match os::receive(fd, memory) {
+                Ok(n) => n as u64,
+                Err(error) => of(error),
+            }
         }
         ACCEPT => {
             let Some((fd, Kind::Published)) = at(&sockets, handle) else {
                 return err(EBADF);
             };
-            let taken = unsafe { libc::accept(fd, core::ptr::null_mut(), core::ptr::null_mut()) };
-            if taken < 0 {
-                return last();
-            }
-            let taken = unsafe { OwnedFd::from_raw_fd(taken) };
-            // A connection whose other end is gone already cannot be
-            // prepared on macOS. It is dropped, and that is no error of
-            // the port: there may be more to take.
-            if !prepare(&taken) {
-                return err(EAGAIN);
-            }
+            // A connection whose other end is gone already is dropped,
+            // and that is no error of the port: there may be more to
+            // take.
+            let taken = match os::accept(fd) {
+                Ok(Some(taken)) => taken,
+                Ok(None) => return err(EAGAIN),
+                Err(error) => return of(error),
+            };
             keep(
                 &mut sockets,
                 Socket {
@@ -366,33 +319,18 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], _arg: u64) -> u64 {
             let Some((fd, Kind::Stream)) = at(&sockets, handle) else {
                 return err(EBADF);
             };
-            let mut error: libc::c_int = 0;
-            let mut size = core::mem::size_of::<libc::c_int>() as libc::socklen_t;
-            let asked = unsafe {
-                libc::getsockopt(
-                    fd,
-                    libc::SOL_SOCKET,
-                    libc::SO_ERROR,
-                    (&mut error as *mut libc::c_int).cast(),
-                    &mut size,
-                )
-            };
-            if asked != 0 {
-                last()
-            } else if error != 0 {
-                err(linux(error))
-            } else {
-                0
+            match os::socket_error(fd) {
+                Ok(0) => 0,
+                Ok(error) | Err(error) => of(error),
             }
         }
         FINISH => {
             let Some((fd, Kind::Stream)) = at(&sockets, handle) else {
                 return err(EBADF);
             };
-            if unsafe { libc::shutdown(fd, libc::SHUT_WR) } == 0 {
-                0
-            } else {
-                last()
+            match os::finish(fd) {
+                Ok(()) => 0,
+                Err(error) => of(error),
             }
         }
         CLOSE => {

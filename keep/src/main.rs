@@ -59,22 +59,6 @@ fn limit(option: &str, value: &str) -> Option<u64> {
     }
 }
 
-/// A tenant's open files and sockets are open files of `keep`, and macOS
-/// lets a program have few of them unless it asks: ask for what it gives.
-fn more_descriptors() {
-    unsafe {
-        let mut limit: libc::rlimit = core::mem::zeroed();
-        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
-            // More than this macOS gives no program (`OPEN_MAX`).
-            let most = limit.rlim_max.min(10240);
-            if limit.rlim_cur < most {
-                limit.rlim_cur = most;
-                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
-            }
-        }
-    }
-}
-
 fn main() {
     let mut args: Vec<String> = std::env::args().collect();
     // `keep --scan PROGRAM` lists the instruction words in the program's
@@ -188,7 +172,7 @@ fn main() {
     // otherwise. A program by itself has its own.
     let mut real_time = false;
     let container = args.len() > 1 && args[1] == "run";
-    more_descriptors();
+    keep::more_descriptors();
     keep::outside::tidy_on_panic();
     let args = if container {
         // keep run [OPTION]... IMAGE [COMMAND [ARGUMENT]...]
@@ -504,7 +488,7 @@ fn main() {
             in_region,
         } => {
             let what = match signal {
-                libc::SIGILL => "ran an undefined instruction in the code cache",
+                keep::ILLEGAL_INSTRUCTION => "ran an undefined instruction in the code cache",
                 _ if in_region => "touched memory it does not have",
                 _ => "faulted outside its region",
             };

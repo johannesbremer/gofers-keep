@@ -1,5 +1,5 @@
 //! `keep exec`: a second command in a container that runs. This side
-//! connects to the container's socket (`control.rs`), says what to run,
+//! connects to the container's socket (`os::control`), says what to run,
 //! and then carries bytes: what it reads on its standard input to the
 //! command, and what the command writes to its standard output and error.
 //! With a terminal, the command has one, as the first command has.
@@ -12,8 +12,8 @@
 //! The messages, both ways: one byte that says what it is, four bytes of
 //! length, and that many bytes.
 
+use crate::os;
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
 
 // To the container.
 /// What to run: the words of the request, each followed by a zero byte.
@@ -88,7 +88,7 @@ pub fn run(name: &str, mut request: Vec<String>) -> ! {
         end(125);
     }
 
-    let socket = stream.as_raw_fd();
+    let socket = os::local_raw(&stream);
     let mut received: Vec<u8> = Vec::new();
     // Standard input is read while it lasts, one piece at a time: the
     // next one when the container has taken the last.
@@ -104,7 +104,7 @@ pub fn run(name: &str, mut request: Vec<String>) -> ! {
             if came & (1 << (signal - 1)) == 0 {
                 continue;
             }
-            if signal as i32 != libc::SIGWINCH {
+            if signal as i32 != os::SIZE_CHANGED {
                 out.extend(message(SIGNAL, &[signal]));
             } else if terminal {
                 let size = crate::outside::terminal();
@@ -114,33 +114,22 @@ pub fn run(name: &str, mut request: Vec<String>) -> ! {
                 out.extend(message(WINDOW, &window));
             }
         }
-        let mut fds = [
-            libc::pollfd {
-                fd: socket,
-                events: libc::POLLIN | if out.is_empty() { 0 } else { libc::POLLOUT },
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: if input_open && input_taken && out.is_empty() {
-                    0
-                } else {
-                    -1
-                },
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: crate::outside::wake_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
+        let input = if input_open && input_taken && out.is_empty() {
+            os::INPUT
+        } else {
+            os::NONE
+        };
+        let mut waited = [
+            os::Waited::new(socket, true, !out.is_empty()),
+            os::Waited::new(input, true, false),
+            os::Waited::new(crate::outside::wake_fd(), true, false),
         ];
-        if unsafe { libc::poll(fds.as_mut_ptr(), 3, -1) } < 0 {
+        if !os::wait_for(&mut waited, -1) {
             // A signal: look again.
             continue;
         }
         // To the container, as much as it takes now.
-        if fds[0].revents & libc::POLLOUT != 0 && !out.is_empty() {
+        if waited[0].is_writable && !out.is_empty() {
             match stream.write(&out) {
                 Ok(n) => {
                     out.drain(..n);
@@ -155,21 +144,22 @@ pub fn run(name: &str, mut request: Vec<String>) -> ! {
             input_open = false;
         }
         // From standard input.
-        if fds[1].revents != 0 {
+        if waited[1].is_readable || waited[1].is_over {
             let mut piece = vec![0u8; PIECE];
-            let n = unsafe { libc::read(0, piece.as_mut_ptr().cast(), piece.len()) };
-            if n > 0 {
-                out.extend(message(INPUT, &piece[..n as usize]));
-                input_taken = false;
-            } else if n == 0
-                || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
-            {
-                out.extend(message(END, &[]));
-                input_open = false;
+            match os::read(os::INPUT, &mut piece) {
+                Ok(n) if n > 0 => {
+                    out.extend(message(INPUT, &piece[..n]));
+                    input_taken = false;
+                }
+                Err(os::INTERRUPTED) => {}
+                _ => {
+                    out.extend(message(END, &[]));
+                    input_open = false;
+                }
             }
         }
         // From the container.
-        if fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+        if waited[0].is_readable || waited[0].is_over {
             let mut piece = vec![0u8; 1 << 16];
             match stream.read(&mut piece) {
                 Ok(0) => gone(),
@@ -191,8 +181,8 @@ pub fn run(name: &str, mut request: Vec<String>) -> ! {
                 }
                 let (kind, bytes) = (received[0], &received[5..5 + length]);
                 match kind {
-                    OUTPUT => write_all(1, bytes),
-                    ERRORS => write_all(2, bytes),
+                    OUTPUT => write_all(os::OUTPUT, bytes),
+                    ERRORS => write_all(os::ERRORS, bytes),
                     TAKEN => input_taken = true,
                     STATUS if length == 4 => {
                         end(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) & 0xFF)
@@ -220,23 +210,14 @@ fn gone() -> ! {
 
 /// Write all of `bytes` to the descriptor `fd`, which may take its time.
 /// If nobody reads there any more, the bytes are dropped.
-fn write_all(fd: i32, mut bytes: &[u8]) {
+fn write_all(fd: os::Raw, mut bytes: &[u8]) {
     while !bytes.is_empty() {
-        let n = unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
-        if n > 0 {
-            bytes = &bytes[n as usize..];
-            continue;
-        }
-        match std::io::Error::last_os_error().kind() {
-            std::io::ErrorKind::Interrupted => {}
+        match os::write(fd, bytes) {
+            Ok(n) if n > 0 => bytes = &bytes[n..],
+            Err(os::INTERRUPTED) => {}
             // A descriptor that does not wait: wait for it here.
-            std::io::ErrorKind::WouldBlock if n < 0 => {
-                let mut wait = libc::pollfd {
-                    fd,
-                    events: libc::POLLOUT,
-                    revents: 0,
-                };
-                unsafe { libc::poll(&mut wait, 1, -1) };
+            Err(os::WOULD_WAIT) => {
+                os::wait_for(&mut [os::Waited::new(fd, false, true)], -1);
             }
             _ => return,
         }

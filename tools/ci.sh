@@ -43,6 +43,17 @@ prove() {
     fi
 }
 
+# The line between `keep` and the system it runs on: nothing outside
+# keep/src/os/ names the system's C library or its descriptors.
+line() {
+    echo "== keep: nothing outside keep/src/os/ names the system"
+    if grep -rn 'libc::\|std::os::' "$root/keep/src" --include='*.rs' |
+        grep -v "^$root/keep/src/os/"; then
+        echo "keep: the lines above name the system outside keep/src/os/"
+        exit 1
+    fi
+}
+
 case "${1:-}" in
 proofs)
     prove sfi
@@ -55,6 +66,7 @@ proofs)
     "$root/tools/translate_core.sh" --check
     ;;
 tests)
+    line
     for crate in checker translator supervisor nucleus contract cpu; do
         echo "== $crate: cargo test"
         (cd "$root/$crate" && cargo test)
@@ -65,6 +77,7 @@ tests)
     (cd "$root/keep" && cargo test)
     ;;
 portable)
+    line
     # Not checker/tests/model.rs and not nucleus/: they ask Lean.
     echo "== checker: cargo test"
     (cd "$root/checker" && cargo test --test account --test gate --test layout --test policy)

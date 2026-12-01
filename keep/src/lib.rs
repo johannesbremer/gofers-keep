@@ -35,7 +35,6 @@
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 compile_error!("keep runs on macOS on Apple Silicon only, so far");
 
-pub mod control;
 mod errors;
 pub mod exec;
 pub mod files;
@@ -43,6 +42,7 @@ pub mod heap;
 pub mod host;
 pub mod limits;
 pub mod net;
+mod os;
 pub mod outside;
 
 use checker::DATA_SIZE;
@@ -53,6 +53,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 /// What `keep` takes from the system's allocator is counted (`heap.rs`).
 #[global_allocator]
 static HEAP: heap::Counted = heap::Counted;
+pub use os::{ILLEGAL_INSTRUCTION, control, more_descriptors};
 pub use supervisor::Stop;
 use supervisor::{Fault, Go, Sandboxes, Supervisor};
 
@@ -329,7 +330,7 @@ impl Keep {
                 VREGS.store(gate.layout().base + translator::CTX_V, Ordering::SeqCst);
                 (keep.page() + ENTER_OFFSET, regs)
             };
-            host::code_written();
+            os::code_written();
             unsafe { enter(prologue, regs) };
             match unsafe { (*this).next.take() } {
                 Some(next) => go = next,
@@ -485,7 +486,7 @@ extern "C" fn handler() -> u64 {
                 Some(addr) => {
                     // The code written while the handler ran is seen
                     // before it runs.
-                    host::code_written();
+                    os::code_written();
                     return addr;
                 }
                 None => Stop::Denied,
@@ -493,13 +494,13 @@ extern "C" fn handler() -> u64 {
         }
         Ok(go) => {
             keep.next = Some(go);
-            host::code_written();
+            os::code_written();
             return 0;
         }
         Err(stop) => stop,
     };
     keep.stop = Some(stop);
-    host::code_written();
+    os::code_written();
     0
 }
 
@@ -513,61 +514,51 @@ extern "C" fn handler() -> u64 {
 /// gate's `resume` gave, so that the supervisor can hand the fault to the
 /// guest; or at the way out, which ends the sandbox. Nothing else is
 /// changed here.
-extern "C" fn on_fault(signal: i32, info: *mut libc::siginfo_t, uc: *mut libc::c_void) {
-    unsafe {
-        let uc = uc as *mut libc::ucontext_t;
-        let ss = &mut (*(*uc).uc_mcontext).__ss;
-        let keep = RUNNING.load(Ordering::SeqCst);
-        if keep.is_null()
-            || !checker::in_code(&(&(*keep).boxes.gates)[(*keep).current].layout(), ss.__pc)
-        {
-            // Not sandboxed code: a bug of the nucleus. Die the usual way,
-            // with the terminal as it was.
-            outside::give_back_terminal();
-            libc::signal(signal, libc::SIG_DFL);
-            return;
+fn on_fault(fault: &mut os::Faulted) {
+    let (signal, pc) = (fault.signal(), fault.pc());
+    let keep = RUNNING.load(Ordering::SeqCst);
+    if keep.is_null()
+        || !checker::in_code(
+            &unsafe { &(*keep).boxes.gates }[unsafe { (*keep).current }].layout(),
+            pc,
+        )
+    {
+        // Not sandboxed code: a bug of the nucleus. Die the usual way,
+        // with the terminal as it was.
+        outside::give_back_terminal();
+        fault.is_not_ours();
+        return;
+    }
+    let keep = unsafe { &mut *keep };
+    let addr = fault.address();
+    let (addr, in_region) = match keep.guest_addr(addr) {
+        Some(g) => (g, true),
+        None => (addr, false),
+    };
+    let in_stub = pc >= keep.fault_stub.0 && pc < keep.fault_stub.1;
+    match keep.fault_entry {
+        // To the fault stub, unless the stub itself faulted or an
+        // earlier fault has not arrived yet.
+        Some(entry) if !in_stub && keep.fault.is_none() => {
+            keep.fault = Some(Fault {
+                signal,
+                addr,
+                in_region,
+                pc,
+            });
+            fault.go_on_at(entry);
         }
-        let keep = &mut *keep;
-        let pc = ss.__pc;
-        let addr = (*info).si_addr as u64;
-        let (addr, in_region) = match keep.guest_addr(addr) {
-            Some(g) => (g, true),
-            None => (addr, false),
-        };
-        let in_stub = pc >= keep.fault_stub.0 && pc < keep.fault_stub.1;
-        match keep.fault_entry {
-            // To the fault stub, unless the stub itself faulted or an
-            // earlier fault has not arrived yet.
-            Some(entry) if !in_stub && keep.fault.is_none() => {
-                keep.fault = Some(Fault {
-                    signal,
-                    addr,
-                    in_region,
-                    pc,
-                });
-                ss.__pc = entry;
-            }
-            _ => {
-                keep.stop = Some(Stop::Fault {
-                    signal,
-                    addr,
-                    in_region,
-                });
-                ss.__pc = keep.page() + EXIT_OFFSET;
-            }
+        _ => {
+            keep.stop = Some(Stop::Fault {
+                signal,
+                addr,
+                in_region,
+            });
+            fault.go_on_at(keep.page() + EXIT_OFFSET);
         }
     }
 }
 
 fn install_fault_handler() {
-    unsafe {
-        let mut sa: libc::sigaction = core::mem::zeroed();
-        sa.sa_sigaction =
-            on_fault as extern "C" fn(i32, *mut libc::siginfo_t, *mut libc::c_void) as usize;
-        sa.sa_flags = libc::SA_SIGINFO;
-        libc::sigemptyset(&mut sa.sa_mask);
-        for signal in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL] {
-            libc::sigaction(signal, &sa, core::ptr::null_mut());
-        }
-    }
+    os::on_faults(on_fault);
 }
