@@ -23,3 +23,8 @@ require sfi from ".." / "sfi"
 
 @[default_target]
 lean_lib SfiArm64 where
+
+/-- The engine's model of the CPU as a program, for `cpu/`: see
+`CpuOracle.lean`. Not built by default. -/
+lean_exe cpu_oracle where
+  root := `CpuOracle

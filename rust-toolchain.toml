@@ -1,0 +1,9 @@
+# The Rust that everything here is built with: the nightly that Charon,
+# which translates the proven crates to Lean, is built against. On a Mac
+# it comes from flake.nix, where this file is not read. It is for the
+# machines that have no Nix yet (Linux and Windows on arm64, in CI): there
+# rustup reads it.
+[toolchain]
+channel = "nightly-2026-09-17"
+profile = "minimal"
+targets = ["riscv64gc-unknown-none-elf"]

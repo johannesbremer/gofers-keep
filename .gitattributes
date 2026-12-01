@@ -1,0 +1,3 @@
+# The same bytes on every system: the scripts are run by a shell on
+# Windows too, and the proofs name source text.
+* text=auto eol=lf

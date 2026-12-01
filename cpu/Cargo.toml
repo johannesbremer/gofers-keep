@@ -1,0 +1,12 @@
+[package]
+name = "cpu"
+version = "0.1.0"
+edition = "2024"
+description = "Runs single instructions of the checker's whitelist on the CPU it is on, to compare with the model the proofs are about"
+publish = false
+
+[dependencies]
+checker = { path = "../checker" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

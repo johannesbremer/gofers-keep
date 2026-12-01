@@ -7,6 +7,16 @@
 #   tools/ci.sh tests    the tests of every crate, the programs and the
 #                        containers
 #
+# Three more are for the systems `keep` does not run on yet, arm64 Linux
+# and arm64 Windows, where there is no Nix and no Lean:
+#
+#   tools/ci.sh portable       the tests that need neither Lean nor a Mac
+#   tools/ci.sh machine FILE   run words of every kind on the whitelist
+#                              on this machine's CPU, and write what it
+#                              did to FILE (cpu/)
+#   tools/ci.sh model FILE...  compare such files with the model of the
+#                              CPU that the proofs are about. Needs Lean
+#
 # `proofs` builds the four Lean packages. A proof that does not check, a
 # main theorem that comes to rest on another axiom (the `#guard_msgs` in
 # the sources) and a `sorry` anywhere each fail it. Then it translates the
@@ -45,7 +55,7 @@ proofs)
     "$root/tools/translate_core.sh" --check
     ;;
 tests)
-    for crate in checker translator supervisor nucleus contract; do
+    for crate in checker translator supervisor nucleus contract cpu; do
         echo "== $crate: cargo test"
         (cd "$root/$crate" && cargo test)
     done
@@ -54,8 +64,35 @@ tests)
     echo "== keep: cargo test"
     (cd "$root/keep" && cargo test)
     ;;
+portable)
+    # Not checker/tests/model.rs and not nucleus/: they ask Lean.
+    echo "== checker: cargo test"
+    (cd "$root/checker" && cargo test --test account --test gate --test layout --test policy)
+    for crate in translator supervisor contract; do
+        echo "== $crate: cargo test"
+        (cd "$root/$crate" && cargo test)
+    done
+    echo "== no standard library in the checker and the untrusted crates"
+    "$root/tools/no_std_check.sh"
+    ;;
+machine)
+    [ $# -eq 2 ] || { echo "usage: tools/ci.sh machine FILE" >&2; exit 2; }
+    (cd "$root/cpu" && cargo run --release --quiet -- --each 300) >"$2"
+    echo "$(wc -l <"$2") lines in $2"
+    ;;
+model)
+    [ $# -ge 2 ] || { echo "usage: tools/ci.sh model FILE..." >&2; exit 2; }
+    shift
+    (cd "$root/sfi-arm64" && lake build cpu_oracle)
+    status=0
+    for file in "$@"; do
+        echo "== $file: $(head -1 "$file")"
+        "$root/sfi-arm64/.lake/build/bin/cpu_oracle" "$file" || status=1
+    done
+    exit $status
+    ;;
 *)
-    echo "usage: tools/ci.sh proofs | tests" >&2
+    echo "usage: tools/ci.sh proofs | tests | portable | machine FILE | model FILE..." >&2
     exit 2
     ;;
 esac
