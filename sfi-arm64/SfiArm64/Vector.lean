@@ -260,6 +260,181 @@ macro_rules
         | (try_revert $xs*; decide)
         | (exfalso; try_revert $xs*; decide)))
 
+/-! ## Instructions that do not touch memory -/
+
+/-- An instruction that neither reads nor writes memory: whatever memory
+holds, the engine does the same, and leaves memory as it was. Every
+floating-point, vector and checksum instruction on the whitelist is one,
+and so is everything else on it but the loads and the stores
+(`Reads.lean`). -/
+def Quiet (j : Arm64.Instr) : Prop :=
+  ∀ (prog : Program) (s : State) (m : Arm64.Memory),
+    prog.evalInst j (s.setMem m) = (prog.evalInst j s).setMem m
+
+/-- What `Quiet` says, for a state and a memory. -/
+theorem Quiet.eq {j : Arm64.Instr} (h : Quiet j) (prog : Program) (s : State)
+    (m : Arm64.Memory) : prog.evalInst j (s.setMem m) = (prog.evalInst j s).setMem m :=
+  h prog s m
+
+theorem Quiet.of {j : Arm64.Instr}
+    (h : ∀ (prog : Program) (s : State) (m : Arm64.Memory),
+      prog.evalInst j (s.setMem m) = (prog.evalInst j s).setMem m) : Quiet j := h
+
+/-- A choice between two states, under a condition that does not look at
+memory. -/
+theorem quiet_ite {c c' : Prop} [Decidable c] [Decidable c'] {a b a' b' : State} {m : Arm64.Memory}
+    (hc : c' = c) (h1 : a' = a.setMem m) (h2 : b' = b.setMem m) :
+    (if c' then a' else b') = (if c then a else b).setMem m := by
+  subst hc h1 h2
+  split <;> rfl
+
+theorem quiet_sat (s : State) (m : Arm64.Memory) (rd : BitVec 5) (r : Except String (BitVec 128))
+    (f : Option (BitVec 32)) :
+    Arm64.applySimdSatResult (s.setMem m) rd r f =
+      (Arm64.applySimdSatResult s rd r f).setMem m := by
+  cases r <;> cases f <;> rfl
+
+theorem quiet_simd (s : State) (m : Arm64.Memory) (rd : BitVec 5) (r : Except String (BitVec 128)) :
+    Arm64.applySimdResult (s.setMem m) rd r = (Arm64.applySimdResult s rd r).setMem m := by
+  cases r <;> rfl
+
+/-- Prove `Quiet j` for an instruction whose meaning does not mention
+memory. The state with other memory gets a name, and what the engine reads
+of it (registers, flags, the pc) is rewritten to what it reads of the
+state itself, so that the two sides make the same choices. Then go down
+the engine's definition, one choice after the other; at the end the two
+sides are the same state but for the order in which memory and the rest
+were set. -/
+syntax "quiet" (" [" Lean.Parser.Tactic.simpLemma,+ "]")? : tactic
+macro_rules
+  | `(tactic| quiet) => `(tactic| quiet [Program.evalInst])
+  | `(tactic| quiet [$ls,*]) => `(tactic| (
+      refine Quiet.of ?_
+      intro prog s m
+      simp only [Program.evalInst, Arm64.execInstWithSvc, $ls,*]
+      generalize hs' : Arm64.State.setMem s m = s'
+      have e1 : ∀ r, Arm64.State.readVReg128 s' r = Arm64.State.readVReg128 s r := by
+        subst hs'; intro r; rfl
+      have e2 : ∀ r, Arm64.State.readVReg64 s' r = Arm64.State.readVReg64 s r := by
+        subst hs'; intro r; rfl
+      have e3 : ∀ r, Arm64.State.readVReg32 s' r = Arm64.State.readVReg32 s r := by
+        subst hs'; intro r; rfl
+      have e4 : ∀ r, Arm64.State.readReg64 s' r = Arm64.State.readReg64 s r := by
+        subst hs'; intro r; rfl
+      have e5 : ∀ r, Arm64.State.readReg32 s' r = Arm64.State.readReg32 s r := by
+        subst hs'; intro r; rfl
+      have e6 : ∀ w r, Arm64.State.readReg s' w r = Arm64.State.readReg s w r := by
+        subst hs'; intro w r; rfl
+      have e7 : Arm64.State.pstate s' = Arm64.State.pstate s := by subst hs'; rfl
+      have e8 : Arm64.State.fpsr s' = Arm64.State.fpsr s := by subst hs'; rfl
+      have e9 : Arm64.State.pc s' = Arm64.State.pc s := by subst hs'; rfl
+      have e10 : Arm64.State.sp s' = Arm64.State.sp s := by subst hs'; rfl
+      try simp only [e1, e2, e3, e4, e5, e6, e7, e8, e9, e10]
+      clear e1 e2 e3 e4 e5 e6 e7 e8 e9 e10
+      subst hs'
+      repeat' first
+        | exact quiet_sat _ _ _ _ _
+        | exact quiet_simd _ _ _ _
+        | apply quiet_ite rfl
+        | rfl
+        | split))
+
+/-! Each kind of floating-point, vector and checksum instruction that the
+checker's decoder reads does not touch memory, whatever its fields are:
+also where the engine says that the encoding is none. -/
+
+theorem quiet_crc32 (c : Bool) (sz : Arm64.MemWidth) (rd rn rm : Arm64.Reg) :
+    Quiet (.crc32 c sz rd rn rm) := by quiet
+theorem quiet_aes (op : Arm64.AesOp) (rd rn : BitVec 5) : Quiet (.aes op rd rn) := by quiet
+theorem quiet_fmovGprVec (sf : Bool) (ftype rmode : BitVec 2) (op : BitVec 3) (rn rd : BitVec 5) :
+    Quiet (.fmovGprVec sf ftype rmode op rn rd) := by quiet
+theorem quiet_simdImmShift (q op : Bool) (immh : BitVec 4) (immb : BitVec 3) (opc rn rd : BitVec 5) :
+    Quiet (.simdImmShift q op immh immb opc rn rd) := by quiet
+theorem quiet_simdTbl (q : Bool) (rm : BitVec 5) (len : BitVec 2) (isTbx : Bool) (rn rd : BitVec 5) :
+    Quiet (.simdTbl q rm len isTbx rn rd) := by quiet
+theorem quiet_simdAddpScalar (rn rd : BitVec 5) : Quiet (.simdAddpScalar rn rd) := by quiet
+theorem quiet_simdDupScalar (imm5 rn rd : BitVec 5) : Quiet (.simdDupScalar imm5 rn rd) := by quiet
+theorem quiet_simdInsDup (q op : Bool) (imm5 : BitVec 5) (imm4 : BitVec 4) (rn rd : BitVec 5) :
+    Quiet (.simdInsDup q op imm5 imm4 rn rd) := by quiet
+theorem quiet_simdThreeSame (q u : Bool) (size : BitVec 2) (rm op rn rd : BitVec 5) :
+    Quiet (.simdThreeSame q u size rm op rn rd) := by quiet
+theorem quiet_simdTwoRegMisc (q u : Bool) (size : BitVec 2) (op rn rd : BitVec 5) :
+    Quiet (.simdTwoRegMisc q u size op rn rd) := by quiet
+theorem quiet_simdAcrossLanes (q u : Bool) (size : BitVec 2) (op rn rd : BitVec 5) :
+    Quiet (.simdAcrossLanes q u size op rn rd) := by quiet
+theorem quiet_simdPermute (q : Bool) (size : BitVec 2) (rm : BitVec 5) (op : BitVec 3) (rn rd : BitVec 5) :
+    Quiet (.simdPermute q size rm op rn rd) := by quiet
+theorem quiet_simdExt (q : Bool) (rm : BitVec 5) (imm4 : BitVec 4) (rn rd : BitVec 5) :
+    Quiet (.simdExt q rm imm4 rn rd) := by quiet
+theorem quiet_simdPmull (q is64 : Bool) (rm rn rd : BitVec 5) :
+    Quiet (.simdPmull q is64 rm rn rd) := by quiet
+theorem quiet_simdThreeDiff (q u : Bool) (size : BitVec 2) (rm : BitVec 5) (op : BitVec 4) (rn rd : BitVec 5) :
+    Quiet (.simdThreeDiff q u size rm op rn rd) := by quiet
+theorem quiet_cryptoSha2Reg (op rn rd : BitVec 5) : Quiet (.cryptoSha2Reg op rn rd) := by quiet
+theorem quiet_cryptoSha3Reg (op : BitVec 3) (rm rn rd : BitVec 5) :
+    Quiet (.cryptoSha3Reg op rm rn rd) := by quiet
+theorem quiet_cryptoSha512Reg2 (rn rd : BitVec 5) : Quiet (.cryptoSha512Reg2 rn rd) := by quiet
+theorem quiet_cryptoSha512Reg3 (op : BitVec 2) (rm rn rd : BitVec 5) :
+    Quiet (.cryptoSha512Reg3 op rm rn rd) := by quiet
+theorem quiet_cryptoSha3FourReg (isBcax : Bool) (rm ra rn rd : BitVec 5) :
+    Quiet (.cryptoSha3FourReg isBcax rm ra rn rd) := by quiet
+theorem quiet_cryptoXar (rm : BitVec 5) (imm6 : BitVec 6) (rn rd : BitVec 5) :
+    Quiet (.cryptoXar rm imm6 rn rd) := by quiet
+theorem quiet_fpDataProc1 (ftype : BitVec 2) (op : BitVec 6) (rn rd : BitVec 5) :
+    Quiet (.fpDataProc1 ftype op rn rd) := by quiet
+theorem quiet_fpDataProc2 (ftype : BitVec 2) (rm : BitVec 5) (op : BitVec 4) (rn rd : BitVec 5) :
+    Quiet (.fpDataProc2 ftype rm op rn rd) := by quiet
+theorem quiet_fpCompare (ftype : BitVec 2) (rm : BitVec 5) (op : BitVec 2) (rn op2 : BitVec 5) :
+    Quiet (.fpCompare ftype rm op rn op2) := by quiet
+theorem quiet_fpImm (ftype : BitVec 2) (imm8 : BitVec 8) (rd : BitVec 5) :
+    Quiet (.fpImm ftype imm8 rd) := by quiet
+theorem quiet_fpCondCompare (ftype : BitVec 2) (rm : BitVec 5) (cond : BitVec 4) (rn : BitVec 5)
+    (op : Bool) (nzcv : BitVec 4) : Quiet (.fpCondCompare ftype rm cond rn op nzcv) := by quiet
+theorem quiet_fpCondSelect (ftype : BitVec 2) (rm : BitVec 5) (cond : BitVec 4) (rn rd : BitVec 5) :
+    Quiet (.fpCondSelect ftype rm cond rn rd) := by quiet
+theorem quiet_fpDataProc3 (ftype : BitVec 2) (o1 : Bool) (rm : BitVec 5) (o0 : Bool) (ra rn rd : BitVec 5) :
+    Quiet (.fpDataProc3 ftype o1 rm o0 ra rn rd) := by quiet
+theorem quiet_fpFixedConv (sf : Bool) (ftype rmode : BitVec 2) (op : BitVec 3) (scale : BitVec 6)
+    (rn rd : BitVec 5) : Quiet (.fpFixedConv sf ftype rmode op scale rn rd) := by quiet
+
+/- From here on `Quiet` is not unfolded by itself: two instructions of
+different kinds are told apart without looking at what the engine does. -/
+attribute [irreducible] Quiet
+
+/-- `Quiet` for the instruction at hand: it is of one of the kinds above. -/
+syntax "vec_quiet" : tactic
+macro_rules
+  | `(tactic| vec_quiet) => `(tactic| first
+      | exact quiet_crc32 _ _ _ _ _
+      | exact quiet_aes _ _ _
+      | exact quiet_fmovGprVec _ _ _ _ _ _
+      | exact quiet_simdImmShift _ _ _ _ _ _ _
+      | exact quiet_simdTbl _ _ _ _ _ _
+      | exact quiet_simdAddpScalar _ _
+      | exact quiet_simdDupScalar _ _ _
+      | exact quiet_simdInsDup _ _ _ _ _ _
+      | exact quiet_simdThreeSame _ _ _ _ _ _ _
+      | exact quiet_simdTwoRegMisc _ _ _ _ _ _
+      | exact quiet_simdAcrossLanes _ _ _ _ _ _
+      | exact quiet_simdPermute _ _ _ _ _ _
+      | exact quiet_simdExt _ _ _ _ _
+      | exact quiet_simdPmull _ _ _ _ _
+      | exact quiet_simdThreeDiff _ _ _ _ _ _ _
+      | exact quiet_cryptoSha2Reg _ _ _
+      | exact quiet_cryptoSha3Reg _ _ _ _
+      | exact quiet_cryptoSha512Reg2 _ _
+      | exact quiet_cryptoSha512Reg3 _ _ _ _
+      | exact quiet_cryptoSha3FourReg _ _ _ _ _
+      | exact quiet_cryptoXar _ _ _ _
+      | exact quiet_fpDataProc1 _ _ _ _
+      | exact quiet_fpDataProc2 _ _ _ _ _
+      | exact quiet_fpCompare _ _ _ _ _
+      | exact quiet_fpImm _ _ _
+      | exact quiet_fpCondCompare _ _ _ _ _ _
+      | exact quiet_fpCondSelect _ _ _ _ _
+      | exact quiet_fpDataProc3 _ _ _ _ _ _ _
+      | exact quiet_fpFixedConv _ _ _ _ _ _ _)
+
 /-! ## One theorem per kind of instruction -/
 
 set_option synthInstance.maxHeartbeats 400000

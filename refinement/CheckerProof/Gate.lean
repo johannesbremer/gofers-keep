@@ -991,7 +991,7 @@ theorem connect_spec {H : Type} {inst : Host H} {mem : H → Memory} {L : Sfi.La
   unfold Gate.connect
   obtain ⟨n, hn⟩ := hok.network g.host
   obtain ⟨l, hlo⟩ := hok.loopback g.host
-  simp only [hn, hlo, bind_tc_ok]
+  simp only [hn, hlo]
   step with may_connect_spec address n l as ⟨b, hb⟩
   split
   · rename_i hbt

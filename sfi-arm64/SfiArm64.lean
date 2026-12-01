@@ -24,6 +24,11 @@
     time. `run_inv`: the invariant over such runs with entries into the
     nucleus, each assumed to keep it. `installWord_run` (`Install.lean`): writing one accepted word is
     such a replacement.
+  * `steps_alike`, `run_alike` (`Reads.lean`): what accepted code reads.
+    From two states that are the same but for memory, and whose memory
+    holds the same in the tenant's region and in the code cache, the same
+    steps lead to two such states again. Nothing that accepted code
+    computes depends on a byte outside its region and the code cache.
   * `step_exists`, `exState_inv` (`Run.lean`, `Example.lean`): accepted code
     runs, and there is a state that satisfies `Inv`.
 
@@ -74,6 +79,7 @@ import SfiArm64.Decode
 import SfiArm64.Layout
 import SfiArm64.Step
 import SfiArm64.Run
+import SfiArm64.Reads
 import SfiArm64.Install
 import SfiArm64.Example
 import SfiArm64.Entry

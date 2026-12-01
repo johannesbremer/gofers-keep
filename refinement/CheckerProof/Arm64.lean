@@ -9,6 +9,10 @@
   (`rust_run_safe`). `rust_layout_run_safe` adds the Rust layout
   constructor: a layout that came from it needs no further assumption.
 
+  `rust_run_alike` is the same for what accepted code reads
+  (`SfiArm64.run_alike`): nothing outside the tenant's region and the code
+  cache.
+
   Both proofs are checked in this one Lean session, by the same Lean.
 -/
 import CheckerProof.Layout
@@ -116,6 +120,63 @@ theorem rust_layout_run_safe {base guard code_base : U64} {l : checker.Layout}
   obtain ⟨-, -, -, L, hl, hp⟩ := h l rfl
   exact ⟨L, hl, hp, fun _ hn _ _ hi hr => rust_run_safe hl hp.fits hn hi hr,
     fun _ hk _ _ hi hr => rust_run_inv hl hp.fits hk hi hr⟩
+
+/-- What sandboxed code reads, with the Rust checker deciding what gets
+into the code cache. Take two states that are alike (`SfiArm64.Alike`):
+the same registers, flags and pc, and memory that holds the same in the
+tenant's region and in the code cache, and anything at all elsewhere. Take
+any run from the one. Then there is a run from the other in which the
+tenant takes its steps, the nucleus writes the same words into the code
+cache (after the Rust checker returned `true` for each) and the same bytes
+into the tenant's region, and the host overwrites `x18` with the same
+values; and the two states at the end are alike.
+
+So what a tenant's code computes, stores and decides does not depend on
+memory outside its region and its code cache: not on the nucleus's own
+memory, and not on another tenant's. This is about what accepted code
+reads when it runs. What the nucleus does for it when it enters the
+nucleus is the gate's and the host layer's, and time is not in the
+model. -/
+theorem rust_run_alike {l : checker.Layout} {L : Sfi.Layout} (hl : LayoutRel l L) (hL : Fits L)
+    {prog : Program} (hn : NoHooks L prog) {s t s' : State} (hs : Inv prog L s)
+    (ht : Inv prog L t) (ha : SfiArm64.Alike L s t) (hr : RustRun prog l s s') :
+    ∃ t', RustRun prog l t t' ∧ SfiArm64.Alike L s' t' := by
+  induction hr generalizing t with
+  | refl s => exact ⟨t, .refl t, ha⟩
+  | @move s1 s2 s3 h1 _ ih =>
+    have hs2 : Inv prog L s2 := (SfiArm64.run_safe hL hn hs (rustMove_run hl hL hs h1)).1
+    have key : ∃ t2, RustMove prog l t t2 ∧ SfiArm64.Alike L s2 t2 := by
+      cases h1 with
+      | step h =>
+        obtain ⟨t2, h', ha'⟩ := SfiArm64.step_alike hL hs ht ha (hn _ hs.pc) h
+        exact ⟨t2, .step h', ha'⟩
+      | install a w hok =>
+        obtain ⟨m', rfl, hal⟩ := ha.cases
+        exact ⟨_, .install a w hok, rfl,
+          fun x hx => SfiArm64.cells_write32_congr a.bv w.bv (hal x hx)⟩
+      | region m hcells =>
+        obtain ⟨m', rfl, hal⟩ := ha.cases
+        have hv : ∀ x : BitVec 64, Sfi.validAddr L x.toNat ↔
+            (l.base.val ≤ x.toNat ∧ x.toNat < l.base.val + Sfi.dataSize) := fun x => by
+          simp only [Sfi.validAddr, hl.base]
+        refine ⟨_, .region (SfiArm64.patch (fun x => Sfi.validAddr L x.toNat) m m')
+          (fun x hx => SfiArm64.patch_out fun h => hx ((hv x).mp h)), rfl, fun x hx => ?_⟩
+        show (SfiArm64.patch (fun x => Sfi.validAddr L x.toNat) m m').cells x = m.cells x
+        by_cases hin : Sfi.validAddr L x.toNat
+        · exact SfiArm64.patch_in (p := fun x => Sfi.validAddr L x.toNat) hin
+        · rw [SfiArm64.patch_out hin, hcells x fun h => hin ((hv x).mpr h)]
+          exact hal x hx
+      | host v =>
+        obtain ⟨m', rfl, hal⟩ := ha.cases
+        exact ⟨_, .host v, rfl, hal⟩
+    obtain ⟨t2, hm2, ha2⟩ := key
+    have ht2 : Inv prog L t2 := (SfiArm64.run_safe hL hn ht (rustMove_run hl hL ht hm2)).1
+    obtain ⟨t', hr', ha'⟩ := ih hs2 ht2 ha2
+    exact ⟨t', .move hm2 hr', ha'⟩
+
+/-- info: 'CheckerProof.rust_run_alike' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms rust_run_alike
 
 /-- info: 'CheckerProof.rust_run_safe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

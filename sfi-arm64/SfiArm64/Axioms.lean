@@ -9,6 +9,7 @@ import SfiArm64.Example
 import SfiArm64.Entry
 import SfiArm64.Exit
 import SfiArm64.Setup
+import SfiArm64.Reads
 
 /-- info: 'SfiArm64.decode_agree' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
@@ -97,3 +98,19 @@ import SfiArm64.Setup
 /-- info: 'SfiArm64.decode_logicalImm_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms SfiArm64.decode_logicalImm_none
+
+/-- info: 'SfiArm64.rep_quiet' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.rep_quiet
+
+/-- info: 'SfiArm64.step_alike' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.step_alike
+
+/-- info: 'SfiArm64.steps_alike' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.steps_alike
+
+/-- info: 'SfiArm64.run_alike' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms SfiArm64.run_alike

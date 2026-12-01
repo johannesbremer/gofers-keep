@@ -408,7 +408,7 @@ theorem alu_regStep (prog : Program) (s : State) {c : Nat} {d a b : Sfi.Reg} {j 
     exact ⟨_, rfl, rfl, rfl, rfl⟩
   | msrFlags _ _ =>
     exact ⟨0#64, rfl, rfl, rfl, rfl⟩
-  | vec _ d _ _ j hf =>
+  | vec _ d _ _ j hf _ =>
     exact frame_regStep hd (hf prog s)
 
 /-- A store that the machine lets through, at an address from an accepted
@@ -448,8 +448,8 @@ theorem store_safe {L : Layout} (hL : Fits L) {s : State} (h : Inv prog L s) {sz
 
 /-- A load through an accepted addressing mode that the machine lets through
 reads bytes of the tenant's region only. (The step theorems below speak
-about what a step changes. This lemma is all that is proven about what a
-step reads.) -/
+about what a step changes. What a step reads is in `Reads.lean`, which
+rests on this lemma.) -/
 theorem load_in_region {L : Layout} (hL : Fits L) {s : State} (h : Inv prog L s) {m : Mode}
     (hm : modeOk L m = true) (sz : Arm64.MemWidth)
     (hr : s.mem.canRead (Arm64.evalAddrMode s (xmode m)).1 sz.bytes = true) :
@@ -685,9 +685,9 @@ theorem exec_safe {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : I
     refine regStep_safe h (pc' := s.readReg64 (xreg LR)) (RegStep.none rfl rfl rfl rfl) ?_
       (writeOk_xzr L _)
     rw [readReg64_xreg s (by decide)]; exact h.lr
-  | vec c d a b j hf =>
+  | vec c d a b j hf hq =>
     simp only [accepts, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hacc
-    obtain ⟨v, hstep⟩ := alu_regStep prog s (reserved_false hacc.1).2.2.2.2.2.2.2 (.vec c d a b j hf)
+    obtain ⟨v, hstep⟩ := alu_regStep prog s (reserved_false hacc.1).2.2.2.2.2.2.2 (.vec c d a b j hf hq)
     exact regStep_safe h hstep (pc_next hL hacc.2) (Or.inl hacc.1)
 
 /-! ## One step -/

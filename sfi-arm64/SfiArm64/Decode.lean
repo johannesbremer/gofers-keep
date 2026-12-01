@@ -99,9 +99,11 @@ inductive Rep : Sfi.Instr → Arm64.Instr → Prop where
   | ret : Rep .ret (.ret (xreg LR))
   /-- A floating-point or vector instruction: every step of the engine on
   it leaves the general-purpose registers but `d`, `sp` and memory as they
-  were, and moves on. -/
+  were, and moves on; and what it does does not depend on memory
+  (`Quiet`). -/
   | vec (c : Nat) (d a b : Sfi.Reg) (j : Arm64.Instr)
-      (h : ∀ (prog : Arm64.Program) (s : Arm64.State), VecFrame d s (prog.evalInst j s)) :
+      (h : ∀ (prog : Arm64.Program) (s : Arm64.State), VecFrame d s (prog.evalInst j s))
+      (hq : Quiet j) :
       Rep (.alu c d a b) j
 
 /-! ## Fields -/
@@ -923,7 +925,7 @@ macro "vec_if" hk:ident dec:term "," frame:term : tactic => `(tactic| (
   · next hc =>
     simp only [Option.some.injEq] at h
     subst h
-    exact ⟨_, $dec, .vec _ _ _ _ _ fun prog s => $frame prog s (h := fields hc) ..⟩
+    exact ⟨_, $dec, .vec _ _ _ _ _ (fun prog s => $frame prog s (h := fields hc) ..) (by vec_quiet)⟩
   · cases h))
 
 set_option hygiene false in
@@ -935,14 +937,14 @@ macro "vec_unless" hk:ident dec:term "," frame:term : tactic => `(tactic| (
   · next hc =>
     simp only [Option.some.injEq] at h
     subst h
-    exact ⟨_, $dec, .vec _ _ _ _ _ fun prog s => $frame prog s (h := fields hc) ..⟩))
+    exact ⟨_, $dec, .vec _ _ _ _ _ (fun prog s => $frame prog s (h := fields hc) ..) (by vec_quiet)⟩))
 
 set_option hygiene false in
 /-- A pattern without conditions. -/
 macro "vec_always" hk:ident dec:term "," frame:term : tactic => `(tactic| (
   simp only [$hk:ident, ↓reduceIte, Option.some.injEq] at h
   subst h
-  exact ⟨_, $dec, .vec _ _ _ _ _ fun prog s => $frame⟩))
+  exact ⟨_, $dec, .vec _ _ _ _ _ (fun prog s => $frame) (by vec_quiet)⟩))
 
 theorem decodeVec_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decodeVec w = some i) :
     ∃ j, Arm64.decode w = some j ∧ Rep i j := by
@@ -956,12 +958,12 @@ theorem decodeVec_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decodeVec w = some i
     · next hc =>
       simp only [Option.some.injEq] at h
       subst h
-      exact ⟨_, decode_fmov h2, .vec _ _ _ _ _ fun prog s => fmovTo_frame prog s (h := fields hc) ..⟩
+      exact ⟨_, decode_fmov h2, .vec _ _ _ _ _ (fun prog s => fmovTo_frame prog s (h := fields hc) ..) (by vec_quiet)⟩
     split at h
     · next hc =>
       simp only [Option.some.injEq] at h
       subst h
-      exact ⟨_, decode_fmov h2, .vec _ _ _ _ _ fun prog s => fmovFrom_frame prog s (h := fields hc) ..⟩
+      exact ⟨_, decode_fmov h2, .vec _ _ _ _ _ (fun prog s => fmovFrom_frame prog s (h := fields hc) ..) (by vec_quiet)⟩
     · cases h
   simp only [h2, ↓reduceIte] at h
   by_cases h3 : w &&& 0x9F800400#32 = 0x0F000400#32
@@ -980,7 +982,7 @@ theorem decodeVec_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decodeVec w = some i
     · next hc =>
       simp only [Option.some.injEq] at h
       subst h
-      exact ⟨_, decode_dupScalar h6 hc, .vec _ _ _ _ _ fun prog s => dupScalar_frame prog s (h := hc) ..⟩
+      exact ⟨_, decode_dupScalar h6 hc, .vec _ _ _ _ _ (fun prog s => dupScalar_frame prog s (h := hc) ..) (by vec_quiet)⟩
   simp only [h6, ↓reduceIte] at h
   by_cases h7 : w &&& 0x9FE08400#32 = 0x0E000400#32
   · simp only [h7, ↓reduceIte] at h
@@ -988,17 +990,17 @@ theorem decodeVec_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decodeVec w = some i
     · next hc =>
       simp only [Option.some.injEq] at h
       subst h
-      exact ⟨_, decode_insDup h7, .vec _ _ _ _ _ fun prog s => insTo_frame prog s (h := fields hc) ..⟩
+      exact ⟨_, decode_insDup h7, .vec _ _ _ _ _ (fun prog s => insTo_frame prog s (h := fields hc) ..) (by vec_quiet)⟩
     split at h
     · next hc =>
       simp only [Option.some.injEq] at h
       subst h
-      exact ⟨_, decode_insDup h7, .vec _ _ _ _ _ fun prog s => insFrom_frame prog s (h := fields hc) ..⟩
+      exact ⟨_, decode_insDup h7, .vec _ _ _ _ _ (fun prog s => insFrom_frame prog s (h := fields hc) ..) (by vec_quiet)⟩
     split at h
     · next hc =>
       simp only [Option.some.injEq] at h
       subst h
-      exact ⟨_, decode_insDup h7, .vec _ _ _ _ _ fun prog s => insVec_frame prog s (h := fields hc) ..⟩
+      exact ⟨_, decode_insDup h7, .vec _ _ _ _ _ (fun prog s => insVec_frame prog s (h := fields hc) ..) (by vec_quiet)⟩
     · cases h
   simp only [h7, ↓reduceIte] at h
   by_cases h8 : w &&& 0x9F200400#32 = 0x0E200400#32
@@ -1022,7 +1024,7 @@ theorem decodeVec_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decodeVec w = some i
     · next hc =>
       simp only [Option.some.injEq] at h
       subst h
-      exact ⟨_, decode_pmull h13 hc, .vec _ _ _ _ _ fun prog s => pmull_frame prog s _ _ _ _ _⟩
+      exact ⟨_, decode_pmull h13 hc, .vec _ _ _ _ _ (fun prog s => pmull_frame prog s _ _ _ _ _) (by vec_quiet)⟩
     · cases h
   simp only [h13, ↓reduceIte] at h
   by_cases h14 : w &&& 0x9F200C00#32 = 0x0E200000#32
@@ -1036,7 +1038,7 @@ theorem decodeVec_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decodeVec w = some i
         generalize w.extractLsb' 22 2 = x at hc ⊢
         generalize w.extractLsb' 12 4 = y at hc ⊢
         revert hc; revert x y; decide
-      exact ⟨_, decode_threeDiff h14 hc, .vec _ _ _ _ _ fun prog s => threeDiff_frame prog s (h := hv) ..⟩
+      exact ⟨_, decode_threeDiff h14 hc, .vec _ _ _ _ _ (fun prog s => threeDiff_frame prog s (h := hv) ..) (by vec_quiet)⟩
     · cases h
   simp only [h14, ↓reduceIte] at h
   by_cases h15 : w &&& 0xFFFE0C00#32 = 0x5E280800#32
@@ -1045,7 +1047,7 @@ theorem decodeVec_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decodeVec w = some i
     · next hc =>
       simp only [Option.some.injEq] at h
       subst h
-      exact ⟨_, decode_sha2 h15 hc, .vec _ _ _ _ _ fun prog s => sha2_frame prog s (h := hc) ..⟩
+      exact ⟨_, decode_sha2 h15 hc, .vec _ _ _ _ _ (fun prog s => sha2_frame prog s (h := hc) ..) (by vec_quiet)⟩
     · cases h
   simp only [h15, ↓reduceIte] at h
   by_cases h16 : w &&& 0xFFE08C00#32 = 0x5E000000#32
@@ -1055,7 +1057,7 @@ theorem decodeVec_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decodeVec w = some i
     · next hc =>
       simp only [Option.some.injEq] at h
       subst h
-      exact ⟨_, decode_sha3 h16 hc, .vec _ _ _ _ _ fun prog s => sha3_frame prog s (h := hc) ..⟩
+      exact ⟨_, decode_sha3 h16 hc, .vec _ _ _ _ _ (fun prog s => sha3_frame prog s (h := hc) ..) (by vec_quiet)⟩
   simp only [h16, ↓reduceIte] at h
   by_cases h17 : w &&& 0xFFFFFC00#32 = 0xCEC08000#32
   · vec_always h17 decode_sha512su0 h17, sha512su0_frame prog s _ _
@@ -1101,12 +1103,12 @@ theorem decodeFp_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decodeFp w = some i) 
     · next hc =>
       simp only [Option.some.injEq] at h
       subst h
-      exact ⟨_, decode_fixed h8, .vec _ _ _ _ _ fun prog s => fixedTo_frame prog s (h := fields hc) ..⟩
+      exact ⟨_, decode_fixed h8, .vec _ _ _ _ _ (fun prog s => fixedTo_frame prog s (h := fields hc) ..) (by vec_quiet)⟩
     split at h
     · next hc =>
       simp only [Option.some.injEq] at h
       subst h
-      exact ⟨_, decode_fixed h8, .vec _ _ _ _ _ fun prog s => fixedFrom_frame prog s (h := fields hc) ..⟩
+      exact ⟨_, decode_fixed h8, .vec _ _ _ _ _ (fun prog s => fixedFrom_frame prog s (h := fields hc) ..) (by vec_quiet)⟩
     · cases h
   simp only [h8, ↓reduceIte] at h
   exact decodeVec_agree h
@@ -1393,7 +1395,7 @@ theorem decode_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decode w = some i) :
       subst h
       have hj := decode_crc hcrc hs
       rw [← fromZR_eq w 0] at hj
-      exact Or.inr ⟨_, hj, .vec _ _ _ _ _ fun prog s => crc_frame prog s _ _ _ _ _⟩
+      exact Or.inr ⟨_, hj, .vec _ _ _ _ _ (fun prog s => crc_frame prog s _ _ _ _ _) (by vec_quiet)⟩
     · cases h
   simp only [hcrc, ↓reduceIte] at h
   by_cases h31 : w &&& 0x7FE00000#32 = 0x1AC00000#32

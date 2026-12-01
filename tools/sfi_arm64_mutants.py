@@ -7,6 +7,9 @@ about the layout (sfi-arm64/SfiArm64/Layout.lean). The proofs in sfi-arm64/
 must then fail. A mutant that still checks means the theorems do not depend
 on that rule.
 
+One group is about what accepted code reads (Reads.lean): states count as
+alike although more of them differs, or the guard zone may be read.
+
 One group is about the nucleus's entry code (Entry.lean): another
 instruction in its place, or less assumed of the handler and the frame.
 One group is about what the nucleus may do to memory between two steps of
@@ -36,7 +39,8 @@ ENTRY_CODE = "sfi-arm64/SfiArm64/EntryCode.lean"
 RUN = "sfi-arm64/SfiArm64/Run.lean"
 EXIT = "sfi-arm64/SfiArm64/Exit.lean"
 SETUP = "sfi-arm64/SfiArm64/Setup.lean"
-FILES = [RULES, WORD, LAYOUT, ENTRY, ENTRY_CODE, RUN, EXIT, SETUP]
+READS = "sfi-arm64/SfiArm64/Reads.lean"
+FILES = [RULES, WORD, LAYOUT, ENTRY, ENTRY_CODE, RUN, EXIT, SETUP, READS]
 
 RESERVED = "r == RT || r == RS || r == RA || r == RC || r == RB || r == LR || r == X18 || r == SP"
 ADD_RULE = """    (if d == RA || d == RS then b == RB && sh == 0
@@ -52,6 +56,17 @@ MUTANTS = [
     # The checker's rules. The same mutants as tools/sfi_mutants.py, without
     # those for `svc` and the toy machine's `install`, which have no
     # counterpart here.
+    ("reads: states are alike whatever the code cache holds",
+     "  cells : ∀ a : BitVec 64, validAddr L a.toNat ∨ inCode L a.toNat → t.mem.cells a = s.mem.cells a\n\ntheorem Alike.refl",
+     "  cells : ∀ a : BitVec 64, validAddr L a.toNat → t.mem.cells a = s.mem.cells a\n\ntheorem Alike.refl"),
+    ("reads: states are alike whatever the region holds",
+     "  cells : ∀ a : BitVec 64, validAddr L a.toNat ∨ inCode L a.toNat → t.mem.cells a = s.mem.cells a\n\ntheorem Alike.refl",
+     "  cells : ∀ a : BitVec 64, inCode L a.toNat → t.mem.cells a = s.mem.cells a\n\ntheorem Alike.refl"),
+    ("reads: states are alike whatever the registers hold",
+     "  rest : t = s.setMem t.mem\n", "  rest : t.pc = s.pc\n"),
+    ("reads: the guard zone may be readable",
+     "    (m.perm a).r = false ∧ (m.perm a).w = false ∧ (m.perm a).x = false",
+     "    ((m.perm a).r = false ∨ True) ∧ (m.perm a).w = false ∧ (m.perm a).x = false"),
     ("ldr: load into a reserved register",
      "| .ldr t m => !reserved t && modeOk L m && fall", "| .ldr _ m => modeOk L m && fall"),
     ("ldr: any addressing mode",

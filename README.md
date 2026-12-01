@@ -106,8 +106,8 @@ is older still and not connected to the core.
 | `refinement/CheckerProof/` | Proof that the translated checker never panics and decides as `Sfi.acceptsWord` | Checked by Lean, no `sorry`, same three axioms |
 | `checker/src/policy.rs`, `refinement/CheckerProof/Policy.lean` | The two decisions that are made before the host layer acts for a tenant, in the proven crate: what one name of a file is (`one_name`), and where a tenant may connect (`may_connect`). Each is proven to say yes for exactly what is written down in Lean (`IsName`, `MayConnect`), and not to panic. The gate asks them before it hands the host layer a name or an address, and that it does is proven too (`named_asks`, `connect_asks` in `Gate.lean`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise); `checker/tests/policy.rs` tries the edges on the compiled code |
 | `tools/checker_mutants.py` | Puts one bug at a time into the checker, the layout constructor, `may_install`, `in_code`, the gate with its count of memory, its memory setup, the account with its note of where a tenant's sandboxes lie, the check that two sandboxes lie apart, the two decisions about names and addresses and the gate's asking of them (199 mutants) and expects both the tests and the proof to fail | The 19 added on 2026-12-01 fail both; the other 180 failed both in the last full run, before that change |
-| `sfi-arm64/` | The checker on real instruction words (`Sfi.acceptsWord`) against the Arm64 verification engine: its decoder agrees with the engine's on all 63 whitelist entries, for each floating-point, vector and checksum entry every step of the engine on the word leaves memory, `sp` and every general-purpose register but the one the rules know it writes as they were, and the engine executes it (`Vector.lean`), and accepted code stays in its sandbox on the engine's arm64 semantics, over arbitrary runs, with the nucleus replacing code at any time | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only (the build fails otherwise) |
-| `refinement/CheckerProof/Arm64.lean` | The two results joined (`rust_run_safe`): confinement on the engine's arm64 semantics for runs in which the nucleus writes a word into the code cache only after the Rust checker returned `true` for it | Checked by Lean in one session with both proofs, no `sorry`, same three axioms (the build fails otherwise) |
+| `sfi-arm64/` | The checker on real instruction words (`Sfi.acceptsWord`) against the Arm64 verification engine: its decoder agrees with the engine's on all 63 whitelist entries, for each floating-point, vector and checksum entry every step of the engine on the word leaves memory, `sp` and every general-purpose register but the one the rules know it writes as they were, and the engine executes it (`Vector.lean`), and accepted code stays in its sandbox on the engine's arm64 semantics, over arbitrary runs, with the nucleus replacing code at any time. `Reads.lean` says what accepted code reads: from two states that are the same but for memory outside the tenant's region and the code cache, the same steps lead to two such states again (`steps_alike`, `run_alike`) | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only (the build fails otherwise) |
+| `refinement/CheckerProof/Arm64.lean` | The two results joined (`rust_run_safe`): confinement on the engine's arm64 semantics for runs in which the nucleus writes a word into the code cache only after the Rust checker returned `true` for it. `rust_run_alike` is the same for what such runs read | Checked by Lean in one session with both proofs, no `sorry`, same three axioms (the build fails otherwise) |
 | `checker/src/gate.rs` | The gate. `setup` is the only way to make one: it reserves the region and the code cache, checks where the host put them, and writes the nucleus's page of machine code (the entry code, the way out, the prologue and the start code, 45 words that are constants of this file) and the entry slot. After that the gate is the only way to write to the code cache (`install`, which asks the checker and never touches the entry slot), to the tenant's region (`read`, `write`, `output`), to give the tenant memory and take it away (`map`, `unmap`), to make memory without an address and give it addresses in the region, more than one if asked (`new_object`, `map_object`), to copy bytes of the container's image, of standard input and of the host's random numbers into the region (`read_image`, `input`, `random`), to ask for the time and to let time pass (`clock`, `wait`), to ask for the size of the terminal and for the signals that were sent to `keep` (`terminal`, `signals`), to make a call on the files of the one directory of the host a tenant may be given (`file`, and `named` for a call that goes by a name: the gate hands the host layer no name that is not one name) or on its sockets (`net`, and `connect`: the gate has the host layer connect only where a tenant may connect), and to choose where sandboxed code starts and goes on (`start`, `resume`). Untrusted code holds a gate and has nothing else | `cargo test` passes |
 | `refinement/CheckerProof/Gate.lean` | Proof that whatever is called on the gate, in any order and with any arguments, the invariant of the sandbox proof holds afterwards (`calls_keep`, `start_inv`, `resume_inv`). The host layer behind the gate is an assumption (`HostOk`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
 | `refinement/CheckerProof/Setup.lean` | Proof of the memory setup (`setup_spec`): a gate from `Gate::setup` has a layout of the rules, and memory is as the run theorems assume. `page_words` proves that the 45 words of the Rust constant are the words the machine-code proofs are about. The setup changes no byte that is not one of the new sandbox. What the host layer's calls do during setup is an assumption (`SetupOk`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
@@ -123,7 +123,7 @@ is older still and not connected to the core.
 | `sfi-arm64/SfiArm64/Setup.lean` | The memory setup on the machine's memory (`ready_of_setup`): after the reservations and the three writes, memory has the layout's permissions, an empty code cache with the entry slot, and the page as the proofs above assume it | Checked by Lean, same three axioms (the build fails otherwise) |
 | `refinement/CheckerProof/Entry.lean` | Machine code and Rust in one theorem each: an entry into the nucleus and back keeps the invariant (`gate_entry_inv`), and the start code run with the gate's `start` values reaches a state that satisfies it (`gate_start_inv`) | Checked by Lean in one session with both proofs, same three axioms |
 | `guest/` | Guest programs in arm64 assembly, in C without a C library, in C with musl (`guest/musl/`) and in Go (`guest/go/`), built as static Linux executables by `guest/build.sh` | Built by the tests of `keep/` |
-| `tools/sfi_arm64_mutants.py` | Drops or weakens one checker rule, one whitelist entry or one layout assumption at a time, lets the nucleus do more to memory, puts another instruction into the nucleus's machine code, or assumes less of the handler, the stack and the memory setup (130 mutants), and expects the proof in `sfi-arm64/` to fail | All 130 fail |
+| `tools/sfi_arm64_mutants.py` | Drops or weakens one checker rule, one whitelist entry or one layout assumption at a time, lets the nucleus do more to memory, puts another instruction into the nucleus's machine code, or assumes less of the handler, the stack and the memory setup, or lets states count as alike that differ in more (134 mutants), and expects the proof in `sfi-arm64/` to fail | The 4 added on 2026-12-01 fail; the other 130 failed in the last full run, before that change |
 | `abi/abi.json` | Machine-readable contract, generated from `CALLS` and checked in | Drift-checked by a test |
 | `contract/` | Rust crate: `CALLS`, table-driven `decode`, `Call`, the `HostAbi` trait, `dispatch` | `cargo test` passes |
 | `contract/tests/isolation.rs` | Toy nucleus fuzzed with 200k random raw calls from other tenants; checks `Inv` and the victim's view after each call | Passes |
@@ -321,6 +321,41 @@ steps of the tenant:
 region and the code cache, every permission outside the tenant's region,
 and `sp`.
 
+`steps_alike` and `run_alike` (`Reads.lean`) say what accepted code reads.
+The engine's machine keeps no list of the addresses a step reads, so it
+is said with two states. `Alike L s t`: `t` is `s` with other memory, and
+the two memories hold the same, contents and permissions, in the tenant's
+region and in the code cache. Everywhere else they may differ in any way:
+that is the nucleus's own memory, and the memory of other tenants.
+
+- `step_alike`: from two states that are alike and satisfy `Inv`, a step
+  of the engine from the one is matched by a step from the other, and the
+  two states after it are alike. `steps_alike` is the same over any number
+  of steps.
+- `run_alike` is the same over runs of the whole system: where the nucleus
+  puts code into the code cache or changes the region in the one run, the
+  matching run is the one in which it puts the same bytes there, and where
+  the host overwrites `x18`, it does so with the same value.
+  `rust_run_alike` (`refinement/CheckerProof/Arm64.lean`) is the same with
+  the Rust checker deciding what gets into the code cache.
+
+So no register, no flag, no byte of the region and no decision of
+accepted code depends on a byte outside the tenant's region and the code
+cache. How it is proven: every instruction on the whitelist but the loads
+and the stores does the same whatever memory holds (`Quiet`: one theorem
+for each of the 29 kinds of floating-point, vector and checksum
+instruction in `Vector.lean`, and `rep_quiet` for the rest). A load reads
+through a checked addressing mode: if the machine lets it through, its
+bytes are bytes of the region (`load_in_region`), which the two memories
+share; if not, it faults in both. A store writes the same bytes into
+both.
+
+This is about accepted code while it runs. It says nothing of what the
+nucleus reads for a tenant when sandboxed code enters it (the gate hands
+out bytes of the tenant's region and of what the host layer gives it:
+the image, standard input, files, sockets, the time), and nothing of
+time: how long a step takes is not in the model.
+
 Entering the nucleus is left out of `steps_safe` and `run_safe`: accepted
 code has no `svc`, and `NoHooks` says that no address in the code cache is
 one of the engine's hooked entry points. `run_inv` allows them, each
@@ -341,6 +376,15 @@ mutated pattern is wrong. For three of them (`mov` with a shifted source,
 SIMD loads and stores, any extension in `[xn, wm, uxtw]`) the proof was
 adapted to the mutated pattern by hand; it then fails in the lemma for that
 entry, at the goal the mutant makes false.
+
+The four mutants about what accepted code reads: one lets the guard zone
+be readable and fails in `load_in_region`. Three let states count as alike
+that differ in more (the code cache, the region, the registers). They fail
+at lemmas that only restate the definition (`alike_setMem`, `Alike.symm`),
+before the theorem is reached, so that failure alone shows less than the
+others do. That `step_alike` needs each part is plain from its proof: the
+fetch uses the code cache, a load the region, and the instruction's
+meaning the registers.
 
 ## The first run
 
@@ -561,9 +605,15 @@ Where the theorem's model of a run is narrower than the real process:
 - **Other signals.** Only faults in sandboxed code are a move. A fault on
   the nucleus's page cannot happen under the assumptions; in the real
   process it ends the process. Signals from outside are not handled.
-- **Reads.** The theorem is about what a run writes and where it executes.
-  That sandboxed code reads nothing outside its region is in the rules
-  (every load goes through a guarded address) and not yet in a theorem.
+- **Reads.** `keep_run` is about what a run writes and where it executes.
+  What sandboxed code reads is a theorem of its own, about the steps of
+  accepted code and the nucleus's changes to the code cache and the
+  region between them (`run_alike`, `rust_run_alike`): nothing outside
+  the tenant's region and the code cache. It is not joined with
+  `keep_run`: the nucleus's own 45 instructions and the handler are not in
+  it. The 45 instructions read the nucleus's stack and the handler's
+  address; what the handler reads for a tenant is the gate's and the host
+  layer's, as before.
 - **Ending.** Nothing says that a run ends.
 
 What the run does not have yet:

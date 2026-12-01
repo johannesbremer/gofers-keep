@@ -701,6 +701,24 @@ Each step ends with a test in the repository, and none needs the next.
      - Found on the way: a `setup` that was refused for the limit of
        memory would have left its place noted. A place is noted only for
        a sandbox that is given.
+   - Done: what sandboxed code reads is a theorem (2026-12-01,
+     `sfi-arm64/SfiArm64/Reads.lean`). Until now the proofs said what a
+     run writes and where it executes; that a load reads the region only
+     was a lemma about one load.
+     - Two states are alike if they are the same but for memory, and
+       memory holds the same in the tenant's region and in the code
+       cache. From two such states the same steps of accepted code lead
+       to two such states again (`steps_alike`), also when the nucleus
+       puts the same code into the code cache and the same bytes into the
+       region of both in between (`run_alike`, and `rust_run_alike` with
+       the Rust checker).
+     - For this, every instruction on the whitelist but the loads and the
+       stores is proven not to touch memory (`Quiet`): 29 theorems for the
+       kinds of floating-point, vector and checksum instruction, which
+       until now were known only by what they change, and one for the
+       rest.
+     - Not in it: the nucleus's own 45 instructions and the handler, so it
+       is not joined with `keep_run`; and time.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor
