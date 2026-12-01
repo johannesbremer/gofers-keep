@@ -719,6 +719,17 @@ Each step ends with a test in the repository, and none needs the next.
        rest.
      - Not in it: the nucleus's own 45 instructions and the handler, so it
        is not joined with `keep_run`; and time.
+   - Done: the model of the CPU is tried on CPUs (2026-12-01, `cpu/`,
+     [README](../README.md#the-model-against-a-cpu)), as the first step
+     towards Linux and Windows on arm64: CI runs it on all three.
+     - It found a difference the first time it ran. A logical instruction
+       with an immediate whose rotation is beyond its element is executed
+       by a CPU and refused by the model; the checker accepted it. Such
+       words are off the whitelist (`maskOk` in the rules, `mask_ok` in
+       the checker), and `decode_agree` has no exception any more: every
+       word the checker's decoder reads, the model decodes.
+     - The translator takes the surplus bits of such a rotation off, which
+       is the same instruction.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor

@@ -12,7 +12,8 @@
   * `decode_agree` (`Decode.lean`): if the checker's decoder reads a word as
     a rule instruction, the engine's decoder reads the same word as an
     instruction that the rule instruction stands for (`Rep`). One lemma per
-    whitelist entry gives the exact engine instruction.
+    whitelist entry gives the exact engine instruction. There is no
+    exception: every word the checker's decoder reads, the engine decodes.
   * `step_exec_safe` (`Step.lean`): from a state that satisfies the
     invariant `Inv`, one step of the engine keeps `Inv`, and leaves memory
     and permissions outside the tenant's region, `x18` and `sp` as they

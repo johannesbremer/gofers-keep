@@ -105,8 +105,9 @@ is older still and not connected to the core.
 | `refinement/Checker/` | The Rust checker translated to Lean by Aeneas. Generated and checked in | Type-checks; no axioms added |
 | `refinement/CheckerProof/` | Proof that the translated checker never panics and decides as `Sfi.acceptsWord` | Checked by Lean, no `sorry`, same three axioms |
 | `checker/src/policy.rs`, `refinement/CheckerProof/Policy.lean` | The two decisions that are made before the host layer acts for a tenant, in the proven crate: what one name of a file is (`one_name`), and where a tenant may connect (`may_connect`). Each is proven to say yes for exactly what is written down in Lean (`IsName`, `MayConnect`), and not to panic. The gate asks them before it hands the host layer a name or an address, and that it does is proven too (`named_asks`, `connect_asks` in `Gate.lean`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise); `checker/tests/policy.rs` tries the edges on the compiled code |
-| `tools/checker_mutants.py` | Puts one bug at a time into the checker, the layout constructor, `may_install`, `in_code`, the gate with its count of memory, its memory setup, the account with its note of where a tenant's sandboxes lie, the check that two sandboxes lie apart, the two decisions about names and addresses and the gate's asking of them (199 mutants) and expects both the tests and the proof to fail | All 199 fail both |
+| `tools/checker_mutants.py` | Puts one bug at a time into the checker, the layout constructor, `may_install`, `in_code`, the gate with its count of memory, its memory setup, the account with its note of where a tenant's sandboxes lie, the check that two sandboxes lie apart, the two decisions about names and addresses and the gate's asking of them (202 mutants) and expects both the tests and the proof to fail | The 3 added on 2026-12-01 for logical immediates fail both; the other 199 failed both in the last full run, before that change |
 | `sfi-arm64/` | The checker on real instruction words (`Sfi.acceptsWord`) against the Arm64 verification engine: its decoder agrees with the engine's on all 63 whitelist entries, for each floating-point, vector and checksum entry every step of the engine on the word leaves memory, `sp` and every general-purpose register but the one the rules know it writes as they were, and the engine executes it (`Vector.lean`), and accepted code stays in its sandbox on the engine's arm64 semantics, over arbitrary runs, with the nucleus replacing code at any time. `Reads.lean` says what accepted code reads: from two states that are the same but for memory outside the tenant's region and the code cache, the same steps lead to two such states again (`steps_alike`, `run_alike`) | Checked by Lean, no `sorry`, axioms `propext`, `Classical.choice` and `Quot.sound` only (the build fails otherwise) |
+| `cpu/`, `sfi-arm64/CpuOracle.lean` | The model of the CPU against a CPU: words of every kind on the whitelist, run one by one on the machine with random registers and memory, and compared with what the engine's model says of the same word and state | `cargo test` passes on the Mac it was written on (18600 words agree); CI runs it on arm64 macOS, Linux and Windows |
 | `refinement/CheckerProof/Arm64.lean` | The two results joined (`rust_run_safe`): confinement on the engine's arm64 semantics for runs in which the nucleus writes a word into the code cache only after the Rust checker returned `true` for it. `rust_run_alike` is the same for what such runs read | Checked by Lean in one session with both proofs, no `sorry`, same three axioms (the build fails otherwise) |
 | `checker/src/gate.rs` | The gate. `setup` is the only way to make one: it reserves the region and the code cache, checks where the host put them, and writes the nucleus's page of machine code (the entry code, the way out, the prologue and the start code, 45 words that are constants of this file) and the entry slot. After that the gate is the only way to write to the code cache (`install`, which asks the checker and never touches the entry slot), to the tenant's region (`read`, `write`, `output`), to give the tenant memory and take it away (`map`, `unmap`), to make memory without an address and give it addresses in the region, more than one if asked (`new_object`, `map_object`), to copy bytes of the container's image, of standard input and of the host's random numbers into the region (`read_image`, `input`, `random`), to ask for the time and to let time pass (`clock`, `wait`), to ask for the size of the terminal and for the signals that were sent to `keep` (`terminal`, `signals`), to make a call on the files of the one directory of the host a tenant may be given (`file`, and `named` for a call that goes by a name: the gate hands the host layer no name that is not one name) or on its sockets (`net`, and `connect`: the gate has the host layer connect only where a tenant may connect), and to choose where sandboxed code starts and goes on (`start`, `resume`). Untrusted code holds a gate and has nothing else | `cargo test` passes |
 | `refinement/CheckerProof/Gate.lean` | Proof that whatever is called on the gate, in any order and with any arguments, the invariant of the sandbox proof holds afterwards (`calls_keep`, `start_inv`, `resume_inv`). The host layer behind the gate is an assumption (`HostOk`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
@@ -123,7 +124,7 @@ is older still and not connected to the core.
 | `sfi-arm64/SfiArm64/Setup.lean` | The memory setup on the machine's memory (`ready_of_setup`): after the reservations and the three writes, memory has the layout's permissions, an empty code cache with the entry slot, and the page as the proofs above assume it | Checked by Lean, same three axioms (the build fails otherwise) |
 | `refinement/CheckerProof/Entry.lean` | Machine code and Rust in one theorem each: an entry into the nucleus and back keeps the invariant (`gate_entry_inv`), and the start code run with the gate's `start` values reaches a state that satisfies it (`gate_start_inv`) | Checked by Lean in one session with both proofs, same three axioms |
 | `guest/` | Guest programs in arm64 assembly, in C without a C library, in C with musl (`guest/musl/`) and in Go (`guest/go/`), built as static Linux executables by `guest/build.sh` | Built by the tests of `keep/` |
-| `tools/sfi_arm64_mutants.py` | Drops or weakens one checker rule, one whitelist entry or one layout assumption at a time, lets the nucleus do more to memory, puts another instruction into the nucleus's machine code, or assumes less of the handler, the stack and the memory setup, or lets states count as alike that differ in more (134 mutants), and expects the proof in `sfi-arm64/` to fail | All 134 fail |
+| `tools/sfi_arm64_mutants.py` | Drops or weakens one checker rule, one whitelist entry or one layout assumption at a time, lets the nucleus do more to memory, puts another instruction into the nucleus's machine code, or assumes less of the handler, the stack and the memory setup, or lets states count as alike that differ in more (137 mutants), and expects the proof in `sfi-arm64/` to fail | The 3 added on 2026-12-01 for logical immediates fail; the other 134 failed in the last full run, before that change |
 | `abi/abi.json` | Machine-readable contract, generated from `CALLS` and checked in | Drift-checked by a test |
 | `contract/` | Rust crate: `CALLS`, table-driven `decode`, `Call`, the `HostAbi` trait, `dispatch` | `cargo test` passes |
 | `contract/tests/isolation.rs` | Toy nucleus fuzzed with 200k random raw calls from other tenants; checks `Inv` and the victim's view after each call | Passes |
@@ -175,6 +176,7 @@ tools/core_mutants.py                   # mutation tests for the core, about 1.5
 tools/proof_mutants.py                  # mutation tests for the refinement proof, about 25 min
 cd contract && cargo test               # call contract and decoder
 cd contract && UPDATE_ABI=1 cargo test  # accept a reviewed contract change
+cd cpu && cargo test                    # the whitelist on this machine's CPU, against the model of the CPU
 
 tools/ci.sh proofs                      # every proof in Lean, and that the translation of the Rust code is current
 tools/ci.sh tests                       # every crate's tests, the programs and the containers
@@ -258,8 +260,6 @@ pc. The checker is `Sfi.acceptsWord` from `sfi/Sfi/Word.lean`, unchanged.
 
 ```lean
 theorem decode_agree {w : Word} {i : Sfi.Instr} (h : Sfi.decode w = some i) :
-    (Arm64.decode w = none ∧ w &&& 0x1F800000#32 = 0x12000000#32 ∧
-      Arm64.decodeBitMasks (w.getLsbD 22) (w.extractLsb' 10 6) (w.extractLsb' 16 6) = none) ∨
     ∃ j, Arm64.decode w = some j ∧ Rep i j
 
 theorem step_exec_safe {L : Layout} (hL : Fits L) {prog : Program} {s s' : State}
@@ -278,13 +278,22 @@ theorem run_inv {L : Layout} (hL : Fits L) {prog : Program} (hk : HooksKeep L pr
 
 `decode_agree`: whenever the checker's decoder reads a word as a rule
 instruction, the engine's decoder reads the same word as an engine
-instruction that the rule instruction stands for (`Rep`), or does not read
-it at all. There is one lemma per whitelist entry (for example
-`decode_addUxtw`, `decode_ldrImm`, `decode_cbz`). The engine refuses a word
-the checker reads in one case only, which the theorem names: a logical
-instruction with an immediate whose bit mask does not exist. The checker
-does not work that out. A machine that does not decode a word does not
-execute it, and the theorems cover that case as a halt.
+instruction that the rule instruction stands for (`Rep`). There is one
+lemma per whitelist entry (for example `decode_addUxtw`, `decode_ldrImm`,
+`decode_cbz`).
+
+Until 2026-12-01 the theorem had one exception: a logical instruction with
+an immediate whose bit mask the engine does not know, which the checker
+read and the engine did not. The assumption was that a CPU does not
+execute such a word. That was wrong for some of them, and running the
+whitelist on a CPU showed it ([The model against a CPU](#the-model-against-a-cpu)):
+where the rotation of the mask is beyond its element, a CPU ignores the
+bits that are too many and executes the word, and the engine refuses it.
+Such a word does what any logical instruction does, so the rules covered
+it; but the model said that the machine stops, and the machine went on.
+These words are off the whitelist now (`maskOk`), with those whose element
+is all ones, which no CPU has. No assembler writes either kind, and the
+translator takes the surplus bits of a rotation off.
 
 `Inv prog L s` is `Sfi.Inv` on the engine's state:
 
@@ -397,6 +406,44 @@ before the theorem is reached, so that failure alone shows less than the
 others do. That `step_alike` needs each part is plain from its proof: the
 fetch uses the code cache, a load the region, and the instruction's
 meaning the registers.
+
+## The model against a CPU
+
+The proofs on arm64 are about the engine's model of the CPU. That a CPU
+does what the model says is the largest assumption that no proof here
+touches, and `cpu/` tries it on the machine it runs on.
+
+- It makes instruction words of every kind the checker's decoder reads.
+  The kinds are not listed in the test: it reads every `w & MASK == VALUE`
+  from the checker's source, so a new entry of the whitelist is tried
+  without a change.
+- It runs each word by itself: a piece of machine code loads every
+  register from a block of memory, runs the word, and stores every
+  register back. Registers, flags and vector registers are chosen at
+  random, with the values at which arithmetic and floating point turn
+  among them. A load or a store gets a base that points into 64 KiB of
+  known bytes; a branch has places to land before and behind it, so that
+  it shows where it went. `x18` is never written: the system may own it.
+- `cpu_oracle` (`sfi-arm64/CpuOracle.lean`) is the model as a program. It
+  runs the engine's `decode` and `execInst` on the same word and state,
+  and compares everything: `x0` to `x30`, `sp`, the flags, FPSR, `v0` to
+  `v31`, where execution went on, and the memory.
+
+CI runs it on three CPUs, on arm64 macOS, Linux and Windows, 300 words of
+each of the 62 patterns on each. A word that a CPU refuses and the model
+executes is an instruction that CPU does not have; it is counted and
+reported, and is no difference, since a refused word is a fault and the
+theorems have that.
+
+What it found the first time it ran (2026-12-01): 55 of 9300 words
+differed, all logical instructions with an immediate whose rotation is
+beyond its element. See `decode_agree` above for what was done. On the
+Mac it was written on, all 18600 words agree since.
+
+What it does not show: anything about words it did not try, and about
+values it did not choose. FPCR is 0 throughout, which is the only value
+the model knows. The words run in a frame that is not the sandbox, so it
+is the instructions that are tried, and not the sandbox.
 
 ## The first run
 
@@ -973,13 +1020,15 @@ first limit and the 64-bit wrap-around, for the whitelist of `Word.lean`):
 Of the sandbox proof on real arm64 semantics (`sfi-arm64/`):
 
 - **The engine's model is trusted.** Its decoder and instruction semantics
-  are tested against Sail and Unicorn by its authors, not proven. A fault is
-  a change of the status, not a signal delivered to the nucleus. A store
+  are tested against Sail and Unicorn by its authors, not proven. Here
+  they are tried on CPUs, for the words of the whitelist
+  ([The model against a CPU](#the-model-against-a-cpu)): that is a test
+  with words and registers chosen at random, and no proof. A fault is a
+  change of the status, not a signal delivered to the nucleus. A store
   that faults writes nothing.
-- **What a step reads is not covered.** The theorems say what a step may
-  change. Only `load_in_region` speaks about reads: a load that does not
-  fault reads bytes of the tenant's region. There is no theorem that the
-  state after a step is independent of the nucleus's memory.
+- **What a step reads** is covered for accepted code and the nucleus's
+  changes to the code cache and the region (`run_alike`), and not for the
+  nucleus's own instructions and the handler.
 - **The whitelist only.** 63 encodings. No load or store of SIMD
   registers or of pairs, no exclusives, and of the system registers only
   the flags.

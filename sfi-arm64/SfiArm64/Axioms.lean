@@ -95,9 +95,9 @@ import SfiArm64.Reads
 #guard_msgs in
 #print axioms SfiArm64.ready_of_setup
 
-/-- info: 'SfiArm64.decode_logicalImm_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'SfiArm64.maskOk_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
-#print axioms SfiArm64.decode_logicalImm_none
+#print axioms SfiArm64.maskOk_valid
 
 /-- info: 'SfiArm64.rep_quiet' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

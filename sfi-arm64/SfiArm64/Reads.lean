@@ -367,12 +367,10 @@ theorem step_alike {L : Layout} (hL : Fits L) {prog : Program} {s t s' : State}
     rename_i inst
     refine ⟨prog.evalInst inst (s.setMem m'), Step.exec h_run (hf.trans h_fetch), ?_⟩
     rcases hs.code s.pc hs.pc hx with hw | hz
-    · rcases fetch_ok hL prog hs hx hw with hnone | ⟨i, j, hacc, hr, hj⟩
-      · rw [hnone] at h_fetch
-        cases h_fetch
-      · rw [hj] at h_fetch
-        cases h_fetch
-        exact exec_alike hL prog hs ht ⟨rfl, hcells⟩ hacc hr
+    · obtain ⟨i, j, hacc, hr, hj⟩ := fetch_ok hL prog hs hx hw
+      rw [hj] at h_fetch
+      cases h_fetch
+      exact exec_alike hL prog hs ht ⟨rfl, hcells⟩ hacc hr
     · have hnone : prog.fetchMem s.mem s.pc = none := by
         simp only [Program.fetchMem, hz, decode_zero, ite_self]
       rw [hnone] at h_fetch

@@ -27,6 +27,25 @@ theorem load_store_spec (w : U32) (m : checker.Mode) :
     have h1 : opc.val ≠ 1 := by scalar_tac
     simp [opc_post, h0, h1]
 
+/-- `mask_levels` does not panic and gives the size of the rules. -/
+@[step]
+theorem mask_levels_spec (n imms : U32) :
+    checker.mask_levels n imms ⦃ r => r.val = Sfi.maskLevels n.val imms.val ⦄ := by
+  unfold checker.mask_levels Sfi.maskLevels
+  step*
+
+/-- `mask_ok` does not panic and says what the rules say: whether a
+logical immediate has a bit mask. -/
+@[step]
+theorem mask_ok_spec (n imms immr : U32) :
+    checker.mask_ok n imms immr ⦃ r => r = Sfi.maskOk n.val imms.val immr.val ⦄ := by
+  unfold checker.mask_ok Sfi.maskOk
+  have hl : Sfi.maskLevels n.val imms.val ≤ 63 := by
+    unfold Sfi.maskLevels
+    repeat' split
+    all_goals omega
+  step*
+
 set_option maxHeartbeats 2000000 in
 /-- `decode_rest` does not panic and decodes as the rules do. -/
 @[step]

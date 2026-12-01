@@ -240,12 +240,15 @@ Mathlib. Only `aarch64-darwin` is set up so far.
 ## Trusted assumptions
 
 - **The instruction-set model matches the CPU.** This includes that a load
-  or store which touches unmapped memory faults, and that the CPU does not
-  execute a word the model does not decode. The second matters for one
-  kind of word: a logical instruction with an immediate whose bit mask
-  does not exist, which the checker accepts and the model refuses. For
-  every other whitelist entry the model is proven to decode what the
-  checker accepts.
+  or store which touches unmapped memory faults. The model is proven to
+  decode every word the checker accepts (`decode_agree`). Until
+  2026-12-01 there was one kind of word that the checker accepted and the
+  model refused, a logical instruction with an immediate whose bit mask
+  the model does not know, and the assumption was that the CPU does not
+  execute it. A test on a CPU (`cpu/`) showed that it executes some of
+  them; they are off the whitelist. The same test tries the assumption
+  for every kind of word on the whitelist, on three CPUs, in CI. It is a
+  test and no proof.
 - **The host OS.** It separates processes, and its calls behave as the
   nucleus expects: memory mapping and protection, threads, fault delivery.
   In particular, sandboxed code cannot write the code cache.

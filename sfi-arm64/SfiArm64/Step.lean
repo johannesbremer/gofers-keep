@@ -697,13 +697,11 @@ theorem decode_zero : Arm64.decode 0#32 = none := by decide
 
 /-- From a state that satisfies the invariant, at a pc that is not a hooked
 entry point and where the word is an accepted one: the engine fetches an
-instruction that an accepted rule instruction stands for, or it fetches
-nothing, because it does not decode the word. -/
+instruction that an accepted rule instruction stands for. -/
 theorem fetch_ok {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : Inv prog L s)
     (hx : prog.externAt? s.pc = none)
     (hw : acceptsWord L s.pc.toNat (s.mem.read32 s.pc) = true) :
-    prog.fetchMem s.mem s.pc = none ∨
-      ∃ i j, accepts L s.pc.toNat i = true ∧ Rep i j ∧ prog.fetchMem s.mem s.pc = some j := by
+    ∃ i j, accepts L s.pc.toNat i = true ∧ Rep i j ∧ prog.fetchMem s.mem s.pc = some j := by
   have hexec : s.mem.canExec s.pc 4 = true := by
     refine (allPerm_iff s.mem _ s.pc 4).mpr fun k hk => ?_
     rw [h.mem.code _ (inCode_add hL h.pc hk)]; rfl
@@ -711,9 +709,8 @@ theorem fetch_ok {L : Layout} (hL : Fits L) (prog : Program) {s : State} (h : In
   have hfetch : prog.fetchMem s.mem s.pc = Arm64.decode (s.mem.read32 s.pc) := by
     simp only [Program.fetchMem, hx, Option.isSome_none, Bool.false_eq_true, ↓reduceIte, hal,
       ne_eq, not_true_eq_false, hexec, Bool.not_true]
-  rcases acceptsWord_agree hw with hn | ⟨i, j, -, hacc, hj, hr⟩
-  · exact Or.inl (hfetch.trans hn)
-  · exact Or.inr ⟨i, j, hacc, hr, hfetch.trans hj⟩
+  obtain ⟨i, j, -, hacc, hj, hr⟩ := acceptsWord_agree hw
+  exact ⟨i, j, hacc, hr, hfetch.trans hj⟩
 
 /-- Safety of one step of the tenant. From a state that satisfies the
 invariant, at a pc that is not a hooked entry point, a step of the engine
@@ -728,12 +725,10 @@ theorem step_exec_safe {L : Layout} (hL : Fits L) {prog : Program} {s s' : State
   cases hs with
   | exec h_run h_fetch =>
     rcases h.code s.pc h.pc hx with hw | hz
-    · rcases fetch_ok hL prog h hx hw with hnone | ⟨i, j, hacc, hr, hj⟩
-      · rw [hnone] at h_fetch
-        cases h_fetch
-      · rw [hj] at h_fetch
-        cases h_fetch
-        exact exec_safe hL prog h hacc hr
+    · obtain ⟨i, j, hacc, hr, hj⟩ := fetch_ok hL prog h hx hw
+      rw [hj] at h_fetch
+      cases h_fetch
+      exact exec_safe hL prog h hacc hr
     · -- A zero word: there is nothing to execute.
       have hnone : prog.fetchMem s.mem s.pc = none := by
         simp only [Program.fetchMem, hz, decode_zero, ite_self]

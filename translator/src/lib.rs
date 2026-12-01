@@ -864,9 +864,27 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
     }
     // and, orr, eor, ands xd, xn, #mask
     if w & 0x1F80_0000 == 0x1200_0000 && (is64 || fld(w, 22, 1) == 0) {
-        let d31 = if fld(w, 29, 2) == 3 { R31::Zr } else { R31::Sp };
-        if arith(o, w, &[5], d31) {
-            return true;
+        // The size of an element of the mask, less one.
+        let imms = fld(w, 10, 6);
+        let levels = match (fld(w, 22, 1), imms) {
+            (1, _) => 63,
+            (_, 0..32) => 31,
+            (_, 32..48) => 15,
+            (_, 48..56) => 7,
+            (_, 56..60) => 3,
+            (_, 60..62) => 1,
+            _ => 0,
+        };
+        // An element of all ones is no mask: no CPU has that word.
+        if imms & levels != levels {
+            // A CPU ignores the bits of the rotation that are beyond the
+            // element. The checker accepts no word that has them, so they
+            // are taken off: it is the same instruction.
+            let w = with_fld(w, 16, 6, fld(w, 16, 6) & levels);
+            let d31 = if fld(w, 29, 2) == 3 { R31::Zr } else { R31::Sp };
+            if arith(o, w, &[5], d31) {
+                return true;
+            }
         }
     }
     // sbfm, bfm, ubfm xd, xn, #immr, #imms

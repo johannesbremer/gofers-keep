@@ -169,6 +169,40 @@ fn reg_zr(w: u32, lo: u32) -> u32 {
     if r == 31 { XZR } else { r }
 }
 
+/// The size of an element of a logical immediate's bit mask, less one:
+/// the whole register with `N`, and otherwise what the leading ones of
+/// `imms` say. 0 if they say none.
+fn mask_levels(n: u32, imms: u32) -> u32 {
+    if n == 1 {
+        63
+    } else if imms < 32 {
+        31
+    } else if imms < 48 {
+        15
+    } else if imms < 56 {
+        7
+    } else if imms < 60 {
+        3
+    } else if imms < 62 {
+        1
+    } else {
+        0
+    }
+}
+
+/// Is there a bit mask for the fields `N`, `imms` and `immr` of a logical
+/// instruction with an immediate? The element may not be all ones: no CPU
+/// has that word. And the rotation has to be within the element. A CPU
+/// does execute a word whose rotation is beyond it, and ignores the bits
+/// that are too many; but the model of the CPU that the proofs are about
+/// refuses such a word, and no assembler writes one. So it is not on the
+/// whitelist, and the model and the machine do the same with every word
+/// that is.
+fn mask_ok(n: u32, imms: u32, immr: u32) -> bool {
+    let levels = mask_levels(n, imms);
+    imms % (levels + 1) != levels && immr <= levels
+}
+
 /// A branch offset in bytes: a signed field of `len` bits counting
 /// instructions. Needs `1 <= len < 32`.
 fn br_off(w: u32, lo: u32, len: u32) -> i64 {
@@ -428,6 +462,8 @@ fn decode_more(w: u32) -> Option<Instr> {
     // and/orr/eor xd, xn, #mask   and   ands xd, xn, #mask
     } else if w & 0x1F800000 == 0x12000000 {
         if fld(w, 31, 1) == 0 && fld(w, 22, 1) == 1 {
+            None
+        } else if !mask_ok(fld(w, 22, 1), fld(w, 10, 6), fld(w, 16, 6)) {
             None
         } else if fld(w, 29, 2) == 3 {
             Some(Instr::Alu {

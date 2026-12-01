@@ -15,10 +15,10 @@
   register it becomes `XZR`, one more register that no rule relies on.
 
   The decoder repeats the conditions under which an encoding exists, so
-  that it reads no word that a CPU does not execute. One condition it leaves
-  out: which bit masks a logical instruction with an immediate can have. A
-  word with a mask that does not exist is read here and is undefined on a
-  CPU.
+  that it reads no word that a CPU does not execute. For the bit mask of a
+  logical instruction with an immediate it asks more than a CPU does
+  (`maskOk`): the rotation has to be within the element, as in the model
+  of the CPU that the proofs on arm64 are about.
 
   Definitions only, so that developments on other machines can import it.
 -/
@@ -33,6 +33,29 @@ abbrev Word := BitVec 32
 
 /-- Bits `lo` to `lo + len - 1` of a word. -/
 def fld (w : Word) (lo len : Nat) : Nat := (w.extractLsb' lo len).toNat
+
+/-- The size of an element of a logical immediate's bit mask, less one:
+the whole register with `N`, and otherwise what the leading ones of `imms`
+say. 0 if they say none. -/
+def maskLevels (n imms : Nat) : Nat :=
+  if n = 1 then 63
+  else if imms < 32 then 31
+  else if imms < 48 then 15
+  else if imms < 56 then 7
+  else if imms < 60 then 3
+  else if imms < 62 then 1
+  else 0
+
+/-- Is there a bit mask for the fields `N`, `imms` and `immr` of a logical
+instruction with an immediate? The element may not be all ones: no CPU
+has that word. And the rotation has to be within the element. A CPU does
+execute a word whose rotation is beyond it, and ignores the bits that are
+too many; but the model of the CPU that the proofs on arm64 are about
+refuses such a word, and no assembler writes one. So it is not on the
+whitelist, and the model and the machine do the same with every word that
+is. (Found by running the whitelist on a CPU, `cpu/`.) -/
+def maskOk (n imms immr : Nat) : Bool :=
+  imms % (maskLevels n imms + 1) != maskLevels n imms && immr ≤ maskLevels n imms
 
 /-- A register field in which 31 means `sp`. -/
 def regSp (w : Word) (lo : Nat) : Option Reg :=
@@ -371,6 +394,7 @@ def decodeMore (w : Word) : Option Instr :=
   -- and/orr/eor xd, xn, #mask   and   ands xd, xn, #mask
   else if w &&& 0x1F800000#32 = 0x12000000#32 then
     if fld w 31 1 = 0 ∧ fld w 22 1 = 1 then none
+    else if maskOk (fld w 22 1) (fld w 10 6) (fld w 16 6) = false then none
     else if fld w 29 2 = 3 then some (.alu w.toNat (regZr w 0) (regZr w 5) (regZr w 5))
     else
       match regSp w 0 with

@@ -38,24 +38,15 @@ theorem steps_safe {L : Layout} (hL : Fits L) {prog : Program} (hn : NoHooks L p
     exact ⟨hi', hc.trans hc'⟩
 
 /-- Accepted code runs: from a running state that satisfies the invariant,
-with an accepted word at the pc that the machine decodes, there is a step,
-and it executes an instruction. So the theorems above are not about a
-machine that stops at once. -/
+with an accepted word at the pc, there is a step, and it executes an
+instruction. So the theorems above are not about a machine that stops at
+once. -/
 theorem step_exists {L : Layout} (hL : Fits L) {prog : Program} (hn : NoHooks L prog)
     {s : State} (h : Inv prog L s) (hrun : s.status = .Running)
-    (hw : acceptsWord L s.pc.toNat (s.mem.read32 s.pc) = true)
-    (hdec : Arm64.decode (s.mem.read32 s.pc) ≠ none) :
+    (hw : acceptsWord L s.pc.toNat (s.mem.read32 s.pc) = true) :
     ∃ j, prog.fetchMem s.mem s.pc = some j ∧ Step prog s (prog.evalInst j s) := by
-  rcases fetch_ok hL prog h (hn s.pc h.pc) hw with hnone | ⟨i, j, -, -, hj⟩
-  · exfalso
-    apply hdec
-    have hexec : s.mem.canExec s.pc 4 = true := by
-      refine (allPerm_iff s.mem _ s.pc 4).mpr fun k hk => ?_
-      rw [h.mem.code _ (inCode_add hL h.pc hk)]; rfl
-    have hal : s.pc.toNat % 4 = 0 := h.pc.2.2
-    simpa only [Program.fetchMem, hn s.pc h.pc, Option.isSome_none, Bool.false_eq_true,
-      ↓reduceIte, hal, ne_eq, not_true_eq_false, hexec, Bool.not_true] using hnone
-  · exact ⟨j, hj, Step.exec hrun hj⟩
+  obtain ⟨i, j, -, -, hj⟩ := fetch_ok hL prog h (hn s.pc h.pc) hw
+  exact ⟨j, hj, Step.exec hrun hj⟩
 
 /-! ## With entry into the nucleus
 
