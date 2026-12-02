@@ -1,6 +1,10 @@
 //! How much memory and how much of a processor a tenant gets (`--memory`,
 //! `--cpus`).
 
+// Not on Windows yet: `keep` runs a program by itself there, and this
+// needs what only a container needs.
+#![cfg(unix)]
+
 mod common;
 use common::{guests, keep};
 use std::path::PathBuf;

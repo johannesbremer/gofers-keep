@@ -4,6 +4,10 @@
 //! directory changes. The calls of `tests/files.rs` are chosen; these are
 //! not, and there are many of them.
 
+// Not on Windows yet: `keep` runs a program by itself there, and this
+// needs what only a container needs.
+#![cfg(unix)]
+
 mod tenant;
 
 use keep::files::{

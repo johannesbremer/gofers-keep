@@ -1,6 +1,7 @@
 //! Linux on arm64: what it does in its own way. The rest is in `unix.rs`.
 
-use super::unix::{Raw, Written, clock, end, last_error};
+use super::unix::{clock, end, last_error};
+use super::{Raw, Written};
 use std::sync::Mutex;
 
 /* Memory without a name */

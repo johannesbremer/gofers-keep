@@ -3,6 +3,10 @@
 //! layer (`keep/src/files.rs`). What they do, and what is refused so
 //! that a tenant stays inside its directory.
 
+// Not on Windows yet: `keep` runs a program by itself there, and this
+// needs what only a container needs.
+#![cfg(unix)]
+
 mod tenant;
 
 use keep::files::{

@@ -3,6 +3,10 @@
 //! the trusted host layer (`keep/src/net.rs`). What they do, and which
 //! addresses are refused.
 
+// Not on Windows yet: `keep` runs a program by itself there, and this
+// needs what only a container needs.
+#![cfg(unix)]
+
 mod tenant;
 
 use keep::net::{

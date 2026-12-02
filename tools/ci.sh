@@ -53,7 +53,7 @@ prove() {
 # keep/src/os/ names the system's C library or its descriptors.
 line() {
     echo "== keep: nothing outside keep/src/os/ names the system"
-    if grep -rn 'libc::\|std::os::' "$root/keep/src" --include='*.rs' |
+    if grep -rn 'libc::\|std::os::\|windows_sys::' "$root/keep/src" --include='*.rs' |
         grep -v "^$root/keep/src/os/"; then
         echo "keep: the lines above name the system outside keep/src/os/"
         exit 1

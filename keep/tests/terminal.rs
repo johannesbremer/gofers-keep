@@ -5,6 +5,10 @@
 //! holds the master end, as a terminal program does. It types by writing
 //! there and sees the screen by reading there.
 
+// Not on Windows yet: `keep` runs a program by itself there, and this
+// needs what only a container needs.
+#![cfg(unix)]
+
 mod common;
 use common::{AtTerminal, handles_lines, window};
 use std::os::fd::AsRawFd;

@@ -1,6 +1,10 @@
 //! A second command in a container that runs (`keep exec`), and the names
 //! by which containers are found (`--name`, `keep ps`).
 
+// Not on Windows yet: `keep` runs a program by itself there, and this
+// needs what only a container needs.
+#![cfg(unix)]
+
 mod common;
 use common::{AtTerminal, handles_lines, window};
 use std::io::{Read, Write};

@@ -5,6 +5,10 @@
 //! The addresses tried here are only such as must be refused. A test
 //! that tried others would send packets to machines of strangers.
 
+// Not on Windows yet: `keep` runs a program by itself there, and this
+// needs what only a container needs.
+#![cfg(unix)]
+
 mod tenant;
 
 use keep::net::{CONNECT, DATAGRAMS, STREAM, WAIT, allow};

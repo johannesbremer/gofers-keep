@@ -1,7 +1,8 @@
 //! macOS on Apple Silicon: what it does in its own way. The rest is in
 //! `unix.rs`.
 
-use super::unix::{Raw, Written, mmap};
+use super::unix::mmap;
+use super::{Raw, Written};
 use std::ffi::CString;
 
 /* Address space, and code memory */

@@ -5,6 +5,10 @@
 //! from Docker's registry, unchanged and pinned by digest in `flake.nix`;
 //! one is made here from the guest programs.
 
+// Not on Windows yet: `keep` runs a program by itself there, and this
+// needs what only a container needs.
+#![cfg(unix)]
+
 mod common;
 use common::{guests, keep, keep_with_input};
 use std::path::PathBuf;

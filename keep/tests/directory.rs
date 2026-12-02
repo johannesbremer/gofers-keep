@@ -1,6 +1,10 @@
 //! A container's directory of the host (`--volume`): the host's files as
 //! they are, read and written where they are.
 
+// Not on Windows yet: `keep` runs a program by itself there, and this
+// needs what only a container needs.
+#![cfg(unix)]
+
 mod common;
 use std::io::{Read, Write};
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};

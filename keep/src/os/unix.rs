@@ -4,18 +4,10 @@
 //! asks them.
 
 use super::system;
+use super::{Access, DIRECTORY, FILE, How, LINK, Raw, Waited};
 use std::os::fd::AsRawFd;
 
 /* Memory */
-
-/// What can be done with memory of a region.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Access {
-    /// Nothing: every access faults.
-    None,
-    Read,
-    ReadWrite,
-}
 
 impl Access {
     fn prot(self) -> i32 {
@@ -48,52 +40,6 @@ pub(super) fn mmap(addr: u64, len: u64, prot: i32, flags: i32) -> Option<u64> {
 /// did. If not, what is at the range is not known.
 pub fn map_fresh(addr: u64, len: u64, access: Access) -> bool {
     mmap(addr, len, access.prot(), libc::MAP_FIXED).is_some()
-}
-
-/// Code that a thread wrote and that the CPU is not made to see yet: the
-/// ranges of byte addresses. The system's `write_code` adds to it, its
-/// `code_written` empties it.
-pub(super) struct Written {
-    ranges: [(u64, u64); WRITTEN_RANGES],
-    count: usize,
-}
-
-/// How many ranges of written code are noted before they are flushed. A
-/// translated block is one range; the jumps of earlier blocks that are
-/// pointed at it are one each.
-const WRITTEN_RANGES: usize = 64;
-
-impl Written {
-    pub(super) const fn new() -> Written {
-        Written {
-            ranges: [(0, 0); WRITTEN_RANGES],
-            count: 0,
-        }
-    }
-
-    /// Note that the bytes from `addr` up to `end` were written. Returns
-    /// whether there is no room for another range: then the ranges have
-    /// to be taken before the next is noted.
-    pub(super) fn note(&mut self, addr: u64, end: u64) -> bool {
-        match self.count.checked_sub(1).map(|i| &mut self.ranges[i]) {
-            // Most writes continue the one before.
-            Some(last) if last.1 == addr => last.1 = end,
-            _ => {
-                self.ranges[self.count] = (addr, end);
-                self.count += 1;
-            }
-        }
-        self.count == WRITTEN_RANGES
-    }
-
-    /// Call `each` with the start and the end of every range that was
-    /// noted, and forget them.
-    pub(super) fn take(&mut self, mut each: impl FnMut(u64, u64)) {
-        for &(lo, hi) in &self.ranges[..self.count] {
-            each(lo, hi);
-        }
-        self.count = 0;
-    }
 }
 
 /// Memory without an address and without a name: shared memory that only
@@ -218,50 +164,6 @@ pub unsafe fn input(addr: u64, len: u64) -> Option<u64> {
 }
 
 /* Descriptors, and waiting for them */
-
-/// A descriptor of the system: an open file, socket or pipe. The rest of
-/// `keep` passes these around and asks nothing of them.
-pub type Raw = i32;
-
-/// No descriptor.
-pub const NONE: Raw = -1;
-
-/// Standard input, standard output and standard error.
-pub const INPUT: Raw = 0;
-pub const OUTPUT: Raw = 1;
-pub const ERRORS: Raw = 2;
-
-/// What is waited for on a descriptor, and what is the case.
-#[derive(Clone, Copy)]
-pub struct Waited {
-    /// The descriptor. [`NONE`] is not looked at.
-    pub raw: Raw,
-    /// Wait until there is something to read, or the other end is gone.
-    pub readable: bool,
-    /// Wait until something can be written.
-    pub writable: bool,
-    /// Written by [`wait_for`]: there is something to read.
-    pub is_readable: bool,
-    /// Written by [`wait_for`]: something can be written.
-    pub is_writable: bool,
-    /// Written by [`wait_for`]: the other end is gone, or the descriptor
-    /// is in error or is none.
-    pub is_over: bool,
-}
-
-impl Waited {
-    /// Wait for `raw` to be readable (`readable`) or writable.
-    pub fn new(raw: Raw, readable: bool, writable: bool) -> Waited {
-        Waited {
-            raw,
-            readable,
-            writable,
-            is_readable: false,
-            is_writable: false,
-            is_over: false,
-        }
-    }
-}
 
 /// Wait until one of `waited` is as it is waited for, or `ms`
 /// milliseconds have passed; for ever if `ms` is below 0. A signal ends
@@ -700,11 +602,6 @@ pub fn finish(raw: Raw) -> Result<(), i32> {
 
 /* Files and directories, each reached from an open directory by one name */
 
-/// What something in a directory is.
-pub const FILE: u64 = 1;
-pub const DIRECTORY: u64 = 2;
-pub const LINK: u64 = 3;
-
 /// The system's errors that the shared code tells apart.
 pub const EXISTS: i32 = libc::EEXIST;
 pub const NOT_A_DIRECTORY: i32 = libc::ENOTDIR;
@@ -766,20 +663,6 @@ pub fn make_directory_at(dir: Raw, name: &core::ffi::CStr, mode: u32) -> Result<
     } else {
         Err(last_error())
     }
-}
-
-/// How to open something.
-pub struct How {
-    /// A directory, not a file.
-    pub directory: bool,
-    /// To write as well as to read.
-    pub write: bool,
-    /// Make the file if it is not there.
-    pub create: bool,
-    /// With `create`, fail if it is there.
-    pub exclusive: bool,
-    /// The permission bits of what is made.
-    pub mode: u32,
 }
 
 /// Open what has the name `name` in the directory `dir`. Never through a

@@ -4,6 +4,10 @@
 //! the tests need no other machine. A container reaches that only if it is
 //! allowed to (`--host-loopback`), at the address 10.0.2.2.
 
+// Not on Windows yet: `keep` runs a program by itself there, and this
+// needs what only a container needs.
+#![cfg(unix)]
+
 mod common;
 use common::keep;
 use std::io::{Read, Write};
