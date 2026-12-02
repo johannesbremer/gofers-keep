@@ -468,7 +468,7 @@ Each step ends with a test in the repository, and none needs the next.
      pseudo-terminal of its own, and sends back what the process writes
      and its status. The gate did not change and nothing new is proven
      or to be proven; the trusted part is who gets to the socket
-     (`keep/src/os/macos_control.rs`, then `keep/src/control.rs`) and what `keep exec` makes of the answers
+     (`keep/src/os/unix_control.rs`, then `keep/src/control.rs`) and what `keep exec` makes of the answers
      (`keep/src/exec.rs`).
 
    - Done: a pass over what is trusted and not proven (2026-11-26):
@@ -753,8 +753,46 @@ Each step ends with a test in the repository, and none needs the next.
        names the system.
      - CI builds and tests what knows no system on arm64 Linux and
        Windows as well: the checker, the translator, the supervisor and
-       the contract (`tools/ci.sh portable`). `keep` itself builds on
-       macOS only: the other two files of `os/` are not written.
+       the contract (`tools/ci.sh portable`). `keep` itself built on
+       macOS only then.
+   - Done: `keep` runs on arm64 Linux (2026-12-02). All 76 tests of
+     `keep` pass there in CI (`ubuntu-24.04-arm`, the debug build): the
+     programs, the containers, the limits, the network, the terminal. It
+     has run on no other Linux machine: the user's machine is a Mac.
+     - `os/` is three files now. `unix.rs` is what macOS and Linux do in
+       the same way, as POSIX says it, and most of what was `macos.rs`;
+       `macos.rs` and `linux.rs` are what each does in its own way;
+       `unix_control.rs` is the way in for a second command. Nothing
+       changed on macOS, and its tests pass.
+     - What Linux does in its own way, and what `linux.rs` does about it:
+       - Left to choose, Linux puts memory just below 2^48, and the gate
+         takes a layout only below 2^47 (`ADDR_LIMIT`): the first run in
+         CI refused every sandbox. The host layer asks for addresses
+         below the limit, one after the other from a random start, so
+         that the system gives the address or nothing
+         (`MAP_FIXED_NOREPLACE`). The gate and its proofs are as they
+         were.
+       - Linux has no memory that one thread switches between writing
+         and running (`MAP_JIT` on macOS). Code memory is a memory file
+         at two ranges of addresses: where it runs it cannot be written,
+         and where it is written, an address only `linux.rs` knows, it
+         cannot run. A write to an address that is no code memory ends
+         `keep`.
+       - A memory object is a memory file (`memfd_create`): it never has
+         a name. The instruction cache is told by the program itself.
+       - No mark for files from elsewhere, and a symbolic link has no
+         permission bits of its own. Removing a directory as a file gives
+         another error, which `os/` now names.
+     - The entry assembly names a static in the words of the system's
+       object files; that is the one piece of it that `os/` supplies.
+     - The pinned environment has arm64 Linux, without Lean and Aeneas:
+       the proofs are checked on a Mac, and they are not about the
+       system. Not done on Linux: the tests of the nucleus and the
+       checker's model, which ask Lean; the optimised build; the popular
+       images (`tools/images.py`); speed.
+     - Limits on Linux: an address space of 48 bits (below 2^40 nothing
+       is asked for) and pages of 4 KiB or 16 KiB. Not tried: a kernel
+       that forbids memory that runs from a memory file.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor

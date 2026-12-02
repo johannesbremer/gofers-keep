@@ -61,9 +61,9 @@ pub struct Layout {
     pub code_base: u64,
 }
 
-/// User-space addresses lie below this on the hosts the nucleus runs on.
-/// At higher addresses a CPU may ignore the top byte of an address, which
-/// the proofs' model of memory does not know.
+/// A sandbox lies below this. macOS has no user-space addresses above it;
+/// on Linux the host layer asks for addresses below it. Far above it a CPU
+/// may ignore the top byte of an address, which the model does not know.
 pub const ADDR_LIMIT: u64 = 140737488355328;
 
 /// Gives the layout with these three numbers, if it is one the proofs
