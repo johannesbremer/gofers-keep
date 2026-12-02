@@ -146,6 +146,8 @@ jobs:
           IMAGE_HELLO_WORLD: ${{ github.workspace }}/handed/images/hello-world.tar
           IMAGE_ALPINE: ${{ github.workspace }}/handed/images/alpine.tar
           IMAGE_BUSYBOX: ${{ github.workspace }}/handed/images/busybox.tar
+          # An error of Windows that has no number of Linux is said.
+          KEEP_ERRORS: 1
         run: tools/ci.sh keep
 
   machine:

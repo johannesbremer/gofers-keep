@@ -25,8 +25,9 @@ use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_CASE_SENSITIVE_INFORMATION, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE,
     FILE_OPEN, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT, FILE_OVERWRITE_IF,
-    FILE_SYNCHRONOUS_IO_NONALERT, FileCaseSensitiveInformation, IO_REPARSE_TAG_LX_SYMLINK,
-    NtCreateFile, NtQueryEaFile, NtQueryInformationFile, NtSetEaFile, NtSetInformationFile,
+    FILE_SYNCHRONOUS_IO_NONALERT, FileCaseSensitiveInformation, FileRenameInformationEx,
+    IO_REPARSE_TAG_LX_SYMLINK, NtCreateFile, NtQueryEaFile, NtQueryInformationFile, NtSetEaFile,
+    NtSetInformationFile,
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_DIR_NOT_EMPTY, ERROR_DIRECTORY_NOT_SUPPORTED, ERROR_DISK_FULL,
@@ -69,7 +70,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_READ_DATA, FILE_READ_EA, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA,
     FileAttributeTagInfo, FileBasicInfo, FileDispositionInfoEx, FileEndOfFileInfo,
-    FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileRenameInfoEx, FlushFileBuffers,
+    FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FlushFileBuffers,
     GetFileInformationByHandle, GetFileInformationByHandleEx, SYNCHRONIZE,
     SetFileInformationByHandle,
 };
@@ -1137,7 +1138,14 @@ pub fn linux_error(host: i32) -> u64 {
             ERROR_DIR_NOT_EMPTY => 39,
             ERROR_STOPPED_ON_SYMLINK => 40,
             ERROR_NOT_SUPPORTED => 95,
-            _ => 5,
+            _ => {
+                // Which error it was is lost with the number 5: it is
+                // said to whoever asks for it (`KEEP_ERRORS=1`).
+                if std::env::var_os("KEEP_ERRORS").is_some() {
+                    eprintln!("keep: the system's error {host} is an error of input and output");
+                }
+                5
+            }
         },
     }
 }
@@ -1902,9 +1910,23 @@ pub fn rename_at(
         (*at).FileNameLength = (to.len() * 2) as u32;
         core::ptr::copy_nonoverlapping(to.as_ptr(), at.cast::<u8>().add(name).cast(), to.len());
     }
-    done(unsafe {
-        SetFileInformationByHandle(moved.0, FileRenameInfoEx, how.as_ptr().cast(), size as u32)
-    })
+    // By the system's inner call: the one above it takes the name for a
+    // path of its own kind, not for a name in the directory given.
+    let mut said: IO_STATUS_BLOCK = unsafe { core::mem::zeroed() };
+    let status = unsafe {
+        NtSetInformationFile(
+            moved.0,
+            &mut said,
+            how.as_ptr().cast(),
+            (name + to.len() * 2) as u32,
+            FileRenameInformationEx,
+        )
+    };
+    if status < 0 {
+        Err(error_of(status))
+    } else {
+        Ok(())
+    }
 }
 
 /// Copy what the symbolic link `name` in the directory `dir` says into
