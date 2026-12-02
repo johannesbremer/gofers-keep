@@ -38,15 +38,18 @@
       # and in every lean-toolchain file of this repository.
       leanVersion = "4.36.0-rc2";
       # Get a hash with `nix store prefetch-file <url>`.
-      # To add Linux: add the file and hash, and patch the binaries'
-      # interpreter paths (autoPatchelfHook).
+      # To have Lean on Linux too: add the file and hash, and patch the
+      # binaries' interpreter paths (autoPatchelfHook).
       leanRelease = {
         aarch64-darwin = {
           file = "lean-${leanVersion}-darwin_aarch64.tar.zst";
           hash = "sha256-gAwJrbgaxmf9no5CEdVL3FzF4ZOxB1mfaucvae6bka0=";
         };
       };
-      systems = builtins.attrNames leanRelease;
+      # The systems `keep` runs on. On arm64 Linux the environment is for
+      # building and testing `keep` only: it has no Lean and no Aeneas, and
+      # the proofs are checked on a Mac.
+      systems = [ "aarch64-darwin" "aarch64-linux" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems f;
       leanFor = pkgs: pkgs.stdenv.mkDerivation {
         pname = "lean4-bin";
@@ -319,6 +322,7 @@
           # Packages for the guest's system, arm64 Linux. They are not
           # built here: Nix fetches them from the binary cache. Only
           # libraries are taken from them, nothing that would have to run.
+          # On arm64 Linux they are the host's own packages.
           guestPkgs = import nixpkgs { system = "aarch64-linux"; };
           # The Rust toolchain Charon reads the code with, used for building
           # and testing too, so that there is one Rust.
@@ -336,9 +340,10 @@
         in
         {
           default = pkgs.mkShell {
-            packages = [
+            packages = nixpkgs.lib.optionals (leanRelease ? ${system}) [
               (leanFor pkgs)
               aeneas.packages.${system}.aeneas
+            ] ++ [
               rust
               pkgs.python3
               pkgs.git

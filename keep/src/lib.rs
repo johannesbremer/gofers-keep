@@ -1,5 +1,5 @@
-//! `keep`: runs a static arm64 Linux program in the sandbox, on macOS on
-//! Apple Silicon.
+//! `keep`: runs a static arm64 Linux program in the sandbox, on arm64 macOS
+//! and arm64 Linux.
 //!
 //! The program's code never runs as it is. The translator rewrites it block
 //! by block, the checker judges every word of the result, and only accepted
@@ -32,8 +32,8 @@
 //! One thread, one tenant, no linking of blocks: a first run, not a fast
 //! one.
 
-#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-compile_error!("keep runs on macOS on Apple Silicon only, so far");
+#[cfg(not(target_arch = "aarch64"))]
+compile_error!("keep runs on arm64 only: sandboxed code is arm64 code");
 
 mod errors;
 pub mod exec;
@@ -57,9 +57,10 @@ pub use os::{ILLEGAL_INSTRUCTION, control, more_descriptors};
 pub use supervisor::Stop;
 use supervisor::{Fault, Go, Sandboxes, Supervisor};
 
-/// The page size the guest is told. The host's is 16 KiB, which Linux on
-/// arm64 does not have and gVisor does not accept; 64 KiB is a multiple of
-/// it that both know.
+/// The page size the guest is told. `keep` maps memory in pieces of
+/// 16 KiB (`host::PAGE`, the page size of macOS), which gVisor does not
+/// accept as a page size; 64 KiB is a multiple of it that Linux on arm64
+/// and gVisor both know.
 const GUEST_PAGE: u64 = 65536;
 
 /// The sandboxes of the tenant: the program's own, and one for each
@@ -412,8 +413,7 @@ unsafe fn enter(prologue: u64, r: Start) {
 #[unsafe(naked)]
 extern "C" fn handler_entry() -> u64 {
     core::arch::naked_asm!(
-        "adrp x16, {vregs}@PAGE",
-        "ldr x16, [x16, {vregs}@PAGEOFF]",
+        os::load_x16!("{vregs}"),
         "stp q0, q1, [x16, #0]",
         "stp q2, q3, [x16, #32]",
         "stp q4, q5, [x16, #64]",
@@ -434,8 +434,7 @@ extern "C" fn handler_entry() -> u64 {
         "mov x29, sp",
         "bl {handler}",
         "ldp x29, x30, [sp], #16",
-        "adrp x16, {vregs}@PAGE",
-        "ldr x16, [x16, {vregs}@PAGEOFF]",
+        os::load_x16!("{vregs}"),
         "ldp q0, q1, [x16, #0]",
         "ldp q2, q3, [x16, #32]",
         "ldp q4, q5, [x16, #64]",

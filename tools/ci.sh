@@ -7,8 +7,14 @@
 #   tools/ci.sh tests    the tests of every crate, the programs and the
 #                        containers
 #
-# Three more are for the systems `keep` does not run on yet, arm64 Linux
-# and arm64 Windows, where there is no Nix and no Lean:
+# One is for arm64 Linux, where `keep` runs and the environment has no
+# Lean:
+#
+#   tools/ci.sh keep     the tests of `keep` alone: the programs and the
+#                        containers
+#
+# Three more run where there is no such environment at all, on arm64
+# Windows too:
 #
 #   tools/ci.sh portable       the tests that need neither Lean nor a Mac
 #   tools/ci.sh machine FILE   run words of every kind on the whitelist
@@ -54,6 +60,16 @@ line() {
     fi
 }
 
+# The tests of `keep`: the host layer on real files and sockets, the
+# programs, and the containers.
+keep() {
+    line
+    echo "== no standard library in the checker and the untrusted crates"
+    "$root/tools/no_std_check.sh"
+    echo "== keep: cargo test"
+    (cd "$root/keep" && cargo test)
+}
+
 case "${1:-}" in
 proofs)
     prove sfi
@@ -66,15 +82,14 @@ proofs)
     "$root/tools/translate_core.sh" --check
     ;;
 tests)
-    line
     for crate in checker translator supervisor nucleus contract cpu; do
         echo "== $crate: cargo test"
         (cd "$root/$crate" && cargo test)
     done
-    echo "== no standard library in the checker and the untrusted crates"
-    "$root/tools/no_std_check.sh"
-    echo "== keep: cargo test"
-    (cd "$root/keep" && cargo test)
+    keep
+    ;;
+keep)
+    keep
     ;;
 portable)
     line
@@ -105,7 +120,7 @@ model)
     exit $status
     ;;
 *)
-    echo "usage: tools/ci.sh proofs | tests | portable | machine FILE | model FILE..." >&2
+    echo "usage: tools/ci.sh proofs | tests | keep | portable | machine FILE | model FILE..." >&2
     exit 2
     ;;
 esac

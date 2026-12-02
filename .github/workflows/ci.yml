@@ -2,13 +2,15 @@
 # the tests run. What each job does is in tools/ci.sh, so that it is the
 # same on a developer's machine.
 #
-# The runners are Apple Silicon Macs: `keep` runs there, and the pinned
-# environment (flake.nix) is set up for aarch64-darwin only. Everything
-# comes from that environment; nothing is installed besides Nix.
+# `proofs` and `tests` run on Apple Silicon Macs, in the pinned environment
+# (flake.nix): everything comes from it, and nothing is installed besides
+# Nix. `linux` runs `keep`'s own tests, the programs and the containers, on
+# arm64 Linux, in the same environment without Lean: the proofs are
+# checked on a Mac, and they are not about the system.
 #
-# Two more jobs are about the systems `keep` does not run on yet: arm64
-# Linux and arm64 Windows. `machine` runs there, and on a Mac, what needs
-# neither Lean nor a Mac: the tests of the crates that know no system, and
+# Two more jobs are about all three systems, arm64 Windows too, where
+# `keep` does not run yet. `machine` runs what needs neither Lean nor the
+# pinned environment: the tests of the crates that know no system, and
 # single instructions of the whitelist on the runner's CPU (cpu/). `model`
 # then compares what the three CPUs did with the model of the CPU that
 # the proofs are about.
@@ -65,6 +67,22 @@ jobs:
           restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
       - name: Test every crate, run the programs and start the containers
         run: nix develop --command tools/ci.sh tests
+
+  linux:
+    name: Tests on Linux (programs, containers)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
+      - name: Build keep, run the programs and start the containers
+        run: nix develop --command tools/ci.sh keep
 
   machine:
     name: Machine (${{ matrix.os }})

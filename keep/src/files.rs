@@ -311,18 +311,19 @@ pub fn named(op: u32, handle: u64, name: &[u8], other: &[u8], memory: &mut [u8],
             }
         }
         REMOVE => {
-            // A file first. The system says of a directory that removing
-            // it so is not permitted: then as a directory.
+            // A file first. The system has an error for a directory that
+            // is removed so: then as a directory.
             let first = match os::remove_at(fd, &name, false) {
                 Ok(()) => return 0,
                 Err(error) => error,
             };
-            if first != os::NOT_PERMITTED {
+            if first != os::REMOVING_A_DIRECTORY {
                 return of(first);
             }
             match os::remove_at(fd, &name, true) {
                 Ok(()) => 0,
-                // Not a directory after all: it was not permitted.
+                // Not a directory after all: on macOS, where the error
+                // is the one for what is not permitted, it was that.
                 Err(os::NOT_A_DIRECTORY) => err(EPERM),
                 Err(error) => of(error),
             }

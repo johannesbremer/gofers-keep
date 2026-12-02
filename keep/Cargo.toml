@@ -2,7 +2,7 @@
 name = "keep"
 version = "0.1.0"
 edition = "2024"
-description = "Runs a static arm64 Linux program in the sandbox, on macOS on Apple Silicon"
+description = "Runs a static arm64 Linux program in the sandbox, on arm64 macOS and arm64 Linux"
 publish = false
 
 [dependencies]
