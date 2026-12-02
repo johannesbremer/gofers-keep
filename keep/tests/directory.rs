@@ -1,33 +1,53 @@
 //! A container's directory of the host (`--volume`): the host's files as
 //! they are, read and written where they are.
 
-// Not on Windows yet: this needs what `keep` does not do there so far
-// (a directory of the host, the way in for a second command, a terminal).
-#![cfg(unix)]
-
 mod common;
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
 
-/// The container's kernel, built once.
+/// The container's kernel.
 fn kernel() -> String {
-    static KERNEL: OnceLock<String> = OnceLock::new();
-    KERNEL
-        .get_or_init(|| {
-            let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("gvisor");
-            assert!(
-                std::env::var_os("GVISOR_SRC").is_some(),
-                "GVISOR_SRC is not set: run the tests inside `nix develop`"
-            );
-            let build = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../gvisor/build.sh");
-            let status = Command::new(build).arg(&out).status().unwrap();
-            assert!(status.success(), "gvisor/build.sh failed");
-            out.join("kernel").to_str().unwrap().to_string()
-        })
-        .clone()
+    let kernel = common::gvisor().join("kernel");
+    kernel.to_str().unwrap().to_string()
+}
+
+/// Read exactly `bytes.len()` bytes of `file` from its byte `offset` on,
+/// and write all of `bytes` there.
+#[cfg(unix)]
+fn read_at(file: &std::fs::File, bytes: &mut [u8], offset: u64) {
+    file.read_exact_at(bytes, offset).unwrap();
+}
+
+#[cfg(unix)]
+fn write_at(file: &std::fs::File, bytes: &[u8], offset: u64) {
+    file.write_all_at(bytes, offset).unwrap();
+}
+
+#[cfg(windows)]
+fn read_at(file: &std::fs::File, bytes: &mut [u8], offset: u64) {
+    use std::os::windows::fs::FileExt;
+    let mut done = 0;
+    while done < bytes.len() {
+        let n = file
+            .seek_read(&mut bytes[done..], offset + done as u64)
+            .unwrap();
+        assert_ne!(n, 0, "the file ends before byte {}", offset + done as u64);
+        done += n;
+    }
+}
+
+#[cfg(windows)]
+fn write_at(file: &std::fs::File, bytes: &[u8], offset: u64) {
+    use std::os::windows::fs::FileExt;
+    let mut done = 0;
+    while done < bytes.len() {
+        done += file
+            .seek_write(&bytes[done..], offset + done as u64)
+            .unwrap();
+    }
 }
 
 fn alpine() -> String {
@@ -40,7 +60,8 @@ fn alpine() -> String {
 fn place(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("shared")).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    common::directory_for_a_container(&dir.join("shared"));
     std::fs::write(dir.join("outside"), "not the container's\n").unwrap();
     dir
 }
@@ -114,6 +135,7 @@ fn say(child: &mut Child, line: &str) {
 /// container is over. A symbolic link is resolved among the container's
 /// files: one that points out of the directory leads to the container's
 /// own files, where the directory is, and nowhere on the host.
+#[cfg(unix)] // The test makes symbolic links of the host's own kind.
 #[test]
 fn a_container_works_on_the_hosts_files() {
     let dir = place("directory-files");
@@ -354,7 +376,7 @@ fn a_mapped_file_is_written_back() {
         .unwrap();
     let at = |offset: u64, len: usize| {
         let mut bytes = vec![0u8; len];
-        data.read_exact_at(&mut bytes, offset).unwrap();
+        read_at(&data, &mut bytes, offset);
         String::from_utf8(bytes).unwrap()
     };
     assert_eq!(data.metadata().unwrap().len(), 3 * page);
@@ -364,7 +386,7 @@ fn a_mapped_file_is_written_back() {
     assert_eq!(at(page, 2), "ma");
     // Outside, something is written to a page of the file that the
     // program has not written to.
-    data.write_all_at(b"HOST", 2 * page).unwrap();
+    write_at(&data, b"HOST", 2 * page);
     say(&mut child, "");
     until(&mut child, "unmapped\n");
     assert_eq!(at(300, 9), "unmappeda");

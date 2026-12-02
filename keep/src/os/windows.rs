@@ -1918,7 +1918,9 @@ pub fn rename_at(
             moved.0,
             &mut said,
             how.as_ptr().cast(),
-            (name + to.len() * 2) as u32,
+            // Never less than the whole of it with a name of one
+            // letter, which the system refuses as too short.
+            (name + to.len() * 2).max(core::mem::size_of::<FILE_RENAME_INFO>()) as u32,
             FileRenameInformationEx,
         )
     };
