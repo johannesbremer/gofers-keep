@@ -793,18 +793,21 @@ Each step ends with a test in the repository, and none needs the next.
      - Limits on Linux: an address space of 48 bits (below 2^40 nothing
        is asked for) and pages of 4 KiB or 16 KiB. Not tried: a kernel
        that forbids memory that runs from a memory file.
-   - Done in part: `keep` on arm64 Windows (2026-12-02). A program by
-     itself runs there (`keep PROGRAM`): the 28 tests with guest programs
-     and the 2 of the gate on real memory pass in CI (`windows-11-arm`,
-     the debug build). No container starts on Windows yet.
+   - Done in part: `keep` on arm64 Windows (2026-12-02). Programs run
+     there and containers start: 57 tests pass in CI (`windows-11-arm`,
+     the debug build), among them Docker's hello-world, Alpine and
+     BusyBox, a container that reaches a server and one whose port is
+     published, and the limits on memory and on processor time. It has
+     run on no other Windows machine.
      - `os/windows.rs` shares nothing with `unix.rs`. The few types that
        the calls of every system take and give are in `os/mod.rs` now.
      - Memory. Address space is reserved as a placeholder, and a
        placeholder is replaced, as a whole only, by private memory or by
        a view of a section. So every 16 KiB of a region is by itself one
        of the three, and a call about a range goes through its pieces:
-       three or four calls of the system for each 16 KiB. That is slow
-       and not measured.
+       three or four calls of the system for each 16 KiB. The container
+       tests take about as long as on the other runners; nothing else
+       is measured.
      - Windows counts memory when it is committed, not when it is
        touched: private memory when it is given, the bytes of a memory
        object when they first get an address. A tenant is counted by the
@@ -817,16 +820,34 @@ Each step ends with a test in the repository, and none needs the next.
      - Faults come to a vectored exception handler, which sets the
        address the thread goes on at. `x18` is Windows's own, which is
        why tenant code never writes it.
-     - Refused on Windows so far, each with an error and nothing done:
-       files, sockets, the terminal, signals (the interrupt key ends
-       `keep`), a share of a processor, the way in for a second command.
-       At a console, whether there is input is asked only roughly.
+     - Sockets are Winsock's, behind the same calls. Windows waits for
+       sockets in one call and for nothing else with them: the pipe that
+       wakes a wait is two sockets of this machine, and standard input
+       is asked every hundredth of a second while it is waited for.
+     - A share of a processor: Windows has no timer that interrupts a
+       thread. A second thread looks at the processor time, and stops
+       the thread that runs the tenant while the account says it has to
+       wait.
+     - Not on Windows yet, each refused with an error and nothing done:
+       - A directory of the host for a container (`--volume`). Linux
+         asks things of files that NTFS answers in another way or not at
+         all (permission bits, symbolic links without a right, names
+         that differ in case only, characters in names): what `keep`
+         does there is to be decided first.
+       - The way in for a second command (`keep exec`, `keep ps`). A
+         container starts without one.
+       - A terminal of the container's own, and signals: the interrupt
+         key ends `keep`.
+       - The name servers of this machine: a container has those that
+         `--dns` gives it.
+       - The optimised build, the popular images, speed.
      - CI: there is no Nix on Windows. Rust is the runner's, with the
-       toolchain of `rust-toolchain.toml`; the guest programs are arm64
-       Linux programs everywhere, and the Linux job builds them and
-       hands them over. The first runs found one thing: giving private
-       memory back to a placeholder wants the size, where every other
-       release wants 0.
+       toolchain of `rust-toolchain.toml`; what is the same on every
+       system, the guest programs, the container's kernel and the images
+       of the tests, is built or fetched by a Linux job and handed over.
+       The runs found one thing in `windows.rs`: giving private memory
+       back to a placeholder wants the size, where every other release
+       wants 0.
 
    What it took beyond the platform package, all of it small:
    - Programs have to be linked for pages of 64 KiB (decision 4). gVisor

@@ -1,10 +1,9 @@
 //! Windows on arm64.
 //!
-//! So far this is what a program by itself needs (`keep PROGRAM`): memory,
-//! code memory, faults, the standard streams, the clocks and random bytes.
-//! Of what a container needs beyond that, sockets and a share of a
-//! processor are here too. What is at the end of the file refuses: files,
-//! the terminal, signals.
+//! Programs run and containers start with what is here: memory, code
+//! memory, faults, the standard streams, the clocks, random bytes,
+//! sockets, and a share of a processor. What is at the end of the file
+//! is not written yet and refuses: files, the terminal, signals.
 //!
 //! Memory. Windows gives memory in a way of its own. Address space is
 //! reserved as a placeholder, which can be split into smaller ones, and a

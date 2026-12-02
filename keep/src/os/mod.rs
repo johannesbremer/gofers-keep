@@ -15,8 +15,8 @@
 //! way, as POSIX says it, is in `unix.rs`; what each does in its own way
 //! (memory for code, memory without a name, the clock, what a fault hands
 //! to its handler, a few numbers) is in `macos.rs` and `linux.rs`.
-//! Windows shares none of that and is in `windows.rs`; it runs a program
-//! by itself so far, and no container.
+//! Windows shares none of that and is in `windows.rs`, which does not do
+//! everything yet: no files, no terminal, no signals.
 //!
 //! In this file is what no system does in a way of its own: the few types
 //! that the calls take and give.

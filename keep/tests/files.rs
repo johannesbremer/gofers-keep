@@ -3,8 +3,8 @@
 //! layer (`keep/src/files.rs`). What they do, and what is refused so
 //! that a tenant stays inside its directory.
 
-// Not on Windows yet: `keep` runs a program by itself there, and this
-// needs what only a container needs.
+// Not on Windows yet: this needs what `keep` does not do there so far
+// (a directory of the host, the way in for a second command, a terminal).
 #![cfg(unix)]
 
 mod tenant;
