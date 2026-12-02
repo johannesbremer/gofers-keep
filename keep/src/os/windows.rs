@@ -132,9 +132,10 @@ fn clear(addr: u64, len: u64) -> bool {
             }
             at += PIECE;
         } else if is.State == MEM_COMMIT {
-            // Private memory: this piece and no more.
+            // Private memory: this piece and no more. The system wants
+            // to be told its size, where it otherwise wants 0.
             let back = MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER;
-            if !whole || unsafe { VirtualFree(at as *mut c_void, 0, back) } == 0 {
+            if !whole || unsafe { VirtualFree(at as *mut c_void, PIECE as usize, back) } == 0 {
                 return refused("take private memory away", at, &is);
             }
             at += PIECE;
