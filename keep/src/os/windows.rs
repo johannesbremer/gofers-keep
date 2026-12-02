@@ -19,6 +19,7 @@
 use super::{Access, How, Raw, Waited, Written};
 use core::ffi::c_void;
 use core::ptr::{null, null_mut};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BROKEN_PIPE, ERROR_CALL_NOT_IMPLEMENTED,
@@ -26,6 +27,18 @@ use windows_sys::Win32::Foundation::{
     ERROR_NOT_ENOUGH_MEMORY, ERROR_OUTOFMEMORY, ERROR_PATH_NOT_FOUND, EXCEPTION_ACCESS_VIOLATION,
     EXCEPTION_ILLEGAL_INSTRUCTION, EXCEPTION_IN_PAGE_ERROR, FILETIME, GetLastError, HANDLE,
     INVALID_HANDLE_VALUE, SetLastError, WAIT_OBJECT_0,
+};
+use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+use windows_sys::Win32::Networking::WinSock::{
+    AF_INET, FIONBIO, INVALID_SOCKET, POLLERR, POLLHUP, POLLNVAL, POLLRDNORM, POLLWRNORM, SD_SEND,
+    SO_ERROR, SOCK_DGRAM, SOCK_STREAM, SOCKADDR_IN, SOCKET, SOL_SOCKET, WSA_FLAG_NO_HANDLE_INHERIT,
+    WSA_FLAG_OVERLAPPED, WSADATA, WSAEACCES, WSAEADDRINUSE, WSAEADDRNOTAVAIL, WSAEALREADY,
+    WSAEBADF, WSAECONNABORTED, WSAECONNREFUSED, WSAECONNRESET, WSAEFAULT, WSAEHOSTUNREACH,
+    WSAEINPROGRESS, WSAEINTR, WSAEINVAL, WSAEISCONN, WSAEMFILE, WSAEMSGSIZE, WSAENETDOWN,
+    WSAENETUNREACH, WSAENOBUFS, WSAENOTCONN, WSAENOTSOCK, WSAESHUTDOWN, WSAETIMEDOUT,
+    WSAEWOULDBLOCK, WSAGetLastError, WSAPOLLFD, WSAPoll, WSASocketW, WSAStartup,
+    accept as winsock_accept, closesocket, connect as winsock_connect, getsockopt, ioctlsocket,
+    recv, send as winsock_send, shutdown,
 };
 use windows_sys::Win32::Security::Cryptography::{
     BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
@@ -706,58 +719,207 @@ pub fn at_end(f: extern "C" fn()) {
 /// interrupted, which Windows does not have, and one that would have to
 /// wait.
 pub const INTERRUPTED: i32 = -1;
-pub const WOULD_WAIT: i32 = 10035;
+pub const WOULD_WAIT: i32 = WSAEWOULDBLOCK;
 
 /// What is not done on Windows yet says so with this error.
 const NOT_YET: i32 = ERROR_CALL_NOT_IMPLEMENTED as i32;
 
-/// Write `bytes` to `raw`, a standard stream. How many were written, or
-/// the system's error. May be called anywhere.
+/// Windows has no small numbers for what is open, as the rest of `keep`
+/// passes them around: they are made here. 0, 1 and 2 are the standard
+/// streams; from 3 on, a number is a place in this table. Sockets are all
+/// there is in it so far.
+static SOCKETS: Mutex<Vec<Option<SOCKET>>> = Mutex::new(Vec::new());
+const FIRST: Raw = 3;
+
+/// The socket that `raw` is the number of.
+fn socket_of(raw: Raw) -> Option<SOCKET> {
+    let sockets = SOCKETS.lock().unwrap_or_else(|e| e.into_inner());
+    *sockets.get(usize::try_from(raw - FIRST).ok()?)?
+}
+
+/// An open descriptor of `keep`'s own, closed when it is dropped: a
+/// socket and its number. (An open file is only kept so far: it has no
+/// number, and no call takes it.)
+pub struct Owned {
+    raw: Raw,
+    #[allow(dead_code)]
+    file: Option<std::fs::File>,
+}
+
+impl Owned {
+    /// The descriptor, for the calls here.
+    pub fn raw(&self) -> Raw {
+        self.raw
+    }
+
+    /// A number for the socket `socket`, which is `keep`'s from now on:
+    /// it never waits, and is not passed on to programs that `keep`
+    /// starts. `None`, and the socket closed, if it cannot be made so.
+    fn of(socket: SOCKET) -> Option<Owned> {
+        let mut on = 1;
+        let ready = unsafe {
+            ioctlsocket(socket, FIONBIO, &mut on) == 0
+                && SetHandleInformation(socket as HANDLE, HANDLE_FLAG_INHERIT, 0) != 0
+        };
+        if !ready {
+            unsafe { closesocket(socket) };
+            return None;
+        }
+        let mut sockets = SOCKETS.lock().unwrap_or_else(|e| e.into_inner());
+        let place = match sockets.iter().position(Option::is_none) {
+            Some(place) => place,
+            None => {
+                sockets.push(None);
+                sockets.len() - 1
+            }
+        };
+        sockets[place] = Some(socket);
+        Some(Owned {
+            raw: place as Raw + FIRST,
+            file: None,
+        })
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        if self.raw < FIRST {
+            return;
+        }
+        let mut sockets = SOCKETS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(socket) = sockets[(self.raw - FIRST) as usize].take() {
+            unsafe { closesocket(socket) };
+        }
+    }
+}
+
+/// The system's last error of a socket call.
+fn socket_failed() -> i32 {
+    unsafe { WSAGetLastError() }
+}
+
+/// Sockets are to be asked for before the first is made.
+fn sockets_start() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        let mut said: WSADATA = core::mem::zeroed();
+        WSAStartup(0x0202, &mut said);
+    });
+}
+
+/// Write `bytes` to `raw`. How many were written, or the system's error.
+/// May be called anywhere.
 pub fn write(raw: Raw, bytes: &[u8]) -> Result<usize, i32> {
     match raw {
         super::OUTPUT | super::ERRORS => {
             unsafe { write_to(standard(raw), bytes.as_ptr(), bytes.len() as u64) }
                 .map(|n| n as usize)
         }
-        _ => Err(NOT_YET),
+        _ => send(raw, bytes),
     }
 }
 
-/// Read from `raw`, standard input, into `bytes`. How many were read, 0
-/// at the end, or the system's error.
+/// Read from `raw` into `bytes`. How many were read, 0 at the end, or the
+/// system's error.
 pub fn read(raw: Raw, bytes: &mut [u8]) -> Result<usize, i32> {
     match raw {
         super::INPUT => unsafe { read_from(standard(raw), bytes.as_mut_ptr(), bytes.len() as u64) }
             .map(|n| n as usize),
-        _ => Err(NOT_YET),
+        _ => receive(raw, bytes),
     }
+}
+
+/// A pipe whose two ends do not wait and are not passed on to programs
+/// that `keep` starts: the end to read from, and the end to write to.
+/// Windows cannot wait for a pipe and a socket in one call, so this is a
+/// connection of this machine to itself: two sockets. Nobody else gets
+/// to be the other end: the one that is taken is the one that was made.
+pub fn pipe() -> Option<(Raw, Raw)> {
+    use std::os::windows::io::IntoRawSocket;
+    let here = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).ok()?;
+    let to = std::net::TcpStream::connect(here.local_addr().ok()?).ok()?;
+    let (from, came_from) = here.accept().ok()?;
+    if came_from != to.local_addr().ok()? {
+        return None;
+    }
+    let from = Owned::of(from.into_raw_socket() as SOCKET)?;
+    let to = Owned::of(to.into_raw_socket() as SOCKET)?;
+    let ends = (from.raw, to.raw);
+    // They stay open for as long as `keep` runs.
+    core::mem::forget(from);
+    core::mem::forget(to);
+    Some(ends)
 }
 
 /// Wait until one of `waited` is as it is waited for, or `ms`
 /// milliseconds have passed; for ever if `ms` is below 0. Says of each
-/// what is the case. Returns whether the wait came to an end by itself.
+/// what is the case. Returns whether the wait came to an end by itself:
+/// not if the system refused it.
 ///
-/// So far the standard streams are all there is to wait for, and standard
-/// input is asked again and again, at most every hundredth of a second:
-/// Windows has no one call that waits for a pipe, a file and a console
-/// alike. Any other descriptor counts as gone.
+/// Windows waits for sockets in one call, and for nothing else with them.
+/// So standard input, when it is waited for, is asked again and again
+/// between waits for the sockets of at most a hundredth of a second each.
+/// A descriptor that is neither is gone.
 pub fn wait_for(waited: &mut [Waited], ms: i32) -> bool {
     let until = (ms >= 0).then(|| steady() + ms as u64 * 1_000_000);
-    let mut nap = 500_000;
-    loop {
-        let mut any = false;
-        for w in waited.iter_mut() {
-            w.is_readable = w.raw == super::INPUT && w.readable && input_ready();
-            w.is_writable = (w.raw == super::OUTPUT || w.raw == super::ERRORS) && w.writable;
-            w.is_over = w.raw > super::ERRORS;
-            any |= w.is_readable || w.is_writable || w.is_over;
+    let mut asked: Vec<WSAPOLLFD> = Vec::new();
+    let mut whose: Vec<usize> = Vec::new();
+    let (mut now, mut input) = (false, false);
+    for (i, w) in waited.iter_mut().enumerate() {
+        (w.is_readable, w.is_writable, w.is_over) = (false, false, false);
+        match w.raw {
+            super::NONE => {}
+            super::INPUT => input |= w.readable,
+            super::OUTPUT | super::ERRORS => w.is_writable = w.writable,
+            _ => match socket_of(w.raw) {
+                Some(socket) if w.readable || w.writable => {
+                    let events = if w.readable { POLLRDNORM } else { 0 }
+                        | if w.writable { POLLWRNORM } else { 0 };
+                    asked.push(WSAPOLLFD {
+                        fd: socket,
+                        events,
+                        revents: 0,
+                    });
+                    whose.push(i);
+                }
+                Some(_) => {}
+                None => w.is_over = true,
+            },
         }
-        let now = steady();
-        if any || until.is_some_and(|until| now >= until) {
+        now |= w.is_writable || w.is_over;
+    }
+    loop {
+        let input_is = input && input_ready();
+        let left = until.map(|until| until.saturating_sub(steady()).div_ceil(1_000_000));
+        // How long to wait for the sockets this time, in milliseconds.
+        let this = if now || input_is {
+            0
+        } else if input || asked.is_empty() {
+            left.unwrap_or(10).min(10)
+        } else {
+            left.unwrap_or(u64::MAX).min(i32::MAX as u64)
+        };
+        let ready = if asked.is_empty() {
+            sleep(this * 1_000_000);
+            0
+        } else {
+            unsafe { WSAPoll(asked.as_mut_ptr(), asked.len() as u32, this as i32) }
+        };
+        if ready < 0 {
+            return false;
+        }
+        if ready > 0 || now || input_is || left == Some(0) {
+            for (is, &i) in asked.iter().zip(&whose) {
+                let is = is.revents;
+                waited[i].is_readable = is & POLLRDNORM != 0;
+                waited[i].is_writable = is & POLLWRNORM != 0;
+                waited[i].is_over = is & (POLLERR | POLLHUP | POLLNVAL) != 0;
+            }
+            for w in waited.iter_mut().filter(|w| w.raw == super::INPUT) {
+                w.is_readable = w.readable && input_is;
+            }
             return true;
         }
-        sleep(until.map_or(nap, |until| nap.min(until - now)));
-        nap = (nap * 2).min(10_000_000);
     }
 }
 
@@ -765,22 +927,153 @@ pub fn wait_for(waited: &mut [Waited], ms: i32) -> bool {
 /// lets a program have as many as it has memory for: nothing to ask.
 pub fn more_descriptors() {}
 
+/* Sockets */
+
+/// The descriptor of a port that takes connections.
+pub fn listener(listener: std::net::TcpListener) -> Owned {
+    use std::os::windows::io::IntoRawSocket;
+    // A socket that cannot be prepared is closed, and has no number:
+    // every call on it fails.
+    Owned::of(listener.into_raw_socket() as SOCKET).unwrap_or(Owned {
+        raw: super::NONE,
+        file: None,
+    })
+}
+
+/// A socket of the Internet protocol, version 4: a stream of bytes, or
+/// datagrams if `datagrams` says so. It never waits.
+pub fn socket(datagrams: bool) -> Result<Owned, i32> {
+    sockets_start();
+    let kind = if datagrams { SOCK_DGRAM } else { SOCK_STREAM };
+    let flags = WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT;
+    let made = unsafe { WSASocketW(AF_INET as i32, kind, 0, null(), 0, flags) };
+    if made == INVALID_SOCKET {
+        return Err(socket_failed());
+    }
+    Owned::of(made).ok_or_else(socket_failed)
+}
+
+/// The socket that `raw` is the number of, or the error for a number
+/// that is none.
+fn socket_or(raw: Raw) -> Result<SOCKET, i32> {
+    socket_of(raw).ok_or(WSAENOTSOCK)
+}
+
+/// Connect the socket `raw` to the port `port` at `address`, and to
+/// nothing else. A stream connects while the caller goes on: that is no
+/// error.
+pub fn connect(raw: Raw, address: [u8; 4], port: u16) -> Result<(), i32> {
+    let mut name: SOCKADDR_IN = unsafe { core::mem::zeroed() };
+    name.sin_family = AF_INET;
+    name.sin_port = port.to_be();
+    name.sin_addr.S_un.S_addr = u32::from_ne_bytes(address);
+    let size = core::mem::size_of::<SOCKADDR_IN>() as i32;
+    let done = unsafe { winsock_connect(socket_or(raw)?, (&raw const name).cast(), size) };
+    if done != 0 && socket_failed() != WSAEWOULDBLOCK {
+        Err(socket_failed())
+    } else {
+        Ok(())
+    }
+}
+
+/// Send `bytes` on the socket `raw`. How many were taken. Windows sends
+/// no signal for a connection that is gone: it is an error.
+pub fn send(raw: Raw, bytes: &[u8]) -> Result<usize, i32> {
+    let len = bytes.len().min(i32::MAX as usize) as i32;
+    let n = unsafe { winsock_send(socket_or(raw)?, bytes.as_ptr(), len, 0) };
+    if n < 0 {
+        Err(socket_failed())
+    } else {
+        Ok(n as usize)
+    }
+}
+
+/// Receive from the socket `raw` into `bytes`. How many came: 0 when a
+/// stream is at its end.
+pub fn receive(raw: Raw, bytes: &mut [u8]) -> Result<usize, i32> {
+    let len = bytes.len().min(i32::MAX as usize) as i32;
+    let n = unsafe { recv(socket_or(raw)?, bytes.as_mut_ptr(), len, 0) };
+    if n < 0 {
+        Err(socket_failed())
+    } else {
+        Ok(n as usize)
+    }
+}
+
+/// Take a connection that came in on the socket `raw`. `Ok(None)` for
+/// one that cannot be prepared.
+pub fn accept(raw: Raw) -> Result<Option<Owned>, i32> {
+    let taken = unsafe { winsock_accept(socket_or(raw)?, null_mut(), null_mut()) };
+    if taken == INVALID_SOCKET {
+        return Err(socket_failed());
+    }
+    Ok(Owned::of(taken))
+}
+
+/// How the connecting of the socket `raw` went: 0, or the system's
+/// number for the error. `Err` if the system does not say.
+pub fn socket_error(raw: Raw) -> Result<i32, i32> {
+    let mut error = 0i32;
+    let mut size = core::mem::size_of::<i32>() as i32;
+    let at = (&raw mut error).cast();
+    if unsafe { getsockopt(socket_or(raw)?, SOL_SOCKET, SO_ERROR, at, &mut size) } != 0 {
+        Err(socket_failed())
+    } else {
+        Ok(error)
+    }
+}
+
+/// Nothing more will be sent on the stream `raw`.
+pub fn finish(raw: Raw) -> Result<(), i32> {
+    if unsafe { shutdown(socket_or(raw)?, SD_SEND) } == 0 {
+        Ok(())
+    } else {
+        Err(socket_failed())
+    }
+}
+
 /* Errors */
 
 /// The system's error number `host` as Linux's number for it, which a
 /// tenant knows. Those that the calls here can give are named, and the
 /// rest are an error of input and output.
 pub fn linux_error(host: i32) -> u64 {
-    match host as u32 {
-        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => 2,
-        ERROR_INVALID_HANDLE => 9,
-        ERROR_NOT_ENOUGH_MEMORY | ERROR_OUTOFMEMORY => 12,
-        ERROR_ACCESS_DENIED => 13,
-        ERROR_ALREADY_EXISTS => 17,
-        ERROR_DIRECTORY => 20,
-        ERROR_BROKEN_PIPE | ERROR_NO_DATA => 32,
-        ERROR_CALL_NOT_IMPLEMENTED => 38,
-        _ => 5,
+    match host {
+        WSAEINTR => 4,
+        WSAEBADF => 9,
+        WSAEWOULDBLOCK => 11,
+        WSAEACCES => 13,
+        WSAEFAULT => 14,
+        WSAEINVAL => 22,
+        WSAEMFILE => 24,
+        WSAESHUTDOWN => 32,
+        WSAENOTSOCK => 88,
+        WSAEMSGSIZE => 90,
+        WSAEADDRINUSE => 98,
+        WSAEADDRNOTAVAIL => 99,
+        WSAENETDOWN => 100,
+        WSAENETUNREACH => 101,
+        WSAECONNABORTED => 103,
+        WSAECONNRESET => 104,
+        WSAENOBUFS => 105,
+        WSAEISCONN => 106,
+        WSAENOTCONN => 107,
+        WSAETIMEDOUT => 110,
+        WSAECONNREFUSED => 111,
+        WSAEHOSTUNREACH => 113,
+        WSAEALREADY => 114,
+        WSAEINPROGRESS => 115,
+        _ => match host as u32 {
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => 2,
+            ERROR_INVALID_HANDLE => 9,
+            ERROR_NOT_ENOUGH_MEMORY | ERROR_OUTOFMEMORY => 12,
+            ERROR_ACCESS_DENIED => 13,
+            ERROR_ALREADY_EXISTS => 17,
+            ERROR_DIRECTORY => 20,
+            ERROR_BROKEN_PIPE | ERROR_NO_DATA => 32,
+            ERROR_CALL_NOT_IMPLEMENTED => 38,
+            _ => 5,
+        },
     }
 }
 
@@ -824,11 +1117,6 @@ pub const SIZE_CHANGED: i32 = 28;
 /// interrupt key ends `keep`, as it ends a program that does not ask.
 pub fn on_signals(_f: extern "C" fn(i32)) {}
 
-/// No pipe yet: there is no signal to wake a wait.
-pub fn pipe() -> Option<(Raw, Raw)> {
-    None
-}
-
 /// A share of a processor is not kept on Windows yet: `keep` ends
 /// rather than run a tenant without the limit it was to have.
 pub fn on_processor_time(_micros: i32, _f: extern "C" fn(i32)) {
@@ -836,23 +1124,6 @@ pub fn on_processor_time(_micros: i32, _f: extern "C" fn(i32)) {
         2,
         b"keep: a share of a processor is not kept on Windows yet\n",
     );
-}
-
-/// An open descriptor of `keep`'s own, closed when it is dropped. None
-/// can be used yet: it only keeps what it was made from.
-pub struct Owned(#[allow(dead_code)] Kept);
-
-#[allow(dead_code)]
-enum Kept {
-    File(std::fs::File),
-    Listener(std::net::TcpListener),
-}
-
-impl Owned {
-    /// The descriptor, for the calls here: none yet.
-    pub fn raw(&self) -> Raw {
-        super::NONE
-    }
 }
 
 /// A socket of this machine alone that takes connections, and a
@@ -893,10 +1164,6 @@ impl std::io::Write for LocalStream {
     }
 }
 
-pub fn listener(listener: std::net::TcpListener) -> Owned {
-    Owned(Kept::Listener(listener))
-}
-
 pub fn local_listener(_listener: LocalListener) -> Owned {
     unreachable!("no local socket is made on Windows yet")
 }
@@ -906,35 +1173,10 @@ pub fn local_raw(_stream: &LocalStream) -> Raw {
 }
 
 pub fn opened(file: std::fs::File) -> Owned {
-    Owned(Kept::File(file))
-}
-
-pub fn socket(_datagrams: bool) -> Result<Owned, i32> {
-    Err(NOT_YET)
-}
-
-pub fn connect(_raw: Raw, _address: [u8; 4], _port: u16) -> Result<(), i32> {
-    Err(NOT_YET)
-}
-
-pub fn send(_raw: Raw, _bytes: &[u8]) -> Result<usize, i32> {
-    Err(NOT_YET)
-}
-
-pub fn receive(_raw: Raw, _bytes: &mut [u8]) -> Result<usize, i32> {
-    Err(NOT_YET)
-}
-
-pub fn accept(_raw: Raw) -> Result<Option<Owned>, i32> {
-    Err(NOT_YET)
-}
-
-pub fn socket_error(_raw: Raw) -> Result<i32, i32> {
-    Err(NOT_YET)
-}
-
-pub fn finish(_raw: Raw) -> Result<(), i32> {
-    Err(NOT_YET)
+    Owned {
+        raw: super::NONE,
+        file: Some(file),
+    }
 }
 
 pub fn stat(_raw: Raw) -> Result<[u64; 6], i32> {
