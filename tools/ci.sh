@@ -66,8 +66,10 @@ keep() {
     line
     echo "== no standard library in the checker and the untrusted crates"
     "$root/tools/no_std_check.sh"
+    # All of them, also after one has failed: on a system that is tried
+    # in CI only, each run should say as much as it can.
     echo "== keep: cargo test"
-    (cd "$root/keep" && cargo test)
+    (cd "$root/keep" && cargo test --no-fail-fast)
 }
 
 case "${1:-}" in

@@ -22,6 +22,76 @@ pub(super) fn nameless_memory() -> Option<Raw> {
     None
 }
 
+/* Address space */
+
+/// Below this address Linux puts nothing by itself where its address
+/// space has 48 bits: programs, their heaps, their stacks and what they
+/// map are far above it.
+const LOWEST: u64 = 1 << 40;
+
+/// Sandboxes are put at multiples of this: a multiple of every page size
+/// that Linux on arm64 has.
+const STEP: u64 = 65536;
+
+/// Where the next address space is asked for; 0 before the first.
+static NEXT: Mutex<u64> = Mutex::new(0);
+
+/// Address space for `len` bytes that ends below the address under which
+/// the gate takes a layout (`checker::ADDR_LIMIT`): `map` is called with
+/// addresses that are multiples of [`STEP`], one after the other, until
+/// it gets what it asks for. It asks so that the system gives the address
+/// or nothing (`MAP_FIXED_NOREPLACE`), and never takes away what is
+/// there. Left alone, Linux gives addresses above that limit.
+///
+/// The first address is a random one in the lower half of what there is,
+/// and each one after it lies behind the one before.
+fn low(len: u64, map: impl Fn(u64) -> *mut libc::c_void) -> Option<u64> {
+    let limit = checker::ADDR_LIMIT;
+    let len = len.checked_next_multiple_of(STEP)?;
+    if len > limit - LOWEST {
+        return None;
+    }
+    let mut next = NEXT.lock().unwrap_or_else(|e| e.into_inner());
+    if *next == 0 {
+        let mut random = [0u8; 8];
+        unsafe { self::random(random.as_mut_ptr() as u64, 8) };
+        let steps = (limit / 2 - LOWEST) / STEP;
+        *next = LOWEST + u64::from_le_bytes(random) % steps * STEP;
+    }
+    // Something may lie where the next one is asked for, but not often.
+    for _ in 0..4096 {
+        let at = if *next > limit - len { LOWEST } else { *next };
+        *next = at + len;
+        let got = map(at);
+        if got as u64 == at {
+            return Some(at);
+        }
+        if got != libc::MAP_FAILED {
+            // A kernel that does not know the flag (before Linux 4.17)
+            // gives another address. It is not wanted.
+            unsafe { libc::munmap(got, len as usize) };
+        } else if last_error() != libc::EEXIST {
+            return None;
+        }
+    }
+    None
+}
+
+/// Reserve `len` bytes of address space that nothing can read, write or
+/// execute, below the address under which the gate takes a layout.
+pub fn reserve(len: u64) -> Option<u64> {
+    low(len, |at| unsafe {
+        libc::mmap(
+            at as *mut libc::c_void,
+            len as usize,
+            libc::PROT_NONE,
+            libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE | libc::MAP_FIXED_NOREPLACE,
+            -1,
+            0,
+        )
+    })
+}
+
 /* Code memory */
 
 /// Code memory is at two ranges of addresses, which show the same bytes:
@@ -47,32 +117,42 @@ impl Views {
 static VIEWS: Mutex<Vec<Views>> = Mutex::new(Vec::new());
 
 /// Reserve `len` bytes of memory for code: filled with zeros, executable,
-/// and written only by [`write_code`].
+/// and written only by [`write_code`]. Where it runs lies below the
+/// address under which the gate takes a layout; where it is written lies
+/// wherever the system puts it.
 pub fn reserve_code(len: u64) -> Option<u64> {
     let fd = nameless_memory()?;
-    let view = |prot: i32| {
-        let p = unsafe {
-            libc::mmap(
-                core::ptr::null_mut(),
-                len as usize,
-                prot,
-                libc::MAP_SHARED,
-                fd,
-                0,
-            )
-        };
-        (p != libc::MAP_FAILED).then_some(p as u64)
+    let view = |at: u64, prot: i32, flags: i32| unsafe {
+        libc::mmap(
+            at as *mut libc::c_void,
+            len as usize,
+            prot,
+            libc::MAP_SHARED | flags,
+            fd,
+            0,
+        )
     };
     let views = (|| {
         if unsafe { libc::ftruncate(fd, len as i64) } != 0 {
             return None;
         }
-        let run = view(libc::PROT_READ | libc::PROT_EXEC)?;
-        let Some(write) = view(libc::PROT_READ | libc::PROT_WRITE) else {
+        let run = low(len, |at| {
+            view(
+                at,
+                libc::PROT_READ | libc::PROT_EXEC,
+                libc::MAP_FIXED_NOREPLACE,
+            )
+        })?;
+        let write = view(0, libc::PROT_READ | libc::PROT_WRITE, 0);
+        if write == libc::MAP_FAILED {
             unsafe { libc::munmap(run as *mut libc::c_void, len as usize) };
             return None;
-        };
-        Some(Views { run, len, write })
+        }
+        Some(Views {
+            run,
+            len,
+            write: write as u64,
+        })
     })();
     // The two ranges keep the memory. Nothing else leads to it from now
     // on.

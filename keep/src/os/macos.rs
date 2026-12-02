@@ -4,7 +4,14 @@
 use super::unix::{Raw, Written, mmap};
 use std::ffi::CString;
 
-/* Code memory */
+/* Address space, and code memory */
+
+/// Reserve `len` bytes of address space that nothing can read, write or
+/// execute, wherever the system puts them. macOS puts them below the
+/// address under which the gate takes a layout (`checker::ADDR_LIMIT`).
+pub fn reserve(len: u64) -> Option<u64> {
+    mmap(0, len, libc::PROT_NONE, 0)
+}
 
 /// Reserve `len` bytes of memory for code: filled with zeros, executable,
 /// and written only by [`write_code`].

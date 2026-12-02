@@ -35,8 +35,8 @@ use linux as system;
 pub(crate) use system::load_x16;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use system::{
-    REMOVING_A_DIRECTORY, code_written, linux_error, mark, more_descriptors, random, reserve_code,
-    uptime, write_code,
+    REMOVING_A_DIRECTORY, code_written, linux_error, mark, more_descriptors, random, reserve,
+    reserve_code, uptime, write_code,
 };
 
 /// The way in for a second command (`keep exec`). All of it is the

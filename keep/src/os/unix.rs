@@ -41,12 +41,6 @@ pub(super) fn mmap(addr: u64, len: u64, prot: i32, flags: i32) -> Option<u64> {
     (p != libc::MAP_FAILED).then_some(p as u64)
 }
 
-/// Reserve `len` bytes of address space that nothing can read, write or
-/// execute, wherever the system puts them.
-pub fn reserve(len: u64) -> Option<u64> {
-    mmap(0, len, libc::PROT_NONE, 0)
-}
-
 /// Put fresh memory, filled with zeros and never executable, over the
 /// `len` bytes at `addr`, which the caller knows to be whole pages of
 /// address space that [`reserve`] gave; with [`Access::None`], take what
