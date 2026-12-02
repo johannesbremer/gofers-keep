@@ -90,6 +90,27 @@ pub fn reserve(len: u64) -> Option<u64> {
     (!at.is_null()).then_some(at as u64)
 }
 
+/// The system refused a call for memory at `at`, where it sees `is`: say
+/// so on standard error, with its error. What follows is that a sandbox
+/// is refused or ended, and why should not be left to guess.
+fn refused(what: &str, at: u64, is: &MEMORY_BASIC_INFORMATION) -> bool {
+    let error = last_error();
+    eprintln!(
+        "keep: the system refused to {what} at {at:#x} (error {error}): there is state {:#x} \
+         of type {:#x}, {:#x} bytes from {:#x} of what starts at {:#x}",
+        is.State, is.Type, is.RegionSize, is.BaseAddress as u64, is.AllocationBase as u64
+    );
+    false
+}
+
+/// What the system sees at `at`.
+fn seen(at: u64) -> MEMORY_BASIC_INFORMATION {
+    let mut is: MEMORY_BASIC_INFORMATION = unsafe { core::mem::zeroed() };
+    let size = core::mem::size_of::<MEMORY_BASIC_INFORMATION>();
+    unsafe { VirtualQuery(at as *const c_void, &mut is, size) };
+    is
+}
+
 /// Make the `len` bytes at `addr` placeholders again, whatever they are:
 /// a range of whole pieces of address space that [`reserve`] gave. Every
 /// piece that is private memory or a view is given back by itself. Returns
@@ -98,11 +119,7 @@ fn clear(addr: u64, len: u64) -> bool {
     let end = addr + len;
     let mut at = addr;
     while at < end {
-        let mut is: MEMORY_BASIC_INFORMATION = unsafe { core::mem::zeroed() };
-        let size = core::mem::size_of::<MEMORY_BASIC_INFORMATION>();
-        if unsafe { VirtualQuery(at as *const c_void, &mut is, size) } == 0 {
-            return false;
-        }
+        let is = seen(at);
         let whole = is.AllocationBase as u64 == at;
         if is.Type == MEM_MAPPED {
             // A view of a memory object: this piece and no more.
@@ -111,14 +128,14 @@ fn clear(addr: u64, len: u64) -> bool {
             };
             if !whole || unsafe { UnmapViewOfFile2(process(), view, MEM_PRESERVE_PLACEHOLDER) } == 0
             {
-                return false;
+                return refused("take a view away", at, &is);
             }
             at += PIECE;
         } else if is.State == MEM_COMMIT {
             // Private memory: this piece and no more.
             let back = MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER;
             if !whole || unsafe { VirtualFree(at as *mut c_void, 0, back) } == 0 {
-                return false;
+                return refused("take private memory away", at, &is);
             }
             at += PIECE;
         } else if is.State == MEM_RESERVE {
@@ -126,7 +143,7 @@ fn clear(addr: u64, len: u64) -> bool {
             at = is.BaseAddress as u64 + is.RegionSize as u64;
         } else {
             // Not address space that was reserved.
-            return false;
+            return refused("find reserved address space", at, &is);
         }
     }
     true
@@ -168,7 +185,7 @@ pub fn map_fresh(addr: u64, len: u64, access: Access) -> bool {
             )
         };
         if got.is_null() {
-            return false;
+            return refused("put private memory", at, &seen(at));
         }
     }
     true
@@ -230,7 +247,7 @@ impl Object {
                 )
             };
             if view.Value.is_null() {
-                return false;
+                return refused("put a view", at, &seen(at));
             }
             // The bytes are the object's, and committed for all the
             // places they are at; then this place's own protection.
@@ -242,7 +259,7 @@ impl Object {
                     && unsafe { VirtualProtect(at, PIECE as usize, PAGE_READONLY, &mut before) }
                         == 0)
             {
-                return false;
+                return refused("commit a view", at as u64, &seen(at as u64));
             }
         }
         true
