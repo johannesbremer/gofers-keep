@@ -4,37 +4,37 @@
 //! the tests need no other machine. A container reaches that only if it is
 //! allowed to (`--host-loopback`), at the address 10.0.2.2.
 
-// Not on Windows yet: `keep` runs a program by itself there, and this
-// needs what only a container needs.
-#![cfg(unix)]
-
 mod common;
-use common::keep;
+use common::{gvisor, keep};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The container's kernel, built once.
+/// The container's kernel.
 fn kernel() -> String {
-    static KERNEL: OnceLock<String> = OnceLock::new();
-    KERNEL
-        .get_or_init(|| {
-            let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("gvisor");
-            assert!(
-                std::env::var_os("GVISOR_SRC").is_some(),
-                "GVISOR_SRC is not set: run the tests inside `nix develop`"
-            );
-            let build = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../gvisor/build.sh");
-            let status = Command::new(build).arg(&out).status().unwrap();
-            assert!(status.success(), "gvisor/build.sh failed");
-            out.join("kernel").to_str().unwrap().to_string()
-        })
-        .clone()
+    gvisor().join("kernel").to_str().unwrap().to_string()
+}
+
+/// The SHA-256 sum of `bytes` in hexadecimal, by the system's program for
+/// it, whichever of the two it has.
+fn sum_of(bytes: &[u8]) -> String {
+    let programs: [(&str, &[&str]); 2] = [("sha256sum", &[]), ("shasum", &["-a", "256"])];
+    for (program, args) in programs {
+        let started = Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn();
+        if let Ok(mut sum) = started {
+            sum.stdin.take().unwrap().write_all(bytes).unwrap();
+            let sum = String::from_utf8(sum.wait_with_output().unwrap().stdout).unwrap();
+            return sum[..64].to_string();
+        }
+    }
+    panic!("neither sha256sum nor shasum");
 }
 
 fn alpine() -> String {
@@ -151,17 +151,10 @@ fn a_container_reaches_a_server() {
     );
     assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
     // The sum of the large answer, computed here by the same program.
-    let mut sum = Command::new("shasum")
-        .args(["-a", "256"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    sum.stdin.take().unwrap().write_all(&big()).unwrap();
-    let sum = String::from_utf8(sum.wait_with_output().unwrap().stdout).unwrap();
+    let sum = sum_of(&big());
     assert_eq!(
         out,
-        format!("Hello from the host!\n{}\n2000000 bytes came\n", &sum[..64])
+        format!("Hello from the host!\n{sum}\n2000000 bytes came\n")
     );
 }
 

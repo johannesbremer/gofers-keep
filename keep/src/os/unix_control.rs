@@ -22,6 +22,9 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+/// There is a way in for a second command on this system.
+pub const THERE: bool = true;
+
 /// The directory with the sockets of the user's containers, open, and its
 /// path for what is said about it. It is made if it is not there.
 fn directory() -> Result<(std::fs::File, PathBuf), String> {

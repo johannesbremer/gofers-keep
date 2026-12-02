@@ -1,10 +1,13 @@
-//! The way in for a second command, on Windows: there is none yet. No
-//! container is started on Windows so far, so there is none to connect
-//! to, and every call here says so.
+//! The way in for a second command, on Windows: there is none yet. A
+//! container starts without one, `keep exec` reaches none, and `keep ps`
+//! lists none: every call here says so.
 
 use super::{LocalListener, LocalStream};
 
-const NOT_YET: &str = "containers are not started on Windows yet";
+/// There is no way in for a second command on this system yet.
+pub const THERE: bool = false;
+
+const NOT_YET: &str = "a running container is not reached on Windows yet";
 
 /// A name a container can have: letters, digits, `_`, `.` and `-`, the
 /// first one not a `.`, and not long.

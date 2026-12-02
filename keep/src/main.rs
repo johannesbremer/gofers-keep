@@ -342,8 +342,9 @@ fn main() {
         }
         // The way in for a second command (`keep exec`): a socket of this
         // user's, which the container takes connections on. What comes in
-        // there is not the same on every run.
-        if real_time {
+        // there is not the same on every run. On a system that has no
+        // such way in yet, a container starts without one.
+        if real_time && keep::control::THERE {
             let made = keep::control::listen(&name)
                 .and_then(|listener| keep::net::control(listener).map_err(|e| e.to_string()));
             match made {
