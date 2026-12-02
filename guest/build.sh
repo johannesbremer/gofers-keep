@@ -8,6 +8,8 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-$here/out}
 mkdir -p "$out/pages64"
+# Go wants its caches at absolute paths.
+out=$(cd "$out" && pwd)
 for src in "$here"/*.S "$here"/*.c; do
     name=$(basename "${src%.*}")
     case "$src" in
