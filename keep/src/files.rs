@@ -123,6 +123,13 @@ struct Open {
 /// `None` and can be given out again.
 static HANDLES: Mutex<Vec<Option<Open>>> = Mutex::new(Vec::new());
 
+/// The directory at `path`, open, to be given to the tenant with
+/// [`set_directory`]. A system may ask something of such a directory, and
+/// says what if this one is not so.
+pub fn open_directory(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    os::open_directory(path)
+}
+
 /// Make `directory` the tenant's directory: handle 0.
 pub fn set_directory(directory: std::fs::File) {
     if let Ok(mut handles) = HANDLES.lock() {

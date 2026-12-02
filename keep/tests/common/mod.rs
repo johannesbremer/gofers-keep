@@ -74,6 +74,22 @@ pub fn make_image() -> Command {
     }
 }
 
+/// Make the directory `dir`, as one that can be given to a container. On
+/// Windows such a directory has to tell names apart that differ in case
+/// only, which the system's own tool makes it do.
+pub fn directory_for_a_container(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    if cfg!(windows) {
+        let told = Command::new("fsutil.exe")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(dir)
+            .arg("enable")
+            .output()
+            .unwrap();
+        assert!(told.status.success(), "{told:?}");
+    }
+}
+
 pub fn run(name: &str) -> (Option<i32>, String, String) {
     keep(&[guests().join(name).to_str().unwrap()])
 }

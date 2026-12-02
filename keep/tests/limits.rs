@@ -2,8 +2,7 @@
 //! `--cpus`).
 
 mod common;
-use common::{guests, gvisor, keep};
-#[cfg(unix)]
+use common::{directory_for_a_container, guests, gvisor, keep};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Instant;
@@ -182,7 +181,6 @@ fn processor_time_of(mut child: std::process::Child) -> f64 {
 /// children used.
 static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[cfg(unix)]
 /// Run a script in a container with `more` options and the directory
 /// `dir` at `/work`: its exit status, and what it wrote.
 fn container(dir: &std::path::Path, more: &[&str], script: &str) -> (Option<i32>, String, String) {
@@ -204,12 +202,11 @@ fn container(dir: &std::path::Path, more: &[&str], script: &str) -> (Option<i32>
     keep(&args)
 }
 
-#[cfg(unix)]
 /// A directory with the program that takes memory, for a container.
 fn with_eats(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    directory_for_a_container(&dir);
     std::fs::copy(guests().join("pages64/eats"), dir.join("eats")).unwrap();
     dir
 }
@@ -220,7 +217,6 @@ fn with_eats(name: &str) -> PathBuf {
 /// far as there is room, and the container goes on: when the memory is
 /// given back, the next process has it. The same when every run is the
 /// same.
-#[cfg(unix)] // A container gets no directory on Windows yet.
 #[test]
 fn a_container_keeps_within_its_memory() {
     let dir = with_eats("limits-memory");
@@ -252,7 +248,6 @@ fn a_container_keeps_within_its_memory() {
 
 /// A limit that leaves nothing for the container beside its kernel is
 /// refused, with what the kernel takes.
-#[cfg(unix)] // A container gets no directory on Windows yet.
 #[test]
 fn a_container_needs_room_for_its_kernel() {
     let dir = with_eats("limits-small");

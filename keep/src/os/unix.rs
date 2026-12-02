@@ -606,6 +606,11 @@ pub fn finish(raw: Raw) -> Result<(), i32> {
 pub const EXISTS: i32 = libc::EEXIST;
 pub const NOT_A_DIRECTORY: i32 = libc::ENOTDIR;
 
+/// The directory at `path`, open, to be a tenant's ([`opened`]).
+pub fn open_directory(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
 /// The descriptor of an open directory or file.
 pub fn opened(file: std::fs::File) -> Owned {
     Owned(file.into())

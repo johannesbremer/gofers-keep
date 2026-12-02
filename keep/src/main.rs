@@ -262,7 +262,15 @@ fn main() {
                     published.push(inside.to_string());
                 }
                 (Some("--volume"), Some(value)) => {
-                    let Some((directory, place)) = value.split_once(':') else {
+                    // A path of Windows may start with a drive and a
+                    // colon, which is not the colon between the two.
+                    let drive = cfg!(windows)
+                        && matches!(value.as_bytes(), [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic());
+                    let at = if drive { 2 } else { 0 };
+                    let split = value[at..]
+                        .split_once(':')
+                        .map(|(directory, place)| (&value[..at + directory.len()], place));
+                    let Some((directory, place)) = split else {
                         usage();
                     };
                     if description.iter().any(|d| d == "--volume") {
@@ -272,10 +280,11 @@ fn main() {
                     // The directory is opened here, once. The container
                     // reaches what is in it by calls that take a handle and
                     // one name, never a path.
-                    let opened = std::fs::File::open(directory).unwrap_or_else(|e| {
-                        eprintln!("keep: {directory}: {e}");
-                        exit(2);
-                    });
+                    let opened =
+                        keep::files::open_directory(directory.as_ref()).unwrap_or_else(|e| {
+                            eprintln!("keep: {directory}: {e}");
+                            exit(2);
+                        });
                     if !opened.metadata().is_ok_and(|m| m.is_dir()) {
                         eprintln!("keep: {directory}: not a directory");
                         exit(2);

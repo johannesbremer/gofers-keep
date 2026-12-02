@@ -3,16 +3,14 @@
 //! layer (`keep/src/files.rs`). What they do, and what is refused so
 //! that a tenant stays inside its directory.
 
-// Not on Windows yet: this needs what `keep` does not do there so far
-// (a directory of the host, the way in for a second command, a terminal).
-#![cfg(unix)]
-
 mod tenant;
 
 use keep::files::{
     CLOSE, CREATE, DIRECTORY, EXCLUSIVE, LIST, LOOK, MAKE_LINK, OPEN, READ, READ_LINK, REMOVE,
-    RENAME, SET_MODE, SET_TIMES, STAT, SYNC, TO_WRITE, TRUNCATE, WRITE, set_directory,
+    RENAME, SET_MODE, SET_TIMES, STAT, SYNC, TO_WRITE, TRUNCATE, WRITE, open_directory,
+    set_directory,
 };
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use tenant::file as call;
@@ -26,7 +24,7 @@ const ENOTDIR: u64 = -20i64 as u64;
 const EINVAL: u64 = -22i64 as u64;
 const ELOOP: u64 = -40i64 as u64;
 const ENOTEMPTY: u64 = -39i64 as u64;
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 const ENOTSUP: u64 = -95i64 as u64;
 
 /// macOS's mark on `path` for what came from elsewhere, if it has one.
@@ -46,6 +44,25 @@ fn mark(path: &std::path::Path) -> Option<String> {
         )
     };
     (n >= 0).then(|| String::from_utf8_lossy(&says[..n as usize]).into_owned())
+}
+
+/// Windows's mark on `path` for what came from elsewhere, if it has one:
+/// a stream of the file.
+#[cfg(windows)]
+fn mark(path: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(format!("{}:Zone.Identifier", path.display())).ok()
+}
+
+/// When `path` was last changed: the seconds since 1970, and the
+/// nanoseconds beyond them.
+fn changed(path: &std::path::Path) -> (u64, u32) {
+    let since = std::fs::metadata(path)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    (since.as_secs(), since.subsec_nanos())
 }
 
 /// A call with `bytes` as its memory.
@@ -113,13 +130,41 @@ fn read_link(handle: u64, name: &[u8]) -> Result<Vec<u8>, u64> {
 fn file_calls_stay_in_the_directory() {
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("files-test");
     let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("inside")).unwrap();
+    // On Windows a tenant's directory has to tell names apart that differ
+    // in case only, and is refused until it does. A directory that is
+    // made in it does too.
+    #[cfg(windows)]
+    {
+        let refused = open_directory(&root.join("inside"))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("setCaseSensitiveInfo"), "{refused}");
+        let told = std::process::Command::new("fsutil.exe")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(root.join("inside"))
+            .arg("enable")
+            .output()
+            .unwrap();
+        assert!(told.status.success(), "{told:?}");
+    }
     std::fs::create_dir_all(root.join("inside/deeper")).unwrap();
     std::fs::write(root.join("secret"), "outside the directory").unwrap();
     std::fs::write(root.join("inside/a"), "hello").unwrap();
-    std::os::unix::fs::symlink("../secret", root.join("inside/to-file")).unwrap();
-    std::os::unix::fs::symlink("..", root.join("inside/to-dir")).unwrap();
-    std::os::unix::fs::symlink("/", root.join("inside/to-root")).unwrap();
-    set_directory(std::fs::File::open(root.join("inside")).unwrap());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("../secret", root.join("inside/to-file")).unwrap();
+        std::os::unix::fs::symlink("..", root.join("inside/to-dir")).unwrap();
+        std::os::unix::fs::symlink("/", root.join("inside/to-root")).unwrap();
+    }
+    set_directory(open_directory(&root.join("inside")).unwrap());
+    // Windows lets not everyone make its own links: there they are made
+    // as a tenant makes them.
+    #[cfg(windows)]
+    for link in [&b"to-file/../secret"[..], b"to-dir/..", b"to-root//"] {
+        assert_eq!(with(MAKE_LINK, 0, link, 0), 0, "{link:?}");
+    }
+    #[cfg(unix)]
     let given = std::fs::metadata(root.join("inside"))
         .unwrap()
         .permissions()
@@ -139,10 +184,12 @@ fn file_calls_stay_in_the_directory() {
     assert_eq!(call(STAT, a, &mut stat, 0), 0);
     assert_eq!(u64::from_le_bytes(stat[0..8].try_into().unwrap()), 1);
     assert_eq!(u64::from_le_bytes(stat[8..16].try_into().unwrap()), 5);
+    #[cfg(unix)]
     assert_eq!(
         u64::from_le_bytes(stat[32..40].try_into().unwrap()),
         std::fs::metadata(root.join("inside/a")).unwrap().ino()
     );
+    assert_ne!(u64::from_le_bytes(stat[32..40].try_into().unwrap()), 0);
     assert_eq!(u64::from_le_bytes(stat[40..48].try_into().unwrap()), 1);
     assert_eq!(call(STAT, a, &mut [0u8; 47], 0), EINVAL);
     // Opened to read: not to be written.
@@ -215,9 +262,9 @@ fn file_calls_stay_in_the_directory() {
     );
     assert_eq!(call(STAT, new, &mut stat, 0), 0);
     assert_eq!(u64::from_le_bytes(stat[16..24].try_into().unwrap()), 0o640);
-    // What the tenant made has macOS's mark for what came from elsewhere,
-    // as a download has: flags, a time, and who. What it found there and
-    // only read has none.
+    // What the tenant made has the system's mark for what came from
+    // elsewhere, as a download has. On macOS: flags, a time, and who. What
+    // it found there and only read has none.
     #[cfg(target_os = "macos")]
     {
         for made in ["inside/made", "inside/made/new"] {
@@ -230,6 +277,13 @@ fn file_calls_stay_in_the_directory() {
         assert_eq!(mark(&root.join("inside/a")), None);
         assert_eq!(mark(&root.join("inside")), None);
         assert_eq!(mark(&root.join("secret")), None);
+    }
+    // On Windows: that it is from the Internet. A directory has none.
+    #[cfg(windows)]
+    {
+        let says = mark(&root.join("inside/made/new")).expect("no mark");
+        assert!(says.contains("ZoneId=3"), "{says}");
+        assert_eq!(mark(&root.join("inside/a")), None);
     }
     assert_eq!(call(STAT, made, &mut stat, 0), 0);
     assert_eq!(u64::from_le_bytes(stat[0..8].try_into().unwrap()), 2);
@@ -275,6 +329,9 @@ fn file_calls_stay_in_the_directory() {
         assert_eq!(with(SET_MODE, 0, name, 0o777), refused, "{name:?}");
         assert_eq!(with(SET_TIMES, 0, name, 1_000_000_000), refused, "{name:?}");
     }
+    // The permission bits of what has the path `path` from the root. On
+    // Windows the file system has none: they are what a tenant sees.
+    #[cfg(unix)]
     let mode = |path: &str| {
         std::fs::symlink_metadata(root.join(path))
             .unwrap()
@@ -282,6 +339,9 @@ fn file_calls_stay_in_the_directory() {
             .mode()
             & 0o7777
     };
+    #[cfg(windows)]
+    let mode = |path: &str| look(0, path.strip_prefix("inside/").unwrap().as_bytes()).unwrap()[2];
+    #[cfg(unix)]
     assert_eq!(mode("inside"), given);
     assert_eq!(with(LOOK, 0, b"a", 2), EINVAL);
     let mut short = [0u8; 47];
@@ -304,29 +364,41 @@ fn file_calls_stay_in_the_directory() {
     }
     // Permission bits and the time of the last change are those of the
     // link, not of the file it points to.
-    let secret = || std::fs::metadata(root.join("secret")).unwrap();
-    let (before_mode, before_time) = (secret().permissions().mode(), secret().mtime());
-    // A link has permission bits of its own on macOS. On Linux it has
-    // none, and the system refuses.
+    #[cfg(unix)]
+    let secret_mode = || {
+        std::fs::metadata(root.join("secret"))
+            .unwrap()
+            .permissions()
+            .mode()
+    };
+    #[cfg(unix)]
+    let before_mode = secret_mode();
+    let before_time = changed(&root.join("secret"));
+    // A link has permission bits of its own on macOS. On Linux and on
+    // Windows it has none, and the call is refused.
     #[cfg(target_os = "macos")]
     assert_eq!(with(SET_MODE, 0, b"out", 0o700), 0);
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     assert_eq!(with(SET_MODE, 0, b"out", 0o700), ENOTSUP);
     assert_eq!(with(SET_TIMES, 0, b"out", 1_000_000_000), 0);
-    assert_eq!(secret().permissions().mode(), before_mode);
-    assert_eq!(secret().mtime(), before_time);
+    #[cfg(unix)]
+    assert_eq!(secret_mode(), before_mode);
+    assert_eq!(changed(&root.join("secret")), before_time);
     // Of a file, by its name or by its handle. Only the nine bits.
     assert_eq!(with(SET_MODE, 0, b"a", 0o7640), 0);
     assert_eq!(mode("inside/a"), 0o640);
     // The other bits are not the tenant's to set, and stay as the host
     // has them.
-    std::fs::set_permissions(
-        root.join("inside/deeper"),
-        std::fs::Permissions::from_mode(0o2755),
-    )
-    .unwrap();
-    assert_eq!(with(SET_MODE, 0, b"deeper", 0o700), 0);
-    assert_eq!(mode("inside/deeper"), 0o2700);
+    #[cfg(unix)]
+    {
+        std::fs::set_permissions(
+            root.join("inside/deeper"),
+            std::fs::Permissions::from_mode(0o2755),
+        )
+        .unwrap();
+        assert_eq!(with(SET_MODE, 0, b"deeper", 0o700), 0);
+        assert_eq!(mode("inside/deeper"), 0o2700);
+    }
     assert_eq!(with(SET_MODE, 0, b"deeper", 0o755), 0);
     // A link that says more than a link can is refused before anything
     // is made of it.
@@ -338,20 +410,21 @@ fn file_calls_stay_in_the_directory() {
     // directory is empty.
     assert_eq!(call(LIST, 0, &mut [0u8; 8], 0), EINVAL);
     assert_eq!(with(SET_TIMES, 0, b"a", 5_000_000_007), 0);
-    let changed = std::fs::metadata(root.join("inside/a")).unwrap();
-    assert_eq!((changed.mtime(), changed.mtime_nsec()), (5, 7));
+    // Windows keeps times in tenths of microseconds.
+    let nanoseconds = if cfg!(windows) { 0 } else { 7 };
+    assert_eq!(changed(&root.join("inside/a")), (5, nanoseconds));
     let a = with(OPEN, 0, b"a", TO_WRITE);
     assert_eq!(with(SET_MODE, a, b"", 0o600), 0);
     assert_eq!(mode("inside/a"), 0o600);
     assert_eq!(with(SET_TIMES, a, b"", 9_000_000_000), 0);
-    assert_eq!(std::fs::metadata(root.join("inside/a")).unwrap().mtime(), 9);
+    assert_eq!(changed(&root.join("inside/a")).0, 9);
     assert_eq!(with(SYNC, a, b"", 0), 0);
     // Open to be written is not written: no mark. Written, it is the
     // tenant's work from then on.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     assert_eq!(mark(&root.join("inside/a")), None);
     assert_eq!(with(WRITE, a, b"h", 0), 1);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     assert!(mark(&root.join("inside/a")).is_some());
     assert_eq!(with(CLOSE, a, b"", 0), 0);
     assert_eq!(with(SYNC, a, b"", 0), EBADF);
@@ -405,9 +478,38 @@ fn file_calls_stay_in_the_directory() {
 
     // A pipe in the directory is not opened, and does not make the call
     // wait.
-    let fifo = std::ffi::CString::new(root.join("inside/pipe").to_str().unwrap()).unwrap();
-    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-    assert_eq!(with(OPEN, 0, b"pipe", 0), EINVAL);
-    assert_eq!(with(OPEN, 0, b"pipe", TO_WRITE), EINVAL);
-    assert_eq!(look(0, b"pipe").unwrap()[0], 0);
+    #[cfg(unix)]
+    {
+        let fifo = std::ffi::CString::new(root.join("inside/pipe").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert_eq!(with(OPEN, 0, b"pipe", 0), EINVAL);
+        assert_eq!(with(OPEN, 0, b"pipe", TO_WRITE), EINVAL);
+        assert_eq!(look(0, b"pipe").unwrap()[0], 0);
+    }
+
+    // On Windows: names that differ in case only are two names, and what
+    // Windows gives a meaning of its own in a name is no name.
+    #[cfg(windows)]
+    {
+        assert_eq!(look(0, b"A"), Err(ENOENT));
+        let upper = with(OPEN, 0, b"A", TO_WRITE | CREATE | EXCLUSIVE | 0o600 << 16);
+        assert_eq!(with(WRITE, upper, b"other", 0), 5);
+        assert_eq!(with(CLOSE, upper, b"", 0), 0);
+        assert_eq!(std::fs::read(root.join("inside/a")).unwrap(), b"hello");
+        assert_eq!(std::fs::read(root.join("inside/A")).unwrap(), b"other");
+        assert_eq!(look(0, b"A").unwrap()[2], 0o600);
+        for name in [
+            &b"a:stream"[..],
+            b"a\\b",
+            b"deeper\\c",
+            b"a*",
+            b"a?",
+            b"a.",
+            b"a ",
+            b"\xff",
+        ] {
+            assert_eq!(with(OPEN, 0, name, TO_WRITE | CREATE), EINVAL, "{name:?}");
+            assert_eq!(look(0, name), Err(EINVAL), "{name:?}");
+        }
+    }
 }

@@ -2,8 +2,8 @@
 //!
 //! Programs run and containers start with what is here: memory, code
 //! memory, faults, the standard streams, the clocks, random bytes,
-//! sockets, and a share of a processor. What is at the end of the file
-//! is not written yet and refuses: files, the terminal, signals.
+//! sockets, a share of a processor, and files. What is not written yet
+//! refuses: the terminal, signals.
 //!
 //! Memory. Windows gives memory in a way of its own. Address space is
 //! reserved as a placeholder, which can be split into smaller ones, and a
@@ -21,6 +21,20 @@ use core::ffi::c_void;
 use core::ptr::{null, null_mut};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+use windows_sys::Wdk::Storage::FileSystem::{
+    FILE_CASE_SENSITIVE_INFORMATION, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE,
+    FILE_OPEN, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT, FILE_OVERWRITE_IF,
+    FILE_SYNCHRONOUS_IO_NONALERT, FileCaseSensitiveInformation, IO_REPARSE_TAG_LX_SYMLINK,
+    NtCreateFile, NtQueryEaFile, NtQueryInformationFile, NtSetEaFile, NtSetInformationFile,
+};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_DIR_NOT_EMPTY, ERROR_DIRECTORY_NOT_SUPPORTED, ERROR_DISK_FULL,
+    ERROR_FILE_EXISTS, ERROR_FILENAME_EXCED_RANGE, ERROR_HANDLE_EOF, ERROR_INVALID_FUNCTION,
+    ERROR_INVALID_NAME, ERROR_NO_MORE_FILES, ERROR_NOT_A_REPARSE_POINT, ERROR_NOT_SUPPORTED,
+    ERROR_SHARING_VIOLATION, ERROR_STOPPED_ON_SYMLINK, NTSTATUS, RtlNtStatusToDosError,
+    STATUS_FILE_IS_A_DIRECTORY, UNICODE_STRING,
+};
 use windows_sys::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE_FLAG_INHERIT, SetHandleInformation,
 };
@@ -46,6 +60,20 @@ use windows_sys::Win32::Security::Cryptography::{
     BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
 };
 use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_APPEND_DATA,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_DELETE_CHILD,
+    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_END_OF_FILE_INFO,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+    FILE_READ_DATA, FILE_READ_EA, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA,
+    FileAttributeTagInfo, FileBasicInfo, FileDispositionInfoEx, FileEndOfFileInfo,
+    FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileRenameInfoEx, FlushFileBuffers,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, SYNCHRONIZE,
+    SetFileInformationByHandle,
+};
+use windows_sys::Win32::Storage::FileSystem::{
     FILE_TYPE_CHAR, FILE_TYPE_PIPE, GetFileType, ReadFile, WriteFile,
 };
 use windows_sys::Win32::System::Console::{
@@ -54,6 +82,8 @@ use windows_sys::Win32::System::Console::{
 use windows_sys::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, CONTEXT, EXCEPTION_POINTERS, FlushInstructionCache,
 };
+use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK, OVERLAPPED};
+use windows_sys::Win32::System::Ioctl::{FSCTL_GET_REPARSE_POINT, FSCTL_SET_REPARSE_POINT};
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, MEM_COMMIT, MEM_MAPPED, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE,
     MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, MEMORY_BASIC_INFORMATION,
@@ -64,9 +94,13 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 use windows_sys::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+use windows_sys::Win32::System::SystemServices::FILE_CS_FLAG_CASE_SENSITIVE_DIR;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, GetProcessTimes, ResumeThread, SuspendThread,
     TerminateProcess, WaitForSingleObject,
+};
+use windows_sys::Win32::System::WindowsProgramming::{
+    FILE_CREATED, FILE_RENAME_FLAG_POSIX_SEMANTICS, FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
 };
 
 /* Memory */
@@ -729,30 +763,59 @@ const NOT_YET: i32 = ERROR_CALL_NOT_IMPLEMENTED as i32;
 
 /// Windows has no small numbers for what is open, as the rest of `keep`
 /// passes them around: they are made here. 0, 1 and 2 are the standard
-/// streams; from 3 on, a number is a place in this table. Sockets are all
-/// there is in it so far.
-static SOCKETS: Mutex<Vec<Option<SOCKET>>> = Mutex::new(Vec::new());
+/// streams; from 3 on, a number is a place in this table, of a socket or
+/// of an open file or directory.
+static OPEN: Mutex<Vec<Option<Open>>> = Mutex::new(Vec::new());
 const FIRST: Raw = 3;
+
+/// What a number stands for: a socket, or the handle of a file or a
+/// directory.
+#[derive(Clone, Copy)]
+enum Open {
+    Socket(SOCKET),
+    File(usize),
+}
+
+/// What `raw` is the number of.
+fn open_of(raw: Raw) -> Option<Open> {
+    let open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    *open.get(usize::try_from(raw - FIRST).ok()?)?
+}
 
 /// The socket that `raw` is the number of.
 fn socket_of(raw: Raw) -> Option<SOCKET> {
-    let sockets = SOCKETS.lock().unwrap_or_else(|e| e.into_inner());
-    *sockets.get(usize::try_from(raw - FIRST).ok()?)?
+    match open_of(raw) {
+        Some(Open::Socket(socket)) => Some(socket),
+        _ => None,
+    }
 }
 
-/// An open descriptor of `keep`'s own, closed when it is dropped: a
-/// socket and its number. (An open file is only kept so far: it has no
-/// number, and no call takes it.)
+/// An open descriptor of `keep`'s own, closed when it is dropped: its
+/// number.
 pub struct Owned {
     raw: Raw,
-    #[allow(dead_code)]
-    file: Option<std::fs::File>,
 }
 
 impl Owned {
     /// The descriptor, for the calls here.
     pub fn raw(&self) -> Raw {
         self.raw
+    }
+
+    /// A number for `open`, which is `keep`'s from now on.
+    fn keep(open: Open) -> Owned {
+        let mut all = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        let place = match all.iter().position(Option::is_none) {
+            Some(place) => place,
+            None => {
+                all.push(None);
+                all.len() - 1
+            }
+        };
+        all[place] = Some(open);
+        Owned {
+            raw: place as Raw + FIRST,
+        }
     }
 
     /// A number for the socket `socket`, which is `keep`'s from now on:
@@ -768,19 +831,7 @@ impl Owned {
             unsafe { closesocket(socket) };
             return None;
         }
-        let mut sockets = SOCKETS.lock().unwrap_or_else(|e| e.into_inner());
-        let place = match sockets.iter().position(Option::is_none) {
-            Some(place) => place,
-            None => {
-                sockets.push(None);
-                sockets.len() - 1
-            }
-        };
-        sockets[place] = Some(socket);
-        Some(Owned {
-            raw: place as Raw + FIRST,
-            file: None,
-        })
+        Some(Owned::keep(Open::Socket(socket)))
     }
 }
 
@@ -789,9 +840,15 @@ impl Drop for Owned {
         if self.raw < FIRST {
             return;
         }
-        let mut sockets = SOCKETS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(socket) = sockets[(self.raw - FIRST) as usize].take() {
-            unsafe { closesocket(socket) };
+        let mut all = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        match all[(self.raw - FIRST) as usize].take() {
+            Some(Open::Socket(socket)) => unsafe {
+                closesocket(socket);
+            },
+            Some(Open::File(handle)) => unsafe {
+                CloseHandle(handle as HANDLE);
+            },
+            None => {}
         }
     }
 }
@@ -937,10 +994,7 @@ pub fn listener(listener: std::net::TcpListener) -> Owned {
     use std::os::windows::io::IntoRawSocket;
     // A socket that cannot be prepared is closed, and has no number:
     // every call on it fails.
-    Owned::of(listener.into_raw_socket() as SOCKET).unwrap_or(Owned {
-        raw: super::NONE,
-        file: None,
-    })
+    Owned::of(listener.into_raw_socket() as SOCKET).unwrap_or(Owned { raw: super::NONE })
 }
 
 /// A socket of the Internet protocol, version 4: a stream of bytes, or
@@ -1071,22 +1125,24 @@ pub fn linux_error(host: i32) -> u64 {
             ERROR_INVALID_HANDLE => 9,
             ERROR_NOT_ENOUGH_MEMORY | ERROR_OUTOFMEMORY => 12,
             ERROR_ACCESS_DENIED => 13,
-            ERROR_ALREADY_EXISTS => 17,
+            ERROR_SHARING_VIOLATION => 16,
+            ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS => 17,
             ERROR_DIRECTORY => 20,
+            ERROR_DIRECTORY_NOT_SUPPORTED => 21,
+            ERROR_INVALID_NAME | ERROR_NOT_A_REPARSE_POINT => 22,
+            ERROR_DISK_FULL => 28,
             ERROR_BROKEN_PIPE | ERROR_NO_DATA => 32,
+            ERROR_FILENAME_EXCED_RANGE => 36,
             ERROR_CALL_NOT_IMPLEMENTED => 38,
+            ERROR_DIR_NOT_EMPTY => 39,
+            ERROR_STOPPED_ON_SYMLINK => 40,
+            ERROR_NOT_SUPPORTED => 95,
             _ => 5,
         },
     }
 }
 
-/// The system's errors that the shared code tells apart.
-pub const EXISTS: i32 = ERROR_ALREADY_EXISTS as i32;
-pub const NOT_A_DIRECTORY: i32 = ERROR_DIRECTORY as i32;
-/// What the system says of a directory that is to be removed as a file.
-pub const REMOVING_A_DIRECTORY: i32 = ERROR_ACCESS_DENIED as i32;
-
-/* Not on Windows yet: what only a container needs */
+/* Not on Windows yet */
 
 /// The settings of a terminal. `keep` takes no console for a tenant yet.
 #[derive(Clone, Copy)]
@@ -1211,89 +1267,767 @@ pub fn local_raw(_stream: &LocalStream) -> Raw {
     super::NONE
 }
 
-pub fn opened(file: std::fs::File) -> Owned {
-    Owned {
-        raw: super::NONE,
-        file: Some(file),
+/* Files and directories, each reached from an open directory by one name */
+
+// Linux asks things of files that NTFS answers in a way of its own, or
+// not at all. What is done here is what the Windows Subsystem for Linux
+// does, so that the two agree about a directory:
+//
+// * Permission bits. NTFS has none. They are kept with the file, in its
+//   extended attribute `$LXMOD`, and a file that has none counts as one
+//   that everyone may read and run, and write unless Windows says it is
+//   read-only.
+// * Symbolic links. Windows lets only some users make its own. A link is
+//   a file with a reparse point of the kind `LX_SYMLINK`, which says what
+//   the link says. Windows itself does not follow such a link, and
+//   neither does `keep`: a link is never opened.
+// * Names. Windows takes two names that differ in case only for one,
+//   unless the directory is marked otherwise: a tenant's directory, and
+//   every directory in it that is opened, has to be marked so. A name is
+//   UTF-8. The characters that Windows gives a meaning of its own in a
+//   name (`\ : * ? " < > |` and the control characters), and a dot or a
+//   space at its end, are refused.
+
+/// The error for a link where something else was to be opened, for a
+/// name that Windows does not take, and for what a link cannot do.
+const LINK_IN_THE_WAY: i32 = ERROR_STOPPED_ON_SYMLINK as i32;
+const NO_NAME: i32 = ERROR_INVALID_NAME as i32;
+const NOT_DONE_HERE: i32 = ERROR_NOT_SUPPORTED as i32;
+/// The error for a directory where a file was asked for. Windows's own
+/// number for it is the one for what is not permitted, which says less.
+const IS_A_DIRECTORY: i32 = ERROR_DIRECTORY_NOT_SUPPORTED as i32;
+
+/// The system's errors that the shared code tells apart.
+pub const EXISTS: i32 = ERROR_ALREADY_EXISTS as i32;
+pub const NOT_A_DIRECTORY: i32 = ERROR_DIRECTORY as i32;
+/// What the system says of a directory that is to be removed as a file.
+pub const REMOVING_A_DIRECTORY: i32 = IS_A_DIRECTORY;
+
+/// The kind of reparse point that a link is.
+const LINK_KIND: u32 = IO_REPARSE_TAG_LX_SYMLINK as u32;
+/// For a new name: also in the place of a file that Windows has as
+/// read-only.
+const FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE: u32 = 0x40;
+
+/// The kinds of file in the permission bits, as Linux has them.
+const KIND_FILE: u32 = 0o100000;
+const KIND_DIRECTORY: u32 = 0o040000;
+const KIND_LINK: u32 = 0o120000;
+
+/// What `keep` asks to do with a directory it opens, and with a file,
+/// beside reading it and writing it.
+const WITH_A_DIRECTORY: u32 = FILE_LIST_DIRECTORY
+    | FILE_TRAVERSE
+    | FILE_ADD_FILE
+    | FILE_ADD_SUBDIRECTORY
+    | FILE_DELETE_CHILD
+    | FILE_READ_ATTRIBUTES
+    | FILE_WRITE_ATTRIBUTES
+    | FILE_READ_EA
+    | FILE_WRITE_EA;
+const WITH_A_FILE: u32 =
+    FILE_READ_DATA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | FILE_READ_EA | FILE_WRITE_EA;
+const TO_LOOK: u32 = FILE_READ_ATTRIBUTES | FILE_READ_EA;
+
+/// The system's error for the status `status` of one of its inner calls.
+fn error_of(status: NTSTATUS) -> i32 {
+    if status == STATUS_FILE_IS_A_DIRECTORY {
+        IS_A_DIRECTORY
+    } else {
+        unsafe { RtlNtStatusToDosError(status) as i32 }
     }
 }
 
-pub fn stat(_raw: Raw) -> Result<[u64; 6], i32> {
-    Err(NOT_YET)
+/// The file that `raw` is the number of, or the error for a number that
+/// is none.
+fn file_or(raw: Raw) -> Result<HANDLE, i32> {
+    match open_of(raw) {
+        Some(Open::File(handle)) => Ok(handle as HANDLE),
+        _ => Err(ERROR_INVALID_HANDLE as i32),
+    }
 }
 
-pub fn stat_at(_dir: Raw, _name: &core::ffi::CStr) -> Result<[u64; 6], i32> {
-    Err(NOT_YET)
+/// A handle of the system that is closed when this is dropped.
+struct Held(HANDLE);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
 }
 
-pub fn make_directory_at(_dir: Raw, _name: &core::ffi::CStr, _mode: u32) -> Result<(), i32> {
-    Err(NOT_YET)
+/// `name` as Windows takes a name: in UTF-16, and one that is refused if
+/// Windows gives it a meaning of its own.
+fn wide(name: &core::ffi::CStr) -> Result<Vec<u16>, i32> {
+    let text = name.to_str().map_err(|_| NO_NAME)?;
+    let refused = |c: char| c < ' ' || "\\/:*?\"<>|".contains(c);
+    if text.is_empty() || text.chars().any(refused) || text.ends_with(['.', ' ']) {
+        return Err(NO_NAME);
+    }
+    Ok(text.encode_utf16().collect())
 }
 
-pub fn open_at(_dir: Raw, _name: &core::ffi::CStr, _how: &How) -> Result<Owned, i32> {
-    Err(NOT_YET)
+/// Open what has the name `name`, in UTF-16, from the open `root`: a
+/// name in a directory, or a stream of a file. Never through a link of
+/// any kind: the link itself is opened. Whether it was made by this call.
+fn open_from(
+    root: HANDLE,
+    name: &[u16],
+    access: u32,
+    disposition: u32,
+    options: u32,
+) -> Result<(Held, bool), i32> {
+    let name = UNICODE_STRING {
+        Length: (name.len() * 2) as u16,
+        MaximumLength: (name.len() * 2) as u16,
+        Buffer: name.as_ptr().cast_mut(),
+    };
+    let what = OBJECT_ATTRIBUTES {
+        Length: core::mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: root,
+        ObjectName: &name,
+        // Names as they are written: case counts.
+        Attributes: 0,
+        SecurityDescriptor: null(),
+        SecurityQualityOfService: null(),
+    };
+    let mut handle: HANDLE = null_mut();
+    let mut done: IO_STATUS_BLOCK = unsafe { core::mem::zeroed() };
+    let status = unsafe {
+        NtCreateFile(
+            &mut handle,
+            access | SYNCHRONIZE,
+            &what,
+            &mut done,
+            null(),
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            disposition,
+            options | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+            null(),
+            0,
+        )
+    };
+    if status < 0 {
+        Err(error_of(status))
+    } else {
+        Ok((Held(handle), done.Information == FILE_CREATED as usize))
+    }
 }
 
-pub fn read_at(_raw: Raw, _bytes: &mut [u8], _offset: i64) -> Result<usize, i32> {
-    Err(NOT_YET)
+/// Open what has the name `name` in the directory `dir`.
+fn open_name(
+    dir: Raw,
+    name: &core::ffi::CStr,
+    access: u32,
+    disposition: u32,
+    options: u32,
+) -> Result<(Held, bool), i32> {
+    open_from(file_or(dir)?, &wide(name)?, access, disposition, options)
 }
 
-pub fn write_at(_raw: Raw, _bytes: &[u8], _offset: i64) -> Result<usize, i32> {
-    Err(NOT_YET)
+/// The attributes of the open `handle`, and what kind of reparse point it
+/// is if it is one.
+fn attributes(handle: HANDLE) -> Result<FILE_ATTRIBUTE_TAG_INFO, i32> {
+    let mut is: FILE_ATTRIBUTE_TAG_INFO = unsafe { core::mem::zeroed() };
+    let size = core::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32;
+    let asked = unsafe {
+        GetFileInformationByHandleEx(handle, FileAttributeTagInfo, (&raw mut is).cast(), size)
+    };
+    if asked == 0 {
+        Err(last_error())
+    } else {
+        Ok(is)
+    }
 }
 
-pub fn truncate(_raw: Raw, _size: i64) -> Result<(), i32> {
-    Err(NOT_YET)
+/// Is the open `handle` a reparse point: a link of some kind, or something
+/// else that stands for what it is not?
+fn is_link(handle: HANDLE) -> Result<bool, i32> {
+    Ok(attributes(handle)?.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0)
 }
 
-pub fn sync(_raw: Raw) -> Result<(), i32> {
-    Err(NOT_YET)
+/// The name of the extended attribute with the permission bits, with the
+/// zero byte behind it.
+const BITS: &[u8; 7] = b"$LXMOD\0";
+
+/// The permission bits that are kept with the open `handle`, with the
+/// kind of file in them, if there are any.
+fn kept_bits(handle: HANDLE) -> Option<u32> {
+    // What is asked for: no next entry, the length of the name, the name.
+    let mut asked = [0u32; 3];
+    let mut got = [0u32; 8];
+    let mut done: IO_STATUS_BLOCK = unsafe { core::mem::zeroed() };
+    let status = unsafe {
+        let at = asked.as_mut_ptr().cast::<u8>();
+        *at.add(4) = (BITS.len() - 1) as u8;
+        core::ptr::copy_nonoverlapping(BITS.as_ptr(), at.add(5), BITS.len());
+        NtQueryEaFile(
+            handle,
+            &mut done,
+            got.as_mut_ptr().cast(),
+            core::mem::size_of_val(&got) as u32,
+            false,
+            asked.as_ptr().cast(),
+            core::mem::size_of_val(&asked) as u32,
+            null(),
+            true,
+        )
+    };
+    if status < 0 {
+        return None;
+    }
+    // What comes back: no next entry, flags, the length of the name, the
+    // length of the value, the name, the value.
+    let bytes: [u8; 32] = unsafe { core::mem::transmute(got) };
+    let value = u16::from_le_bytes([bytes[6], bytes[7]]) as usize;
+    let at = 8 + bytes[5] as usize + 1;
+    (value == 4 && at + 4 <= bytes.len())
+        .then(|| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()))
 }
 
-pub fn list(_dir: Raw, _each: &mut dyn FnMut(&[u8], u64, u64) -> bool) -> Result<(), i32> {
-    Err(NOT_YET)
+/// Keep the permission bits `bits`, with the kind of file in them, with
+/// the open `handle`.
+fn keep_bits(handle: HANDLE, bits: u32) -> Result<(), i32> {
+    let mut set = [0u32; 5];
+    let mut done: IO_STATUS_BLOCK = unsafe { core::mem::zeroed() };
+    let status = unsafe {
+        let at = set.as_mut_ptr().cast::<u8>();
+        *at.add(5) = (BITS.len() - 1) as u8;
+        *at.add(6) = 4;
+        core::ptr::copy_nonoverlapping(BITS.as_ptr(), at.add(8), BITS.len());
+        core::ptr::copy_nonoverlapping(bits.to_le_bytes().as_ptr(), at.add(8 + BITS.len()), 4);
+        NtSetEaFile(
+            handle,
+            &mut done,
+            set.as_ptr().cast(),
+            8 + BITS.len() as u32 + 4,
+        )
+    };
+    if status < 0 {
+        Err(error_of(status))
+    } else {
+        Ok(())
+    }
 }
 
-pub fn remove_at(_dir: Raw, _name: &core::ffi::CStr, _directory: bool) -> Result<(), i32> {
-    Err(NOT_YET)
+/// The permission bits of the open `handle`, with the kind of file in
+/// them: those kept with it, or those of a file that has none.
+fn bits(handle: HANDLE, attributes: u32) -> u32 {
+    let kind = if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        KIND_DIRECTORY
+    } else {
+        KIND_FILE
+    };
+    kept_bits(handle).unwrap_or(if attributes & FILE_ATTRIBUTE_READONLY != 0 {
+        kind | 0o555
+    } else {
+        kind | 0o755
+    })
 }
 
+/// Does the open directory `handle` tell names apart that differ in case
+/// only?
+fn tells_case(handle: HANDLE) -> bool {
+    let mut is = FILE_CASE_SENSITIVE_INFORMATION { Flags: 0 };
+    let mut done: IO_STATUS_BLOCK = unsafe { core::mem::zeroed() };
+    let size = core::mem::size_of::<FILE_CASE_SENSITIVE_INFORMATION>() as u32;
+    let status = unsafe {
+        NtQueryInformationFile(
+            handle,
+            &mut done,
+            (&raw mut is).cast(),
+            size,
+            FileCaseSensitiveInformation,
+        )
+    };
+    status >= 0 && is.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR != 0
+}
+
+/// What the link that the open `handle` is says, if it is one of the
+/// kind that is made here.
+fn link_says(handle: HANDLE) -> Result<Vec<u8>, i32> {
+    // The kind, the length of what follows the first eight bytes, and
+    // then, for this kind, a version and the text.
+    let mut point = vec![0u32; 4096];
+    let mut size = 0;
+    let asked = unsafe {
+        DeviceIoControl(
+            handle,
+            FSCTL_GET_REPARSE_POINT,
+            null(),
+            0,
+            point.as_mut_ptr().cast(),
+            (point.len() * 4) as u32,
+            &mut size,
+            null_mut(),
+        )
+    };
+    if asked == 0 {
+        return Err(last_error());
+    }
+    let length = (point[1] & 0xFFFF) as usize;
+    if point[0] != LINK_KIND || length < 4 || 8 + length > size as usize {
+        return Err(ERROR_NOT_A_REPARSE_POINT as i32);
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(point.as_ptr().cast::<u8>(), 8 + length) };
+    Ok(bytes[12..].to_vec())
+}
+
+/// The directory at `path`, open, to be a tenant's ([`opened`]). It has
+/// to tell names apart that differ in case only: Linux does, and one name
+/// of a tenant must not be another name of the same file.
+pub fn open_directory(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    let open = std::fs::OpenOptions::new()
+        .access_mode(WITH_A_DIRECTORY | SYNCHRONIZE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    if open.metadata()?.is_dir() && !tells_case(open.as_raw_handle()) {
+        return Err(std::io::Error::other(format!(
+            "names that differ in case only are one name in it, and are two for a container \
+             (`fsutil.exe file setCaseSensitiveInfo \"{}\" enable` changes that)",
+            path.display()
+        )));
+    }
+    Ok(open)
+}
+
+/// The descriptor of an open directory or file.
+pub fn opened(file: std::fs::File) -> Owned {
+    use std::os::windows::io::IntoRawHandle;
+    Owned::keep(Open::File(file.into_raw_handle() as usize))
+}
+
+/// The system's time `time`, which counts tenths of microseconds from the
+/// start of 1601, in nanoseconds since the start of 1970, and back.
+const TO_1970: u64 = 11_644_473_600 * 10_000_000;
+
+/// What the open `handle` is: [`super::FILE`], [`super::DIRECTORY`],
+/// [`super::LINK`], or 0 for anything else; its size; its permission
+/// bits; when it was last changed, in nanoseconds since 1970; the number
+/// the system knows it by; and how many names it has.
+fn what(handle: HANDLE) -> Result<[u64; 6], i32> {
+    let mut is: BY_HANDLE_FILE_INFORMATION = unsafe { core::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(handle, &mut is) } == 0 {
+        return Err(last_error());
+    }
+    let size = (is.nFileSizeHigh as u64) << 32 | is.nFileSizeLow as u64;
+    let (kind, size, mode) = if is.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        match link_says(handle) {
+            Ok(says) => (super::LINK, says.len() as u64, 0o777),
+            Err(_) => (0, 0, 0),
+        }
+    } else if is.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        (
+            super::DIRECTORY,
+            0,
+            bits(handle, is.dwFileAttributes) & 0o777,
+        )
+    } else {
+        (super::FILE, size, bits(handle, is.dwFileAttributes) & 0o777)
+    };
+    let changed = (nanoseconds(&is.ftLastWriteTime) / 100).saturating_sub(TO_1970) * 100;
+    Ok([
+        kind,
+        size,
+        mode as u64,
+        changed,
+        (is.nFileIndexHigh as u64) << 32 | is.nFileIndexLow as u64,
+        is.nNumberOfLinks as u64,
+    ])
+}
+
+/// What the open `raw` is: six numbers, see [`what`].
+pub fn stat(raw: Raw) -> Result<[u64; 6], i32> {
+    what(file_or(raw)?)
+}
+
+/// What has the name `name` in the directory `dir` is. A symbolic link
+/// is itself: it is not followed.
+pub fn stat_at(dir: Raw, name: &core::ffi::CStr) -> Result<[u64; 6], i32> {
+    what(open_name(dir, name, TO_LOOK, FILE_OPEN, 0)?.0.0)
+}
+
+/// Take away what the open `handle` is the name of, at once, also while
+/// it is open elsewhere.
+fn take_away(handle: HANDLE) -> Result<(), i32> {
+    let how = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE
+            | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+            | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    };
+    let size = core::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32;
+    done(unsafe {
+        SetFileInformationByHandle(handle, FileDispositionInfoEx, (&raw const how).cast(), size)
+    })
+}
+
+fn done(result: i32) -> Result<(), i32> {
+    if result != 0 {
+        Ok(())
+    } else {
+        Err(last_error())
+    }
+}
+
+/// Make the directory `name` in the directory `dir`, with the permission
+/// bits `mode`. It tells names apart that differ in case only, as the
+/// directory it is in does; if it cannot be made to, it is not made.
+pub fn make_directory_at(dir: Raw, name: &core::ffi::CStr, mode: u32) -> Result<(), i32> {
+    let (made, _) = open_name(
+        dir,
+        name,
+        WITH_A_DIRECTORY | DELETE,
+        FILE_CREATE,
+        FILE_DIRECTORY_FILE,
+    )?;
+    if !tells_case(made.0) {
+        let tell = FILE_CASE_SENSITIVE_INFORMATION {
+            Flags: FILE_CS_FLAG_CASE_SENSITIVE_DIR,
+        };
+        let mut done: IO_STATUS_BLOCK = unsafe { core::mem::zeroed() };
+        let size = core::mem::size_of::<FILE_CASE_SENSITIVE_INFORMATION>() as u32;
+        let status = unsafe {
+            NtSetInformationFile(
+                made.0,
+                &mut done,
+                (&raw const tell).cast(),
+                size,
+                FileCaseSensitiveInformation,
+            )
+        };
+        if status < 0 || !tells_case(made.0) {
+            let _ = take_away(made.0);
+            return Err(NOT_DONE_HERE);
+        }
+    }
+    keep_bits(made.0, KIND_DIRECTORY | (mode & 0o777))
+}
+
+/// Open what has the name `name` in the directory `dir`. Never through a
+/// symbolic link, and without waiting for anything.
+pub fn open_at(dir: Raw, name: &core::ffi::CStr, how: &How) -> Result<Owned, i32> {
+    let (access, options) = if how.directory {
+        (WITH_A_DIRECTORY, FILE_DIRECTORY_FILE)
+    } else if how.write {
+        (
+            WITH_A_FILE | FILE_WRITE_DATA | FILE_APPEND_DATA,
+            FILE_NON_DIRECTORY_FILE,
+        )
+    } else {
+        (WITH_A_FILE, FILE_NON_DIRECTORY_FILE)
+    };
+    let disposition = if how.directory || !how.create {
+        FILE_OPEN
+    } else if how.exclusive {
+        FILE_CREATE
+    } else {
+        FILE_OPEN_IF
+    };
+    let (open, made) = open_name(dir, name, access, disposition, options)?;
+    if is_link(open.0)? {
+        return Err(LINK_IN_THE_WAY);
+    }
+    if made {
+        keep_bits(open.0, KIND_FILE | (how.mode & 0o777))?;
+    }
+    if how.directory && !tells_case(open.0) {
+        return Err(NOT_DONE_HERE);
+    }
+    let handle = open.0 as usize;
+    core::mem::forget(open);
+    Ok(Owned::keep(Open::File(handle)))
+}
+
+/// Where in a file a call reads or writes.
+fn place(offset: i64) -> OVERLAPPED {
+    let mut at: OVERLAPPED = unsafe { core::mem::zeroed() };
+    at.Anonymous.Anonymous.Offset = offset as u32;
+    at.Anonymous.Anonymous.OffsetHigh = (offset >> 32) as u32;
+    at
+}
+
+/// Copy bytes of the file `raw`, from its byte `offset` on, into `bytes`.
+pub fn read_at(raw: Raw, bytes: &mut [u8], offset: i64) -> Result<usize, i32> {
+    let (mut read, mut at) = (0, place(offset));
+    let len = bytes.len().min(u32::MAX as usize) as u32;
+    if unsafe { ReadFile(file_or(raw)?, bytes.as_mut_ptr(), len, &mut read, &mut at) } == 0 {
+        return match last_error() as u32 {
+            ERROR_HANDLE_EOF => Ok(0),
+            // A directory is not read so.
+            ERROR_INVALID_FUNCTION => Err(IS_A_DIRECTORY),
+            error => Err(error as i32),
+        };
+    }
+    Ok(read as usize)
+}
+
+/// What Windows says of a file that was not opened to be written is that
+/// it is not permitted: here it is a handle that is none for this.
+fn not_to_write(error: i32) -> i32 {
+    if error == ERROR_ACCESS_DENIED as i32 {
+        ERROR_INVALID_HANDLE as i32
+    } else {
+        error
+    }
+}
+
+/// Copy `bytes` into the file `raw`, from its byte `offset` on.
+pub fn write_at(raw: Raw, bytes: &[u8], offset: i64) -> Result<usize, i32> {
+    let (mut written, mut at) = (0, place(offset));
+    let len = bytes.len().min(u32::MAX as usize) as u32;
+    if unsafe { WriteFile(file_or(raw)?, bytes.as_ptr(), len, &mut written, &mut at) } == 0 {
+        return Err(not_to_write(last_error()));
+    }
+    Ok(written as usize)
+}
+
+/// Make the file `raw` `size` bytes long.
+pub fn truncate(raw: Raw, size: i64) -> Result<(), i32> {
+    let end = FILE_END_OF_FILE_INFO { EndOfFile: size };
+    let len = core::mem::size_of::<FILE_END_OF_FILE_INFO>() as u32;
+    done(unsafe {
+        SetFileInformationByHandle(
+            file_or(raw)?,
+            FileEndOfFileInfo,
+            (&raw const end).cast(),
+            len,
+        )
+    })
+    .map_err(not_to_write)
+}
+
+/// Have the system write the file `raw` to where it keeps files. Of a
+/// file that was not opened to be written there is nothing to write.
+pub fn sync(raw: Raw) -> Result<(), i32> {
+    match done(unsafe { FlushFileBuffers(file_or(raw)?) }) {
+        Err(error) if error == ERROR_ACCESS_DENIED as i32 => Ok(()),
+        other => other,
+    }
+}
+
+/// The names in the directory `dir`, from its start, but for `.` and
+/// `..`: `each` is called with a name, what it is ([`super::FILE`],
+/// [`super::DIRECTORY`], [`super::LINK`], or 0 for anything else) and the
+/// number the system knows it by, until it returns `false`. A name that
+/// is no text is left out: no call could name it.
+pub fn list(dir: Raw, each: &mut dyn FnMut(&[u8], u64, u64) -> bool) -> Result<(), i32> {
+    let dir = file_or(dir)?;
+    let mut names = vec![0u64; 8192];
+    let size = (names.len() * 8) as u32;
+    let mut class = FileIdBothDirectoryRestartInfo;
+    loop {
+        if unsafe { GetFileInformationByHandleEx(dir, class, names.as_mut_ptr().cast(), size) } == 0
+        {
+            return match last_error() as u32 {
+                ERROR_NO_MORE_FILES => Ok(()),
+                error => Err(error as i32),
+            };
+        }
+        class = FileIdBothDirectoryInfo;
+        let mut at = names.as_ptr().cast::<u8>();
+        loop {
+            let entry = unsafe { &*at.cast::<FILE_ID_BOTH_DIR_INFO>() };
+            let name = unsafe {
+                core::slice::from_raw_parts(
+                    at.add(core::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName))
+                        .cast::<u16>(),
+                    entry.FileNameLength as usize / 2,
+                )
+            };
+            // Of a reparse point, the field for the size of the extended
+            // attributes says which kind it is.
+            let kind = if entry.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                if entry.EaSize == LINK_KIND {
+                    super::LINK
+                } else {
+                    0
+                }
+            } else if entry.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                super::DIRECTORY
+            } else {
+                super::FILE
+            };
+            if let Ok(name) = String::from_utf16(name)
+                && name != "."
+                && name != ".."
+                && !each(name.as_bytes(), kind, entry.FileId as u64)
+            {
+                return Ok(());
+            }
+            if entry.NextEntryOffset == 0 {
+                break;
+            }
+            at = unsafe { at.add(entry.NextEntryOffset as usize) };
+        }
+    }
+}
+
+/// Remove what has the name `name` from the directory `dir`: a file or
+/// a link, or with `directory` an empty directory.
+pub fn remove_at(dir: Raw, name: &core::ffi::CStr, directory: bool) -> Result<(), i32> {
+    let options = if directory {
+        FILE_DIRECTORY_FILE
+    } else {
+        FILE_NON_DIRECTORY_FILE
+    };
+    take_away(open_name(dir, name, DELETE, FILE_OPEN, options)?.0.0)
+}
+
+/// Give what has the name `from` in the directory `dir` the name `to` in
+/// the directory `into`. The name itself gets the new name, link or not,
+/// and what has the new name already is replaced.
 pub fn rename_at(
-    _dir: Raw,
-    _from: &core::ffi::CStr,
-    _into: Raw,
-    _to: &core::ffi::CStr,
+    dir: Raw,
+    from: &core::ffi::CStr,
+    into: Raw,
+    to: &core::ffi::CStr,
 ) -> Result<(), i32> {
-    Err(NOT_YET)
+    let (into, to) = (file_or(into)?, wide(to)?);
+    let (moved, _) = open_name(dir, from, DELETE, FILE_OPEN, 0)?;
+    // How to rename, the directory of the new name, the length of the new
+    // name in bytes, and the name.
+    let name = core::mem::offset_of!(FILE_RENAME_INFO, FileName);
+    let size = name + to.len() * 2 + 2;
+    let mut how = vec![0u64; size.div_ceil(8)];
+    unsafe {
+        let at = how.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        (*at).Anonymous.Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS
+            | FILE_RENAME_FLAG_POSIX_SEMANTICS
+            | FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE;
+        (*at).RootDirectory = into;
+        (*at).FileNameLength = (to.len() * 2) as u32;
+        core::ptr::copy_nonoverlapping(to.as_ptr(), at.cast::<u8>().add(name).cast(), to.len());
+    }
+    done(unsafe {
+        SetFileInformationByHandle(moved.0, FileRenameInfoEx, how.as_ptr().cast(), size as u32)
+    })
 }
 
-pub fn read_link_at(_dir: Raw, _name: &core::ffi::CStr, _bytes: &mut [u8]) -> Result<usize, i32> {
-    Err(NOT_YET)
+/// Copy what the symbolic link `name` in the directory `dir` says into
+/// `bytes`. How many bytes. The link is not followed.
+pub fn read_link_at(dir: Raw, name: &core::ffi::CStr, bytes: &mut [u8]) -> Result<usize, i32> {
+    let says = link_says(open_name(dir, name, TO_LOOK, FILE_OPEN, 0)?.0.0)?;
+    let n = says.len().min(bytes.len());
+    bytes[..n].copy_from_slice(&says[..n]);
+    Ok(n)
 }
 
-pub fn make_link_at(
-    _dir: Raw,
-    _name: &core::ffi::CStr,
-    _says: &core::ffi::CStr,
-) -> Result<(), i32> {
-    Err(NOT_YET)
+/// Make the symbolic link `name` in the directory `dir`, which says
+/// `says`.
+pub fn make_link_at(dir: Raw, name: &core::ffi::CStr, says: &core::ffi::CStr) -> Result<(), i32> {
+    let says = says.to_bytes();
+    let (link, _) = open_name(
+        dir,
+        name,
+        FILE_WRITE_ATTRIBUTES | FILE_WRITE_EA | TO_LOOK | DELETE,
+        FILE_CREATE,
+        FILE_NON_DIRECTORY_FILE,
+    )?;
+    // The kind, the length of what follows the first eight bytes, a
+    // version, and the text.
+    let mut point = vec![0u32; 3 + says.len().div_ceil(4)];
+    point[0] = LINK_KIND;
+    point[1] = 4 + says.len() as u32;
+    point[2] = 2;
+    let made = unsafe {
+        core::ptr::copy_nonoverlapping(says.as_ptr(), point.as_mut_ptr().add(3).cast(), says.len());
+        let mut size = 0;
+        DeviceIoControl(
+            link.0,
+            FSCTL_SET_REPARSE_POINT,
+            point.as_ptr().cast(),
+            12 + says.len() as u32,
+            null_mut(),
+            0,
+            &mut size,
+            null_mut(),
+        )
+    };
+    let made = done(made).and_then(|()| keep_bits(link.0, KIND_LINK | 0o777));
+    if made.is_err() {
+        // No file is left where no link could be made.
+        let _ = take_away(link.0);
+    }
+    made
 }
 
-pub fn set_mode(_raw: Raw, _nine: u64) -> Result<(), i32> {
-    Err(NOT_YET)
+/// Set the nine permission bits of the open `handle` to `nine`; the
+/// others stay as they are. A link has none of its own, as on Linux.
+fn set_bits(handle: HANDLE, nine: u64) -> Result<(), i32> {
+    let is = attributes(handle)?;
+    if is.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(NOT_DONE_HERE);
+    }
+    let now = bits(handle, is.FileAttributes);
+    keep_bits(handle, (now & !0o777) | (nine & 0o777) as u32)
 }
 
-pub fn set_mode_at(_dir: Raw, _name: &core::ffi::CStr, _nine: u64) -> Result<(), i32> {
-    Err(NOT_YET)
+/// Set the nine permission bits of the open `raw` to `nine`; the others
+/// stay as they are.
+pub fn set_mode(raw: Raw, nine: u64) -> Result<(), i32> {
+    set_bits(file_or(raw)?, nine)
 }
 
-pub fn set_changed(_raw: Raw, _ns: u64) -> Result<(), i32> {
-    Err(NOT_YET)
+/// The same for what has the name `name` in the directory `dir`, which
+/// is not followed if it is a link: a link has no permission bits of its
+/// own, and the call is refused.
+pub fn set_mode_at(dir: Raw, name: &core::ffi::CStr, nine: u64) -> Result<(), i32> {
+    let access = TO_LOOK | FILE_WRITE_EA;
+    set_bits(open_name(dir, name, access, FILE_OPEN, 0)?.0.0, nine)
 }
 
-pub fn set_changed_at(_dir: Raw, _name: &core::ffi::CStr, _ns: u64) -> Result<(), i32> {
-    Err(NOT_YET)
+/// Set when the open `handle` was last changed, in nanoseconds since
+/// 1970. A time of 0 is one that stays as it is, as is the rest.
+fn set_time(handle: HANDLE, ns: u64) -> Result<(), i32> {
+    let mut is: FILE_BASIC_INFO = unsafe { core::mem::zeroed() };
+    is.LastWriteTime = (ns / 100 + TO_1970) as i64;
+    let size = core::mem::size_of::<FILE_BASIC_INFO>() as u32;
+    done(unsafe { SetFileInformationByHandle(handle, FileBasicInfo, (&raw const is).cast(), size) })
 }
 
-/// No file can be made yet, so there is none to mark.
-pub fn mark(_raw: Raw) {}
+/// Set when the open `raw` was last changed, in nanoseconds since 1970.
+pub fn set_changed(raw: Raw, ns: u64) -> Result<(), i32> {
+    set_time(file_or(raw)?, ns)
+}
+
+/// The same for what has the name `name` in the directory `dir`, which
+/// is not followed if it is a link.
+pub fn set_changed_at(dir: Raw, name: &core::ffi::CStr, ns: u64) -> Result<(), i32> {
+    let access = FILE_WRITE_ATTRIBUTES | TO_LOOK;
+    set_time(open_name(dir, name, access, FILE_OPEN, 0)?.0.0, ns)
+}
+
+/// Give the open file `raw` Windows's mark for what came from elsewhere,
+/// as a browser gives it to what it downloads: a stream of the file with
+/// the name `Zone.Identifier`, which says that it is from the Internet.
+/// Windows then asks before it runs such a file. What a tenant makes or
+/// writes in its directory gets it, since a tenant puts there what it
+/// likes and the user may open it. A directory has no such mark, and
+/// where the file system keeps none, there is none.
+pub fn mark(raw: Raw) {
+    let Ok(file) = file_or(raw) else {
+        return;
+    };
+    if !attributes(file).is_ok_and(|is| is.FileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0) {
+        return;
+    }
+    let name: Vec<u16> = ":Zone.Identifier".encode_utf16().collect();
+    let options = FILE_NON_DIRECTORY_FILE;
+    if let Ok((stream, _)) = open_from(file, &name, FILE_WRITE_DATA, FILE_OVERWRITE_IF, options) {
+        let says = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+        let mut written = 0;
+        unsafe {
+            WriteFile(
+                stream.0,
+                says.as_ptr(),
+                says.len() as u32,
+                &mut written,
+                null_mut(),
+            )
+        };
+    }
+}
