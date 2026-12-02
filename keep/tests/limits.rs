@@ -1,33 +1,16 @@
 //! How much memory and how much of a processor a tenant gets (`--memory`,
 //! `--cpus`).
 
-// Not on Windows yet: `keep` runs a program by itself there, and this
-// needs what only a container needs.
-#![cfg(unix)]
-
 mod common;
-use common::{guests, keep};
+use common::{guests, gvisor, keep};
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::OnceLock;
 use std::time::Instant;
 
-/// The container's kernel, built once.
+/// The container's kernel.
 fn kernel() -> String {
-    static KERNEL: OnceLock<String> = OnceLock::new();
-    KERNEL
-        .get_or_init(|| {
-            let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("gvisor");
-            assert!(
-                std::env::var_os("GVISOR_SRC").is_some(),
-                "GVISOR_SRC is not set: run the tests inside `nix develop`"
-            );
-            let build = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../gvisor/build.sh");
-            let status = Command::new(build).arg(&out).status().unwrap();
-            assert!(status.success(), "gvisor/build.sh failed");
-            out.join("kernel").to_str().unwrap().to_string()
-        })
-        .clone()
+    gvisor().join("kernel").to_str().unwrap().to_string()
 }
 
 fn alpine() -> String {
@@ -138,12 +121,7 @@ fn a_program_has_no_more_of_a_processor_than_its_share() {
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        let mut usage: libc::rusage = unsafe { core::mem::zeroed() };
-        let mut status = 0;
-        let pid = unsafe { libc::wait4(child.id() as i32, &mut status, 0, &mut usage) };
-        assert_eq!((pid, status), (child.id() as i32, 0));
-        let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
-        let processor = seconds(usage.ru_utime) + seconds(usage.ru_stime);
+        let processor = processor_time_of(child);
         (processor, start.elapsed().as_secs_f64())
     };
     // The tests of containers take a processor each: not while this one
@@ -166,10 +144,45 @@ fn a_program_has_no_more_of_a_processor_than_its_share() {
     );
 }
 
+/// Wait for `child`, which is to end well: the seconds of processor time
+/// it used, as the system counted them for this one child.
+#[cfg(unix)]
+fn processor_time_of(child: std::process::Child) -> f64 {
+    let mut usage: libc::rusage = unsafe { core::mem::zeroed() };
+    let mut status = 0;
+    let pid = unsafe { libc::wait4(child.id() as i32, &mut status, 0, &mut usage) };
+    assert_eq!((pid, status), (child.id() as i32, 0));
+    let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
+    seconds(usage.ru_utime) + seconds(usage.ru_stime)
+}
+
+#[cfg(windows)]
+fn processor_time_of(mut child: std::process::Child) -> f64 {
+    use std::os::windows::io::AsRawHandle;
+    unsafe extern "system" {
+        /// When the process started and ended, and its processor time in
+        /// the kernel and outside it, each in tenths of microseconds.
+        fn GetProcessTimes(
+            process: *mut core::ffi::c_void,
+            started: *mut u64,
+            ended: *mut u64,
+            inside: *mut u64,
+            outside: *mut u64,
+        ) -> i32;
+    }
+    assert!(child.wait().unwrap().success());
+    let mut times = [0u64; 4];
+    let [started, ended, inside, outside] = &mut times;
+    let asked = unsafe { GetProcessTimes(child.as_raw_handle(), started, ended, inside, outside) };
+    assert_ne!(asked, 0);
+    (times[2] + times[3]) as f64 / 1e7
+}
+
 /// One test at a time starts programs, where a test measures what its
 /// children used.
 static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[cfg(unix)]
 /// Run a script in a container with `more` options and the directory
 /// `dir` at `/work`: its exit status, and what it wrote.
 fn container(dir: &std::path::Path, more: &[&str], script: &str) -> (Option<i32>, String, String) {
@@ -191,6 +204,7 @@ fn container(dir: &std::path::Path, more: &[&str], script: &str) -> (Option<i32>
     keep(&args)
 }
 
+#[cfg(unix)]
 /// A directory with the program that takes memory, for a container.
 fn with_eats(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -206,6 +220,7 @@ fn with_eats(name: &str) -> PathBuf {
 /// far as there is room, and the container goes on: when the memory is
 /// given back, the next process has it. The same when every run is the
 /// same.
+#[cfg(unix)] // A container gets no directory on Windows yet.
 #[test]
 fn a_container_keeps_within_its_memory() {
     let dir = with_eats("limits-memory");
@@ -237,6 +252,7 @@ fn a_container_keeps_within_its_memory() {
 
 /// A limit that leaves nothing for the container beside its kernel is
 /// refused, with what the kernel takes.
+#[cfg(unix)] // A container gets no directory on Windows yet.
 #[test]
 fn a_container_needs_room_for_its_kernel() {
     let dir = with_eats("limits-small");

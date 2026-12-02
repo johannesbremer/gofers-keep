@@ -2,8 +2,9 @@
 //!
 //! So far this is what a program by itself needs (`keep PROGRAM`): memory,
 //! code memory, faults, the standard streams, the clocks and random bytes.
-//! What only a container needs is at the end of the file and refuses:
-//! files, sockets, the terminal, signals, and a share of a processor.
+//! Of what a container needs beyond that, sockets and a share of a
+//! processor are here too. What is at the end of the file refuses: files,
+//! the terminal, signals.
 //!
 //! Memory. Windows gives memory in a way of its own. Address space is
 //! reserved as a placeholder, which can be split into smaller ones, and a
@@ -22,13 +23,15 @@ use core::ptr::{null, null_mut};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use windows_sys::Win32::Foundation::{
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE_FLAG_INHERIT, SetHandleInformation,
+};
+use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BROKEN_PIPE, ERROR_CALL_NOT_IMPLEMENTED,
     ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_NO_DATA,
     ERROR_NOT_ENOUGH_MEMORY, ERROR_OUTOFMEMORY, ERROR_PATH_NOT_FOUND, EXCEPTION_ACCESS_VIOLATION,
     EXCEPTION_ILLEGAL_INSTRUCTION, EXCEPTION_IN_PAGE_ERROR, FILETIME, GetLastError, HANDLE,
     INVALID_HANDLE_VALUE, SetLastError, WAIT_OBJECT_0,
 };
-use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
 use windows_sys::Win32::Networking::WinSock::{
     AF_INET, FIONBIO, INVALID_SOCKET, POLLERR, POLLHUP, POLLNVAL, POLLRDNORM, POLLWRNORM, SD_SEND,
     SO_ERROR, SOCK_DGRAM, SOCK_STREAM, SOCKADDR_IN, SOCKET, SOL_SOCKET, WSA_FLAG_NO_HANDLE_INHERIT,
@@ -63,7 +66,8 @@ use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerf
 use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 use windows_sys::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessTimes, TerminateProcess, WaitForSingleObject,
+    GetCurrentProcess, GetCurrentThread, GetProcessTimes, ResumeThread, SuspendThread,
+    TerminateProcess, WaitForSingleObject,
 };
 
 /* Memory */
@@ -1117,13 +1121,49 @@ pub const SIZE_CHANGED: i32 = 28;
 /// interrupt key ends `keep`, as it ends a program that does not ask.
 pub fn on_signals(_f: extern "C" fn(i32)) {}
 
-/// A share of a processor is not kept on Windows yet: `keep` ends
-/// rather than run a tenant without the limit it was to have.
-pub fn on_processor_time(_micros: i32, _f: extern "C" fn(i32)) {
-    end(
-        2,
-        b"keep: a share of a processor is not kept on Windows yet\n",
-    );
+/// From now on `f` is called each time this process has used `micros`
+/// microseconds of processor time, whatever code used it, with the thread
+/// that called this stopped where that finds it: the thread that runs the
+/// tenant. Windows has no timer that interrupts a thread. Another thread
+/// looks at the processor time twice in every `micros` microseconds that
+/// pass, and when that much more was used it stops the first thread,
+/// calls `f`, and lets the thread go on. So `f` makes only calls that may
+/// be made while another thread is stopped anywhere: none that takes
+/// memory or a lock.
+pub fn on_processor_time(micros: i32, f: extern "C" fn(i32)) {
+    let mut thread = null_mut();
+    let same = unsafe {
+        DuplicateHandle(
+            process(),
+            GetCurrentThread(),
+            process(),
+            &mut thread,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    if same == 0 {
+        // Rather no tenant than one without the limit it was to have.
+        end(2, b"keep: no share of a processor can be kept\n");
+    }
+    let thread = thread as usize;
+    let every = micros.max(1) as u64 * 1000;
+    std::thread::spawn(move || {
+        let mut then = processor_time();
+        loop {
+            sleep(every / 2);
+            let now = processor_time();
+            if now.saturating_sub(then) >= every {
+                then = now;
+                unsafe {
+                    SuspendThread(thread as HANDLE);
+                    f(0);
+                    ResumeThread(thread as HANDLE);
+                }
+            }
+        }
+    });
 }
 
 /// A socket of this machine alone that takes connections, and a
