@@ -90,7 +90,7 @@ jobs:
         run: nix develop --command tools/ci.sh keep
 
   guests:
-    name: Guest programs
+    name: Guest programs, kernel and images
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -102,17 +102,27 @@ jobs:
         with:
           primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.nix', 'flake.lock') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
-      - name: Build the guest programs
-        run: nix develop --command guest/build.sh guests
+      # What a system without the pinned environment cannot build or
+      # fetch, and what is the same on every system: arm64 Linux programs,
+      # the container's kernel, and the three images of the tests.
+      - name: Build the guest programs and the container's kernel, and take the images
+        run: |
+          mkdir -p handed/gvisor handed/images
+          nix develop --command guest/build.sh handed/guests
+          nix develop --command gvisor/build.sh gvisor-built
+          cp gvisor-built/kernel gvisor-built/sentry handed/gvisor/
+          nix develop --command sh -c 'cp "$IMAGE_HELLO_WORLD" handed/images/hello-world.tar &&
+            cp "$IMAGE_ALPINE" handed/images/alpine.tar &&
+            cp "$IMAGE_BUSYBOX" handed/images/busybox.tar'
       # Go's caches are in hidden directories there, and are left out.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: guests
-          path: guests
+          name: handed
+          path: handed
           retention-days: 7
 
   windows:
-    name: Tests on Windows (programs)
+    name: Tests on Windows
     needs: guests
     runs-on: windows-11-arm
     timeout-minutes: 60
@@ -127,11 +137,15 @@ jobs:
         run: rustup toolchain install && rustc --version
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: guests
-          path: guests
-      - name: Build keep and run the programs
+          name: handed
+          path: handed
+      - name: Build keep, run the programs and start the containers
         env:
-          KEEP_GUESTS: ${{ github.workspace }}/guests
+          KEEP_GUESTS: ${{ github.workspace }}/handed/guests
+          KEEP_GVISOR: ${{ github.workspace }}/handed/gvisor
+          IMAGE_HELLO_WORLD: ${{ github.workspace }}/handed/images/hello-world.tar
+          IMAGE_ALPINE: ${{ github.workspace }}/handed/images/alpine.tar
+          IMAGE_BUSYBOX: ${{ github.workspace }}/handed/images/busybox.tar
         run: tools/ci.sh keep
 
   machine:

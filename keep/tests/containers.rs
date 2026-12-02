@@ -5,38 +5,10 @@
 //! from Docker's registry, unchanged and pinned by digest in `flake.nix`;
 //! one is made here from the guest programs.
 
-// Not on Windows yet: `keep` runs a program by itself there, and this
-// needs what only a container needs.
-#![cfg(unix)]
-
 mod common;
-use common::{guests, keep, keep_with_input};
+use common::{guests, gvisor, keep, keep_with_input, make_image};
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::OnceLock;
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
-}
-
-/// Build gVisor once and give the directory with `kernel`, the container's
-/// kernel, and `sentry`, gVisor's own program.
-fn gvisor() -> &'static PathBuf {
-    static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("gvisor");
-        assert!(
-            std::env::var_os("GVISOR_SRC").is_some(),
-            "GVISOR_SRC is not set: run the tests inside `nix develop`"
-        );
-        let status = Command::new(root().join("gvisor/build.sh"))
-            .arg(&out)
-            .status()
-            .unwrap();
-        assert!(status.success(), "gvisor/build.sh failed");
-        out
-    })
-}
 
 /// An image from Docker's registry, by the name of the variable that
 /// `nix develop` sets to its file.
@@ -58,7 +30,7 @@ fn guest_image() -> &'static String {
             std::fs::copy(entry.path(), bin.join(entry.file_name())).unwrap();
         }
         let image = dir.join("guests.tar");
-        let status = Command::new(root().join("tools/make_image.py"))
+        let status = make_image()
             .arg(&image)
             .arg(dir.join("root"))
             .args(["--cmd", "/bin/mhello", "one", "two", "--env", "PATH=/bin"])
@@ -107,6 +79,7 @@ fn a_process_that_writes_code_anew_runs_the_new_code() {
 /// away, and empties a directory before it puts something into it. And
 /// the files are as old as the image says, and a file with two names is
 /// one file.
+#[cfg(unix)] // The test makes a symbolic link, which takes a right on Windows.
 #[test]
 fn a_later_layer_changes_what_is_below() {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("layers");
@@ -135,7 +108,7 @@ fn a_later_layer_changes_what_is_below() {
     put("b/data/opq/new", "new\n");
     put("b/data/link", "no link now\n");
     let image = dir.join("layers.tar");
-    let status = Command::new(root().join("tools/make_image.py"))
+    let status = make_image()
         .arg(&image)
         .arg(dir.join("a"))
         .arg("--layer")
@@ -369,7 +342,7 @@ fn a_container_has_an_entry_point() {
         std::fs::copy(guests().join("pages64").join(name), bin.join(name)).unwrap();
     }
     let image = dir.join("entry.tar");
-    let status = Command::new(root().join("tools/make_image.py"))
+    let status = make_image()
         .arg(&image)
         .arg(dir.join("root"))
         .args(["--entrypoint", "/bin/goargs", "first"])

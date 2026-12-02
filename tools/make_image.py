@@ -35,10 +35,11 @@ def add(tar: tarfile.TarFile, name: str, data: bytes, mode: int = 0o644) -> None
 TIME = 1_000_000_000
 
 
-def layer_of(directory: pathlib.Path) -> bytes:
+def layer_of(directory: pathlib.Path, programs: bool = False) -> bytes:
     """The directory's files as a layer: a tar archive, in sorted order. A
     file with several names is stored once, and its other names are hard
-    links to the first."""
+    links to the first. A file is a program if the system says so, or,
+    with `programs`, in any case: Windows does not say."""
     out = io.BytesIO()
     first: dict[tuple[int, int], str] = {}
     with tarfile.open(fileobj=out, mode="w", format=tarfile.PAX_FORMAT) as tar:
@@ -65,7 +66,8 @@ def layer_of(directory: pathlib.Path) -> bytes:
                 first[(path.stat().st_dev, path.stat().st_ino)] = name
                 data = path.read_bytes()
                 info.size = len(data)
-                info.mode = 0o755 if path.stat().st_mode & 0o111 else 0o644
+                program = programs or path.stat().st_mode & 0o111
+                info.mode = 0o755 if program else 0o644
                 tar.addfile(info, io.BytesIO(data))
     return out.getvalue()
 
@@ -87,11 +89,13 @@ def main() -> None:
     parser.add_argument("--workdir", default="")
     parser.add_argument("--user", default="")
     parser.add_argument("--over", default="")
+    parser.add_argument("--programs", action="store_true",
+                        help="every file is a program, whatever the system says")
     parser.add_argument("--layer", action="append", default=[], type=pathlib.Path)
     args = parser.parse_args()
 
     layers = layers_of(args.over) if args.over else []
-    layers += [layer_of(d) for d in [args.directory, *args.layer]]
+    layers += [layer_of(d, args.programs) for d in [args.directory, *args.layer]]
     digests = [hashlib.sha256(layer).hexdigest() for layer in layers]
     config = json.dumps({
         "architecture": "arm64",

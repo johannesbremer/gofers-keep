@@ -36,6 +36,44 @@ pub fn guests() -> &'static PathBuf {
     })
 }
 
+/// The directory with `kernel`, the container's kernel, and `sentry`,
+/// gVisor's own program: built once, or built elsewhere where there is
+/// nothing to build it with (CI on Windows), as `KEEP_GVISOR` says.
+pub fn gvisor() -> &'static PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        if let Some(built) = std::env::var_os("KEEP_GVISOR") {
+            return PathBuf::from(built);
+        }
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("gvisor");
+        assert!(
+            std::env::var_os("GVISOR_SRC").is_some(),
+            "GVISOR_SRC is not set: run the tests inside `nix develop`"
+        );
+        let status = Command::new(root.join("gvisor/build.sh"))
+            .arg(&out)
+            .status()
+            .unwrap();
+        assert!(status.success(), "gvisor/build.sh failed");
+        out
+    })
+}
+
+/// `tools/make_image.py`, to be given its arguments. Windows does not run
+/// a script by its first line, and does not say which file is a program:
+/// there every file of the image is one.
+pub fn make_image() -> Command {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tools/make_image.py");
+    if cfg!(windows) {
+        let mut python = Command::new("python");
+        python.arg(script).arg("--programs");
+        python
+    } else {
+        Command::new(script)
+    }
+}
+
 pub fn run(name: &str) -> (Option<i32>, String, String) {
     keep(&[guests().join(name).to_str().unwrap()])
 }
