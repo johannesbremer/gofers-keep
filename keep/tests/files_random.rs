@@ -4,8 +4,8 @@
 //! directory changes. The calls of `tests/files.rs` are chosen; these are
 //! not, and there are many of them.
 
-// Not on Windows yet: this needs what `keep` does not do there so far
-// (a directory of the host, the way in for a second command, a terminal).
+// Not on Windows yet: the test makes and takes away what it needs with
+// calls of Unix.
 #![cfg(unix)]
 
 mod tenant;

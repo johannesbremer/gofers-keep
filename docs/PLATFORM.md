@@ -794,7 +794,7 @@ Each step ends with a test in the repository, and none needs the next.
        is asked for) and pages of 4 KiB or 16 KiB. Not tried: a kernel
        that forbids memory that runs from a memory file.
    - Done in part: `keep` on arm64 Windows (2026-12-02). Programs run
-     there and containers start: 57 tests pass in CI (`windows-11-arm`,
+     there and containers start: 63 tests pass in CI (`windows-11-arm`,
      the debug build), among them Docker's hello-world, Alpine and
      BusyBox, a container that reaches a server and one whose port is
      published, and the limits on memory and on processor time. It has
@@ -828,14 +828,36 @@ Each step ends with a test in the repository, and none needs the next.
        thread. A second thread looks at the processor time, and stops
        the thread that runs the tenant while the account says it has to
        wait.
+     - A directory of the host for a container (`--volume`). Linux asks
+       things of files that NTFS answers in another way or not at all.
+       Decided with the user (2026-12-02): `keep` does what the Windows
+       Subsystem for Linux does, so that the two agree about a
+       directory.
+       - Permission bits are kept with the file, in its extended
+         attribute `$LXMOD`. A file without them is one that everyone
+         may read and run.
+       - A symbolic link is a reparse point of the kind `LX_SYMLINK`,
+         which takes no right to make. Windows does not follow it, and
+         neither does `keep`: whatever is a reparse point is never
+         opened.
+       - The directory has to tell names apart that differ in case
+         only, and is refused until it does; a directory made in it
+         does too. Characters that Windows gives a meaning of its own in
+         a name are refused, and a dot or a space at the end.
+       - Everything is opened from an open directory by one name, by
+         the system's inner call (`NtCreateFile` with a root
+         directory): Windows's ordinary calls take paths only.
+       - What a tenant makes or writes gets Windows's mark for what
+         came from elsewhere (`Zone.Identifier`).
+       - Found by the runs: the call for a new name refuses a
+         structure that is shorter than its fixed part, which a name of
+         one letter made it.
      - Not on Windows yet, each refused with an error and nothing done:
-       - A directory of the host for a container (`--volume`). Linux
-         asks things of files that NTFS answers in another way or not at
-         all (permission bits, symbolic links without a right, names
-         that differ in case only, characters in names): what `keep`
-         does there is to be decided first.
        - The way in for a second command (`keep exec`, `keep ps`). A
          container starts without one.
+       - Not tried there: the file calls at random
+         (`tests/files_random.rs`), and a directory with symbolic links
+         that were made outside the container.
        - A terminal of the container's own, and signals: the interrupt
          key ends `keep`.
        - The name servers of this machine: a container has those that
