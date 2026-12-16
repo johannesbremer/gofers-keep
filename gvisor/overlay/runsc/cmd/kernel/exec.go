@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -129,7 +130,27 @@ func (c *container) commands(poll *poller, handle uint32) {
 
 // command runs the command that comes in on conn, until it is over.
 func (c *container) command(conn *socket) {
-	defer conn.Close()
+	// keep exec has the last word. A connection that is closed while
+	// something it sent is unread is broken off on Windows, and what was
+	// on its way to keep exec is lost with it: the command's status. So
+	// this end says that it sends no more, and closes when keep exec has
+	// closed its own, or has not for ten seconds.
+	var received chan struct{}
+	defer func() {
+		conn.CloseWrite()
+		if received == nil {
+			received = make(chan struct{})
+			go func() {
+				defer close(received)
+				io.Copy(io.Discard, conn)
+			}()
+		}
+		select {
+		case <-received:
+		case <-time.After(10 * time.Second):
+		}
+		conn.Close()
+	}()
 	// Whoever only looks whether the container is there says nothing.
 	kind, body, err := receive(conn)
 	if err != nil || kind != msgStart {
@@ -263,7 +284,9 @@ func (c *container) command(conn *socket) {
 			closeInput()
 		}
 	}()
+	received = make(chan struct{})
 	go func() {
+		defer close(received)
 		defer close(inputs)
 		for {
 			kind, body, err := receive(conn)
