@@ -5,12 +5,18 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
 
-/// `keep` at a terminal: a pseudo-terminal of Unix.
+/// `keep` at a terminal: a pseudo-terminal of Unix, or a pseudo-console
+/// of Windows.
 #[cfg(unix)]
 mod terminal;
 #[cfg(unix)]
 #[allow(unused_imports)]
 pub use terminal::*;
+#[cfg(windows)]
+mod console;
+#[cfg(windows)]
+#[allow(unused_imports)]
+pub use console::*;
 
 /// Build the guest programs once and give the directory they are in.
 pub fn guests() -> &'static PathBuf {

@@ -6,9 +6,10 @@
 //! there and sees the screen by reading there.
 
 mod common;
+use common::AtTerminal;
 use common::ask_to_end;
 #[cfg(unix)]
-use common::{AtTerminal, handles_lines, window};
+use common::{handles_lines, window};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::process::{Child, Command, Stdio};
@@ -87,6 +88,38 @@ fn a_container_at_a_terminal_has_a_terminal() {
     t.type_keys("exit 7\r");
     assert_eq!(t.end(), Some(7));
     assert!(handles_lines(&t.replica));
+}
+
+/// The same at a console of Windows: the keys are the container's, its
+/// terminal has the size of the console's window and follows it, the
+/// interrupt key interrupts the command in the foreground and not the
+/// shell, and the container ends as its shell does. Windows shows the
+/// screen in its own way: words are looked for, not lines.
+#[cfg(windows)]
+#[test]
+fn a_container_at_a_console_has_a_terminal() {
+    let kernel = kernel();
+    let mut t = AtTerminal::start(&["run", "--kernel", &kernel, &alpine()], 30, 100);
+    t.until("# ");
+    t.type_keys("tty; stty size; echo sum-$((6 * 7)); echo $TERM\r");
+    let seen = t.until("xterm");
+    for word in ["/dev/pts/0", "30 100", "sum-42"] {
+        assert!(seen.contains(word), "no {word} in {seen:?}");
+    }
+    // The window gets another size.
+    t.resize(40, 120);
+    std::thread::sleep(Duration::from_millis(500));
+    t.type_keys("stty size\r");
+    t.until("40 120");
+    // The interrupt key ends the sleep, and the shell goes on.
+    t.type_keys("sleep 1000\r");
+    t.until("sleep 1000");
+    std::thread::sleep(Duration::from_millis(500));
+    t.type_keys("\x03");
+    t.type_keys("echo went-$((5 + 4))-on\r");
+    t.until("went-9-on");
+    t.type_keys("exit 5\r");
+    assert_eq!(t.end(), Some(5));
 }
 
 /// `keep` with pipes, to send it signals: the child, and what it has

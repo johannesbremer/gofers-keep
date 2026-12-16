@@ -2,8 +2,9 @@
 //! by which containers are found (`--name`, `keep ps`).
 
 mod common;
+use common::AtTerminal;
 #[cfg(unix)]
-use common::{AtTerminal, handles_lines, window};
+use common::{handles_lines, window};
 use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
@@ -313,6 +314,38 @@ fn a_second_command_at_a_terminal_has_one() {
     t.type_keys("exit 5\r");
     assert_eq!(t.end(), Some(5));
     assert!(handles_lines(&t.replica));
+    // The first command had no terminal and has none.
+    first.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+    assert_eq!(first.wait().unwrap().code(), Some(0));
+}
+
+/// The same at a console of Windows, where words are looked for and not
+/// lines.
+#[cfg(windows)]
+#[test]
+fn a_second_command_at_a_console_has_a_terminal() {
+    let dir = sockets("exec-terminal");
+    let mut first = container(&dir, &["--name", "shell"], "echo started; read line");
+    let env = [("KEEP_DIR", dir.to_str().unwrap())];
+    let mut t = AtTerminal::start_with(&["exec", "shell", "sh"], &env, 33, 111);
+    t.until("# ");
+    t.type_keys("tty; stty size; echo $TERM\r");
+    let seen = t.until("xterm");
+    for word in ["/dev/pts/0", "33 111"] {
+        assert!(seen.contains(word), "no {word} in {seen:?}");
+    }
+    t.resize(40, 120);
+    std::thread::sleep(Duration::from_millis(500));
+    t.type_keys("stty size\r");
+    t.until("40 120");
+    t.type_keys("sleep 1000\r");
+    t.until("sleep 1000");
+    std::thread::sleep(Duration::from_millis(500));
+    t.type_keys("\x03");
+    t.type_keys("echo went-$((5 + 4))-on\r");
+    t.until("went-9-on");
+    t.type_keys("exit 5\r");
+    assert_eq!(t.end(), Some(5));
     // The first command had no terminal and has none.
     first.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
     assert_eq!(first.wait().unwrap().code(), Some(0));
