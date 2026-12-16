@@ -794,11 +794,13 @@ Each step ends with a test in the repository, and none needs the next.
      - Limits on Linux: an address space of 48 bits (below 2^40 nothing
        is asked for) and pages of 4 KiB or 16 KiB. Not tried: a kernel
        that forbids memory that runs from a memory file.
-   - Done in part: `keep` on arm64 Windows (2026-12-02). Programs run
-     there and containers start: 63 tests pass in CI (`windows-11-arm`,
-     the debug build), among them Docker's hello-world, Alpine and
-     BusyBox, a container that reaches a server and one whose port is
-     published, and the limits on memory and on processor time. It has
+   - Done: `keep` on arm64 Windows (2026-12-02, and what was left on
+     2026-12-16). Programs run there and containers start: 75 tests pass
+     in CI (`windows-11-arm`, the debug build), among them Docker's
+     hello-world, Alpine and BusyBox, a container that reaches a server
+     and one whose port is published, the limits on memory and on
+     processor time, second commands, and a container at a console; and
+     the 68 images that many people run, in the optimised build. It has
      run on no other Windows machine.
      - `os/windows.rs` shares nothing with `unix.rs`. The few types that
        the calls of every system take and give are in `os/mod.rs` now.
