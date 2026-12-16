@@ -131,6 +131,30 @@ fn a_container_at_a_console_has_a_terminal() {
     assert_eq!(t.end(), Some(5));
 }
 
+/// The interrupt key ends a program that does not read what is typed to
+/// it, also when a line was typed to it before, and when the key comes in
+/// one piece with what follows it. The line is dropped, as Linux drops
+/// what was typed and not read when a key sends a signal.
+#[test]
+fn the_interrupt_key_does_not_wait_for_what_was_typed_before() {
+    let kernel = kernel();
+    let mut t = AtTerminal::start(&["run", "--kernel", &kernel, &alpine()], 30, 100);
+    t.until("#");
+    // The shell has asked where the cursor is; see the test of a console.
+    std::thread::sleep(Duration::from_millis(500));
+    t.type_keys("sleep 1000\r");
+    t.until("sleep 1000");
+    std::thread::sleep(Duration::from_millis(500));
+    t.type_keys("echo typed-$((2 + 3))-ahead\r");
+    t.until("ahead");
+    std::thread::sleep(Duration::from_millis(500));
+    t.type_keys("\x03echo went-$((5 + 4))-on\r");
+    let seen = t.until("went-9-on");
+    assert!(!seen.contains("typed-5-ahead"), "{seen:?}");
+    t.type_keys("exit 6\r");
+    assert_eq!(t.end(), Some(6));
+}
+
 /// What is typed at a console of Windows reaches the container, byte for
 /// byte, and nothing else does when nothing was asked. A container that
 /// asks the terminal where its cursor is gets the console's answer, and

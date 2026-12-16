@@ -57,3 +57,62 @@ func SetWindowSize(fd *vfs.FileDescription, rows, cols uint16) bool {
 	}
 	return true
 }
+
+// signalsNow is called with what has come for the queue q of l, before it
+// waits there. If q takes what is typed, and the terminal turns keys into
+// signals (ISIG), each such key in b sends its signal to the processes in
+// the foreground now, and what was typed before it and is not read yet is
+// dropped (unless NOFLSH): what Linux does when a key comes
+// (n_tty_receive_signal_char). The result is b from behind the last such
+// key, or all of b.
+//
+// gVisor looks at a key when it moves from the queue's waiting bytes to the
+// ones that can be read, and moves none while a line waits to be read. So
+// the interrupt key did nothing while a program that does not read, the one
+// to be interrupted, had a line typed to it; nor when the key came in one
+// piece with a line before it.
+//
+// +checklocksread:l.termiosMu
+// +checklocks:q.mu
+func (q *queue) signalsNow(l *lineDiscipline, b []byte) []byte {
+	if q != &l.inQueue || !l.termios.LEnabled(linux.ISIG) {
+		return b
+	}
+	keys := [...]struct {
+		key    byte
+		signal linux.Signal
+	}{
+		{l.termios.ControlCharacters[linux.VINTR], linux.SIGINT},
+		{l.termios.ControlCharacters[linux.VQUIT], linux.SIGQUIT},
+		{l.termios.ControlCharacters[linux.VSUSP], linux.SIGTSTP},
+	}
+	var kept []byte
+	from := 0
+	for i, c := range b {
+		// 0 is a key that is turned off.
+		if c == 0 {
+			continue
+		}
+		for _, k := range keys {
+			if c != k.key {
+				continue
+			}
+			l.terminal.replicaKTTY.SignalForegroundProcessGroup(kernel.SignalInfoPriv(k.signal))
+			if l.termios.LEnabled(linux.NOFLSH) {
+				kept = append(kept, b[from:i]...)
+			} else {
+				kept = nil
+				q.readBuf = nil
+				q.readable = false
+				q.waitBuf = nil
+				q.waitBufLen = 0
+			}
+			from = i + 1
+			break
+		}
+	}
+	if from == 0 {
+		return b
+	}
+	return append(kept, b[from:]...)
+}

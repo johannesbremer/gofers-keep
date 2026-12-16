@@ -788,8 +788,9 @@ Each step ends with a test in the repository, and none needs the next.
      - The pinned environment has arm64 Linux, without Lean and Aeneas:
        the proofs are checked on a Mac, and they are not about the
        system. Not done on Linux: the tests of the nucleus and the
-       checker's model, which ask Lean; the optimised build; the popular
-       images (`tools/images.py`); speed.
+       checker's model, which ask Lean; speed. The popular images run
+       there in CI since 2026-12-16, in the optimised build, with the
+       runner's own Rust (docs/IMAGES.md).
      - Limits on Linux: an address space of 48 bits (below 2^40 nothing
        is asked for) and pages of 4 KiB or 16 KiB. Not tried: a kernel
        that forbids memory that runs from a memory file.
@@ -852,17 +853,81 @@ Each step ends with a test in the repository, and none needs the next.
        - Found by the runs: the call for a new name refuses a
          structure that is shorter than its fixed part, which a name of
          one letter made it.
-     - Not on Windows yet, each refused with an error and nothing done:
-       - The way in for a second command (`keep exec`, `keep ps`). A
-         container starts without one.
+     - The way in for a second command (`keep exec`, `keep ps`;
+       2026-12-16). Windows has sockets with a file's name too
+       (`AF_UNIX`, of Winsock). They lie in `%LOCALAPPDATA%\keep`, or
+       where `KEEP_DIR` says: a directory that `keep` makes for the user
+       alone, and refuses if anyone else may write to it. Where Unix
+       asks for the directory's mode and owner, Windows is asked for its
+       owner and its list of rights, in which only the user, the system
+       and the administrators may stand. A name's lock is a file that
+       nobody else may open while it is open, and that goes with its
+       last handle. A socket's file does not go by itself; `keep` takes
+       it away when it ends, and the next `keep` takes away those whose
+       lock nobody holds (`os/windows_control.rs`).
+     - Signals (2026-12-16). Windows has none. What the console tells
+       every program at it counts as one: the interrupt key as SIGINT,
+       the break key as SIGTERM, a window that is closed, a user who
+       logs off and a machine that shuts down as SIGHUP, after which
+       Windows gives a program five seconds. A window that changes its
+       size comes with the keys, and is SIGWINCH.
+     - A terminal of the container's own (2026-12-16). The console is
+       asked to pass on every key as it is and to take the container's
+       sequences as a terminal does, in UTF-8, and gets its settings
+       back when `keep` ends. The keys are read as the console's own
+       records of what happened and not as bytes: a read of bytes waits
+       for a key after the window has changed its size.
+     - The name servers of this machine, as Windows's own list says
+       them.
+     - The optimised build and the popular images run there in CI
+       (docs/IMAGES.md).
+     - Found by the runs on Windows, since nothing of this could be
+       tried on the Mac:
+       - What the system says about who the user is has addresses in
+         it that point into itself. It was moved, and then pointed
+         nowhere: every `keep run` ended with "the system does not say
+         who you are". It stays where the system wrote it.
+       - Rust's `std::process::exit` is the system's end of a process
+         there and makes none of the calls registered for the end, where
+         on Unix it is the C library's and makes them. `keep` left its
+         socket's file behind and the console's settings as the
+         container had them. It ends through the C library's now
+         (`os::exit`).
+       - A console answers a program that asks where the cursor is, as
+         a terminal does, and the pseudo-terminal of the Unix tests
+         does not. BusyBox's shell asks after every prompt, and its
+         reader of keys takes the answer for row 1 and column 5, where
+         the first prompt of a cleared screen ends, for the start of
+         another key: it drops the answer with whatever is typed in the
+         next 50 ms. The tests typed that fast. A test has a container
+         read its terminal raw and say what came
+         (`a_console_gives_a_container_what_was_typed`): the keys, and
+         after a question the answer and the keys.
+       - A console does not send the spaces that end a line: a prompt
+         is `/ #` there.
+       - The interrupt key did nothing while a line that was typed
+         waited to be read, on every system: gVisor looks at a key when
+         the process comes to read it, and a program that is to be
+         interrupted does not read. The console's answer about the
+         cursor was such a line once, when it came after the shell had
+         started a command. Keys that send a signal send it when they
+         come now, and what was typed before them and is not read is
+         dropped, as on Linux: a patch of ours for gVisor
+         (`terminal-signal-keys-at-once.patch`) calls `signalsNow` in
+         `overlay/pkg/sentry/fsimpl/devpts/keep.go`, and the test is
+         `the_interrupt_key_does_not_wait_for_what_was_typed_before`.
+     - The tests at a console (`tests/common/console.rs`) start `keep`
+       at a pseudo-console (`CreatePseudoConsole`), type into its one
+       pipe and read its other, without the sequences, and look for
+       words where the Unix tests look for lines. To ask `keep` to end,
+       a test sends its process group the break event.
+     - Not on Windows yet:
        - Not tried there: the file calls at random
-         (`tests/files_random.rs`), and a directory with symbolic links
-         that were made outside the container.
-       - A terminal of the container's own, and signals: the interrupt
-         key ends `keep`.
-       - The name servers of this machine: a container has those that
-         `--dns` gives it.
-       - The optimised build, the popular images, speed.
+         (`tests/files_random.rs`), a directory with symbolic links
+         that were made outside the container, and the two tests that
+         play a hostile container to `keep exec` over a socket of
+         Unix.
+       - Speed is not measured there.
      - CI: there is no Nix on Windows. Rust is the runner's, with the
        toolchain of `rust-toolchain.toml`; what is the same on every
        system, the guest programs, the container's kernel and the images

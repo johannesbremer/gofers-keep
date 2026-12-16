@@ -1,0 +1,26 @@
+--- a/pkg/sentry/fsimpl/devpts/queue.go	2026-12-16 23:58:42
++++ b/pkg/sentry/fsimpl/devpts/queue.go	2026-12-16 23:58:42
+@@ -211,7 +211,11 @@
+ 		if err != nil {
+ 			return 0, err
+ 		}
+-		q.waitBufAppend(buf) // +checklocksignore
++		// gofers-keep: a key that sends a signal sends it when it comes,
++		// as on Linux, and not when the process has read what came
++		// before it.
++		buf = q.signalsNow(l, buf) // +checklocksignore
++		q.waitBufAppend(buf)       // +checklocksignore
+ 
+ 		return n, nil
+ 	}))
+@@ -237,7 +241,9 @@
+ 	q.mu.Lock()
+ 	defer q.mu.Unlock()
+ 
+-	// Write to the wait buffer.
++	// Write to the wait buffer. gofers-keep: without the keys that send a
++	// signal, which send it now.
++	b = q.signalsNow(l, b)
+ 	q.waitBufAppend(b)
+ 	_, notifyEcho := q.pushWaitBufLocked(l)
+ 	return notifyEcho

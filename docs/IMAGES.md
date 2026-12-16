@@ -1,81 +1,126 @@
 # Images that many people run
 
-What `keep` does with thirty-seven of Docker's own official images, unchanged, each
-pinned by its digest in `tools/images.json`. `tools/images.py`
-starts each one, has it do what it is for, and prints the table below.
-Nothing in it reaches out: a container has no network, or one port of
-this machine's loopback.
+What `keep` does with sixty-eight of Docker's own official images,
+unchanged, each pinned by its digest in `tools/images.json`.
+`tools/images.py` starts each one, has it do what it is for, and prints
+the table below. Nothing in it reaches out: a container has no network,
+or one port of this machine's loopback.
+
+GitHub runs the same on every push, on an Apple Silicon Mac, on arm64
+Linux and on arm64 Windows (`tools/ci.sh images`, the job "Images that
+many people run"), and each run's table is on its page. There the images
+come from the registry by their digests, without Nix
+(`tools/fetch_image.py`, which checks every layer against the digest and
+writes the same file).
 
 The times are from one run on an Apple M-series MacBook, release build,
-on 2026-11-30, with nothing else running. A time for a command includes
+on 2026-12-16, with nothing else running. A time for a command includes
 starting `keep`, reading the index of the image and starting the
 container's kernel. A time for a server that is asked something while
 it runs does not.
 
 | Image | What it did | Seconds |
 |---|---|---|
-| `ubuntu:24.04` | a shell script | 0.23 |
-| `debian:bookworm-slim` | a shell script that lists the packages | 0.24 |
-| `nginx:stable` | start, until it answers on its port | 0.48 |
+| `ubuntu:24.04` | a shell script | 0.15 |
+| `debian:bookworm-slim` | a shell script that lists the packages | 0.13 |
+| `nginx:stable` | start, until it answers on its port | 0.41 |
 | `nginx:stable` | 100 requests for its page, one after another | 0.21 |
-| `httpd:2.4` | start, until it answers on its port | 0.38 |
-| `httpd:2.4` | 100 requests for its page, one after another | 0.30 |
-| `redis:7` | start, until it answers `redis-cli ping` | 0.34 |
+| `httpd:2.4` | start, until it answers on its port | 0.26 |
+| `httpd:2.4` | 100 requests for its page, one after another | 0.21 |
+| `redis:7` | start, until it answers `redis-cli ping` | 0.27 |
 | `redis:7` | 100000 increments in one script | 0.33 |
-| `memcached:1.6` | start, until it answers on its port | 0.25 |
+| `memcached:1.6` | start, until it answers on its port | 0.24 |
 | `memcached:1.6` | 100 values stored and read back | 0.19 |
-| `postgres:16` | start, with a new database set up | 2.20 |
+| `postgres:16` | start, with a new database set up | 1.77 |
 | `postgres:16` | a table of 100000 rows made and summed | 0.21 |
-| `mariadb:11` | start, with a new database set up | 9.22 |
-| `mariadb:11` | a table of 100000 rows made and summed | 0.32 |
-| `python:3.12-slim` | `print('hello')` | 0.30 |
-| `python:3.12-slim` | sqlite, threads, json, sha256 and crc32 in one script | 0.36 |
-| `python:3.12-slim` | a loop of a million steps | 0.26 |
-| `node:22-slim` | `console.log('hello')` | 0.40 |
-| `node:22-slim` | a loop of three million steps, JSON and sha256 | 0.32 |
-| `perl:5.40-slim` | a hash of 200000 sums, sqrt and sort | 0.34 |
-| `ruby:3.3-slim` | a hash of 200000 sums, sqrt and sort | 0.51 |
-| `php:8.3-cli` | an array of 200000 sums, json and sha256 | 0.44 |
-| `eclipse-temurin:21-jre` | `java -version` | 0.57 |
-| `eclipse-temurin:21-jre` | a key pair of elliptic curves and its certificate, made and listed | 2.72 |
-| `golang:1.23-alpine` | a program compiled with its libraries, from nothing, and run | 17.13 |
-| `caddy:2` | start, until it answers on its port | 0.37 |
-| `caddy:2` | 100 requests for its page, one after another | 0.25 |
-| `registry:2` | start, until it answers on its port | 0.24 |
+| `mariadb:11` | start, with a new database set up | 8.01 |
+| `mariadb:11` | a table of 100000 rows made and summed | 0.26 |
+| `python:3.12-slim` | `print('hello')` | 0.27 |
+| `python:3.12-slim` | sqlite, threads, json, sha256 and crc32 in one script | 0.37 |
+| `python:3.12-slim` | a loop of a million steps | 0.30 |
+| `node:22-slim` | `console.log('hello')` | 0.26 |
+| `node:22-slim` | a loop of three million steps, JSON and sha256 | 0.31 |
+| `perl:5.40-slim` | a hash of 200000 sums, sqrt and sort | 0.18 |
+| `ruby:3.3-slim` | a hash of 200000 sums, sqrt and sort | 0.32 |
+| `php:8.3-cli` | an array of 200000 sums, json and sha256 | 0.26 |
+| `eclipse-temurin:21-jre` | `java -version` | 0.50 |
+| `eclipse-temurin:21-jre` | a key pair of elliptic curves and its certificate, made and listed | 2.51 |
+| `golang:1.23-alpine` | a program compiled with its libraries, from nothing, and run | 16.36 |
+| `caddy:2` | start, until it answers on its port | 0.27 |
+| `caddy:2` | 100 requests for its page, one after another | 0.22 |
+| `registry:2` | start, until it answers on its port | 0.25 |
 | `registry:2` | a blob of 16 KiB stored and read back | 0.03 |
-| `mongo:7` | start, until it answers `mongosh` | 2.55 |
-| `mongo:7` | 100000 documents stored and summed | 1.93 |
-| `haproxy:3.0` | start, until it answers on its port | 0.36 |
-| `haproxy:3.0` | 100 requests, one after another | 0.23 |
-| `eclipse-mosquitto:2` | start, until it answers on its port | 0.21 |
-| `eclipse-mosquitto:2` | a message published and received | 1.07 |
-| `nats:2` | start, until it answers on its port | 0.23 |
-| `nats:2` | 100 connections, each with a message to itself | 0.24 |
-| `traefik:3` | start, until it answers on its port | 0.94 |
-| `tomcat:10-jre21` | start, until it answers on its port | 3.05 |
-| `tomcat:10-jre21` | 100 requests for its page, one after another | 0.38 |
-| `rabbitmq:3` | start, until it answers `rabbitmq-diagnostics ping` | 4.93 |
-| `influxdb:2` | start, until it answers on its port | 1.13 |
-| `couchdb:3` | start, until the admin can log in | 1.85 |
-| `couchdb:3` | 100 documents stored, one read back | 0.49 |
-| `zookeeper:3.9` | start, until it answers `ruok` | 2.04 |
-| `zookeeper:3.9` | a node made and read with `zkCli.sh`, twice started | 2.97 |
-| `solr:9` | start, until it answers on its port | 9.20 |
-| `neo4j:5` | start, until it answers on its port | 15.18 |
+| `mongo:7` | start, until it answers `mongosh` | 2.31 |
+| `mongo:7` | 100000 documents stored and summed | 1.83 |
+| `haproxy:3.0` | start, until it answers on its port | 0.25 |
+| `haproxy:3.0` | 100 requests, one after another | 0.20 |
+| `eclipse-mosquitto:2` | start, until it answers on its port | 0.22 |
+| `eclipse-mosquitto:2` | a message published and received | 1.09 |
+| `nats:2` | start, until it answers on its port | 0.14 |
+| `nats:2` | 100 connections, each with a message to itself | 0.23 |
+| `traefik:3` | start, until it answers on its port | 0.80 |
+| `tomcat:10-jre21` | start, until it answers on its port | 2.67 |
+| `tomcat:10-jre21` | 100 requests for its page, one after another | 0.36 |
+| `rabbitmq:3` | start, until it answers `rabbitmq-diagnostics ping` | 5.14 |
+| `influxdb:2` | start, until it answers on its port | 0.91 |
+| `couchdb:3` | start, until the admin can log in | 1.58 |
+| `couchdb:3` | 100 documents stored, one read back | 0.50 |
+| `zookeeper:3.9` | start, until it answers `ruok` | 1.85 |
+| `zookeeper:3.9` | a node made and read with `zkCli.sh`, twice started | 2.77 |
+| `solr:9` | start, until it answers on its port | 8.22 |
+| `neo4j:5` | start, until it answers on its port | 14.43 |
 | `neo4j:5` | 1000 nodes made and summed in Cypher | 3.03 |
-| `varnish:stable` | start, until it answers on its port | 1.38 |
-| `varnish:stable` | 100 requests, one after another | 0.22 |
-| `wordpress:6` | start, until it answers on its port | 2.54 |
-| `cassandra:5` | start, until it listens for CQL | 66.38 |
-| `cassandra:5` | a query with `cqlsh` | 1.60 |
-| `elasticsearch:8.15.3` | start, until it answers on its port | 32.91 |
-| `elasticsearch:8.15.3` | 100 documents indexed and summed | 4.98 |
-| `ghost:5` | start, until it answers on its port | 11.33 |
+| `varnish:stable` | start, until it answers on its port | 1.35 |
+| `varnish:stable` | 100 requests, one after another | 0.23 |
+| `wordpress:6` | start, until it answers on its port | 2.42 |
+| `cassandra:5` | start, until it listens for CQL | 65.60 |
+| `cassandra:5` | a query with `cqlsh` | 1.12 |
+| `elasticsearch:8.15.3` | start, until it answers on its port | 29.44 |
+| `elasticsearch:8.15.3` | 100 documents indexed and summed | 4.39 |
+| `ghost:5` | start, until it answers on its port | 9.95 |
 | `adminer:4` | start, until it answers on its port | 0.32 |
-| `rust:1-slim` | a program compiled with optimisations and run | 1.51 |
-| `gcc:14` | a program compiled with optimisations and run | 1.07 |
+| `rust:1-slim` | a program compiled with optimisations and run | 1.13 |
+| `gcc:14` | a program compiled with optimisations and run | 0.85 |
+| `alpine:3.21` | a shell script that lists the packages | 0.11 |
+| `busybox:1.37` | a shell script with `seq` and `awk` | 0.25 |
+| `bash:5.2` | a loop of 100000 steps and an array | 0.44 |
+| `amazonlinux:2023` | a shell script that lists the packages | 0.24 |
+| `fedora:41` | a shell script that lists the packages | 0.28 |
+| `rockylinux:9` | a shell script that lists the packages | 0.27 |
+| `almalinux:9` | a shell script that lists the packages | 0.28 |
+| `mysql:8.4` | start, with a new database set up | 36.40 |
+| `mysql:8.4` | a table of 100000 rows made and summed | 0.47 |
+| `maven:3.9-eclipse-temurin-21` | `mvn -version` | 1.72 |
+| `gradle:8-jdk21` | `gradle --version` | 2.11 |
+| `amazoncorretto:21` | `java -version` | 0.47 |
+| `clojure:temurin-21-tools-deps` | 100000 numbers summed | 1.85 |
+| `groovy:4-jdk21` | 100000 numbers summed | 3.52 |
+| `erlang:27-slim` | 100000 numbers summed and a list sorted | 0.73 |
+| `elixir:1.17-slim` | 100000 numbers summed and a list sorted | 0.62 |
+| `julia:1.11` | a sum of squares, a sort and a root, compiled as it runs | 1.11 |
+| `pypy:3.10-slim` | a loop of three million steps, compiled as it runs | 0.29 |
+| `dart:3.5` | a loop of three million steps, compiled as it runs | 1.31 |
+| `r-base:4.4.2` | 100000 numbers summed, a sort and a root | 0.70 |
+| `composer:2` | `composer --version` | 0.41 |
+| `telegraf:1.32` | `telegraf --version` | 0.84 |
+| `nextcloud:30-apache` | start, until it answers on its port | 15.43 |
+| `drupal:11-apache` | start, until it answers on its port | 1.81 |
+| `redmine:6` | start, until it answers on its port | 19.58 |
+| `matomo:5-apache` | start, until it answers on its port | 3.17 |
+| `kong:3.8` | start, until it answers on its port | 18.22 |
+| `nginx:alpine` | start, until it answers on its port | 0.29 |
+| `nginx:alpine` | 100 requests for its page, one after another | 0.19 |
+| `redis:alpine` | start, until it answers `redis-cli ping` | 0.40 |
+| `redis:alpine` | 100000 increments in one script | 0.06 |
+| `postgres:17-alpine` | start, with a new database set up | 2.00 |
+| `postgres:17-alpine` | a table of 100000 rows made and summed | 0.16 |
+| `python:3.13-alpine` | `print('hello')` | 0.21 |
+| `python:3.13-alpine` | sqlite, threads, json, sha256 and crc32 in one script | 0.35 |
+| `python:3.13-alpine` | a loop of a million steps | 0.37 |
+| `node:22-alpine` | `console.log('hello')` | 0.24 |
+| `node:22-alpine` | a loop of three million steps, JSON and sha256 | 0.30 |
 
-The same checks earlier the same day, when every floating-point and SIMD
+The same checks on 2026-11-30, when every floating-point and SIMD
 instruction was emulated and code was written to the code cache a word at
 a time: 0.48 s for the shell script, 0.72 s for Python's line, 1.05 s for
 Node's, 5.23 s and 14.18 s for setting up Postgres and MariaDB.
@@ -88,6 +133,23 @@ Node's, 5.23 s and 14.18 s for setting up Postgres and MariaDB.
   of a container has 4 GiB of address space: that is the size of a
   sandbox's region, and the proofs are about that size. Any program that
   wants more address space than that fails the same way.
+- **`kong` needs one option.** It keeps its configuration in a file
+  that it maps into memory, and reserves 2 GiB of address space for it
+  if it is not told otherwise (`KONG_LMDB_MAP_SIZE=128m`, as the tool
+  passes it): half of what a process has.
+- **What a container writes is in memory,** a page of 64 KiB at least
+  for each file, and the container's kernel has room for about 2.6 GB:
+  39772 files of one byte were the most a container could write. An
+  application that copies itself somewhere when it first starts
+  (Nextcloud: 25000 files) needs a directory of this machine for it
+  (`--volume`), as it gets a volume in Docker.
+- **A directory of a Mac does not tell `A` from `a`,** as a Mac's file
+  system comes, and a container sees it so: a file is found under a name
+  in other letters too. Nextcloud looks for its classes under names in
+  small letters first and answers every request with an error. The tool
+  gives it a directory in a disk image whose file system tells them
+  apart; Docker's bind mounts on a Mac have the same trouble. On Windows
+  `keep` takes only a directory that tells them apart.
 - **Vector instructions beyond the model.** Floating point and SIMD run
   in the sandbox as far as the Arm64 model of the proofs knows them,
   AES, SHA and polynomial multiplication among them. The rest (floating
@@ -242,3 +304,44 @@ next start. The index of an image is read through a buffer now (5000
 reads where there were 48000). And a program by itself, not in a
 container, measures nothing with its clock: that clock goes on by a fixed
 amount for each turn, so that a run can be repeated.
+
+Thirty-one more came on 2026-12-16, and with them the survey went to
+GitHub's machines, to run on macOS, Linux and Windows on every push.
+Twenty-five needed no change. What the others found:
+
+- Amazon Linux 2023 (and Corretto on it) did not start: its C library is
+  built for ARMv8.2 and looks for the atomic instructions among what the
+  CPU is said to have. A container is told that it has them now. The
+  translator had most of them since MongoDB; the pair that is compared
+  and swapped (`casp`) and the greater and the lesser of two (`ldsmax`
+  and its three like) are emulated.
+- With that told, every C library takes the atomic instructions in place
+  of its loops of exclusive loads and stores, in the forms that also say
+  an order (`casal`, `ldaddal`). When one of them faulted, the supervisor
+  told the container's kernel that a load had faulted: it read the
+  direction from a bit that says the order in these. A page that a
+  process shares with its child since a `fork` may be read, so the
+  kernel gave what there was, the instruction ran again, and faulted
+  again, for ever. `rsync` hung so in Nextcloud's first start, without a
+  system call. The translator's `is_store` says of every atomic
+  instruction that it stores (`translator/tests/store.rs`), and a guest
+  that forks and writes shared pages with six of them runs in a
+  container (`guest/musl/forked.c`; without the fix it does not end).
+- Groovy's start script warned that it could not set the limit on open
+  files: a container had none, which reads as "unlimited". It is 1048576
+  now, as in Docker.
+- Kong runs as a user that is not root and opens `/dev/stderr` anew. The
+  container's standard streams are pipes of the container's kernel and
+  belonged to root; they belong to the user the command runs as now.
+- Nextcloud found the two limits above: what a container writes, and a
+  Mac's directory.
+
+On Windows the first run of the survey did not come back: the tool asks
+`keep` to end with the console's break event, and `keep` had no ear for
+it yet. Signals, a container's terminal, `keep exec` and `keep ps` were
+written for Windows the same day (docs/PLATFORM.md), and all the images
+ran there.
+
+Nothing of this is in the proven part or in what the proofs assume: the
+translator, the supervisor and the container's kernel changed, none of
+which is trusted, and the host layer of Windows.
