@@ -178,14 +178,15 @@ fn an_alpine_container() {
 
 /// A container is told that the CPU has floating point, SIMD, AES,
 /// polynomial multiplication, SHA and CRC32, whose instructions run as they
-/// are, and nothing else: libraries for cryptography and checksums take
-/// them.
+/// are, and the atomic instructions of ARMv8.1, which are translated or
+/// emulated, and nothing else: libraries for cryptography and checksums
+/// take the first, and a system that is built for ARMv8.2 starts.
 #[test]
 fn a_container_knows_what_the_cpu_has() {
     let alpine = pinned("IMAGE_ALPINE");
     assert_eq!(
         shell(&alpine, "grep -m1 Features /proc/cpuinfo"),
-        "Features\t\t: fp asimd aes pmull sha1 sha2 crc32 sha3 sha512\n"
+        "Features\t\t: fp asimd aes pmull sha1 sha2 crc32 atomics sha3 sha512\n"
     );
 }
 
@@ -434,6 +435,23 @@ fn faults_and_signals_reach_a_program_in_a_container() {
     let (_, alone_out, _) = keep(&[alone.to_str().unwrap()]);
     let (code, out, _) = container(image, &["signal"]);
     assert_eq!((code, out), (Some(128 + 10), alone_out));
+}
+
+/// A page that a process shares with its child since a fork becomes its
+/// own when it writes to it, also when the write is by an atomic
+/// instruction that loads and stores in one, in every order it can ask
+/// for: translated ones and emulated ones.
+#[test]
+fn an_atomic_instruction_writes_to_a_page_shared_since_a_fork() {
+    let line = "10 11, 11 110, 12 120, d fd, 14 1000, 15 16 150 160\n";
+    assert_eq!(
+        container(guest_image(), &["forked"]),
+        (
+            Some(0),
+            format!("the child: {line}the parent: {line}"),
+            String::new()
+        )
+    );
 }
 
 /// A container's standard input, output and error are those of `keep`:

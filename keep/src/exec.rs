@@ -53,7 +53,7 @@ fn message(kind: u8, bytes: &[u8]) -> Vec<u8> {
 /// End `keep exec` with `status`, the terminal as it was.
 fn end(status: i32) -> ! {
     crate::outside::give_back_terminal();
-    std::process::exit(status)
+    crate::os::exit(status)
 }
 
 /// Run the command that `request` describes in the container with the
@@ -62,7 +62,7 @@ fn end(status: i32) -> ! {
 pub fn run(name: &str, mut request: Vec<String>) -> ! {
     let mut stream = crate::control::connect(name).unwrap_or_else(|e| {
         eprintln!("keep: {e}");
-        std::process::exit(125);
+        crate::os::exit(125);
     });
     // At a terminal the command gets one of that size.
     let terminal = crate::outside::take_terminal();

@@ -210,10 +210,15 @@ const FILES: [(&str, &[u8]); 3] = [
 
 /// What the guest is told the CPU has (`AT_HWCAP`): floating point and
 /// SIMD, AES, polynomial multiplication, SHA-1, SHA-256, the checksums
-/// (CRC32), SHA-3 and SHA-512. Their instructions are on the checker's
-/// whitelist and run as they are. Nothing else.
+/// (CRC32), the atomic instructions of ARMv8.1, SHA-3 and SHA-512. Their
+/// instructions are on the checker's whitelist and run as they are, or
+/// are translated to ones that are, or emulated. Nothing else.
+///
+/// The atomic instructions are told because some systems do not start
+/// without them (Amazon Linux 2023 is built for ARMv8.2). A C library
+/// that asks takes them in place of exclusive loads and stores.
 pub const HWCAP: u64 =
-    1 << 0 | 1 << 1 | 1 << 3 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 17 | 1 << 21;
+    1 << 0 | 1 << 1 | 1 << 3 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8 | 1 << 17 | 1 << 21;
 
 /// `/proc/self/auxv`: `AT_HWCAP`, `AT_NULL`.
 const AUXV: [u8; 32] = {

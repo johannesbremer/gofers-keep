@@ -288,7 +288,9 @@ fn a_second_command_at_a_terminal_has_one() {
     let mut first = container(&dir, &["--name", "shell"], "echo started; read line");
     let env = [("KEEP_DIR", dir.to_str().unwrap())];
     let mut t = AtTerminal::start_with(&["exec", "shell", "sh"], &env, 33, 111);
-    t.until("# ");
+    // The prompt, without the space at its end: a console does not send
+    // spaces that end a line.
+    t.until("#");
     assert!(!handles_lines(&t.replica));
     t.type_keys("tty; stty size; echo $TERM\r");
     let seen = t.until("xterm\r\n");

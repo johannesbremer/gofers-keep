@@ -1,4 +1,5 @@
-//! Emulates the guest's floating-point and SIMD instructions.
+//! Emulates the guest's floating-point and SIMD instructions, and a few
+//! others that the translator has no code for.
 //!
 //! Untrusted. These instructions are not on the checker's whitelist, so the
 //! translator does not emit them: it sends the guest here instead. The
@@ -1928,6 +1929,80 @@ fn checksum<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
     cpu.set_x(rd, R31::Zr, sum as u64)
 }
 
+/// Is `w` one of the atomic instructions of ARMv8.1? `casp`; `cas`;
+/// `ldadd`, `ldclr`, `ldeor`, `ldset`, the four of `ldsmax` and `swp`.
+pub fn is_atomic(w: u32) -> bool {
+    w & 0xBFA0_7C00 == 0x0820_7C00
+        || w & 0x3FA0_7C00 == 0x08A0_7C00
+        || (w & 0x3F20_0C00 == 0x3820_0000 && (fld(w, 15, 1) == 0 || fld(w, 12, 3) == 0))
+}
+
+/// The atomic instructions of ARMv8.1, in all sizes and orders. The
+/// translator has the common ones itself; the rest come here: the pair
+/// that is compared and swapped (`casp`), and the greater and the lesser
+/// of two (`ldsmax`, `ldsmin`, `ldumax`, `ldumin`). The guest's threads
+/// run one at a time and change turns only in the nucleus, so what is done
+/// here in one go is atomic. No flags are touched.
+fn atomic<H: Host>(cpu: &mut Cpu<H>, w: u32) -> Option<()> {
+    let (rt, rn, rs) = (fld(w, 0, 5), fld(w, 5, 5), fld(w, 16, 5));
+    let addr = cpu.x(rn, R31::Sp)?;
+    let part = |bytes: &[u8]| {
+        let mut all = [0u8; 8];
+        all[..bytes.len()].copy_from_slice(bytes);
+        u64::from_le_bytes(all)
+    };
+    // casp ws, w(s+1), wt, w(t+1), [xn]: if the two at [xn] are ws and
+    // w(s+1), they become wt and w(t+1); ws and w(s+1) are what was there.
+    if w & 0xBFA0_7C00 == 0x0820_7C00 {
+        if rs % 2 == 1 || rt % 2 == 1 {
+            return None;
+        }
+        let bytes = 4usize << fld(w, 30, 1);
+        let mask = u64::MAX >> (64 - 8 * bytes);
+        let mut was = [0u8; 16];
+        cpu.load(addr, &mut was[..2 * bytes])?;
+        let (low, high) = (part(&was[..bytes]), part(&was[bytes..2 * bytes]));
+        if low == cpu.x(rs, R31::Zr)? & mask && high == cpu.x(rs + 1, R31::Zr)? & mask {
+            let mut new = [0u8; 16];
+            new[..bytes].copy_from_slice(&cpu.x(rt, R31::Zr)?.to_le_bytes()[..bytes]);
+            new[bytes..2 * bytes].copy_from_slice(&cpu.x(rt + 1, R31::Zr)?.to_le_bytes()[..bytes]);
+            cpu.store(addr, &new[..2 * bytes])?;
+        }
+        cpu.set_x(rs, R31::Zr, low)?;
+        return cpu.set_x(rs + 1, R31::Zr, high);
+    }
+    let bytes = 1usize << fld(w, 30, 2);
+    let mask = u64::MAX >> (64 - 8 * bytes);
+    let mut was = [0u8; 8];
+    cpu.load(addr, &mut was[..bytes])?;
+    let was = part(&was[..bytes]);
+    let with = cpu.x(rs, R31::Zr)? & mask;
+    // cas ws, wt, [xn]: if [xn] is ws, it becomes wt; ws is what was
+    // there.
+    if w & 0x3FA0_7C00 == 0x08A0_7C00 {
+        if was == with {
+            cpu.store(addr, &cpu.x(rt, R31::Zr)?.to_le_bytes()[..bytes])?;
+        }
+        return cpu.set_x(rs, R31::Zr, was);
+    }
+    // The others: wt is what was at [xn], and [xn] is that with ws.
+    let number = |x: u64| ((x << (64 - 8 * bytes)) as i64) >> (64 - 8 * bytes);
+    let new = match (fld(w, 15, 1), fld(w, 12, 3)) {
+        (0, 0) => was.wrapping_add(with),
+        (0, 1) => was & !with,
+        (0, 2) => was ^ with,
+        (0, 3) => was | with,
+        (0, 4) if number(was) >= number(with) => was,
+        (0, 5) if number(was) <= number(with) => was,
+        (0, 6) => was.max(with),
+        (0, 7) => was.min(with),
+        (0, 4 | 5) | (1, 0) => with,
+        _ => return None,
+    };
+    cpu.store(addr, &(new & mask).to_le_bytes()[..bytes])?;
+    cpu.set_x(rt, R31::Zr, was)
+}
+
 /// Is `w` one of the checksum instructions?
 pub fn is_checksum(w: u32) -> bool {
     w & 0x7FE0_E000 == 0x1AC0_4000
@@ -1942,7 +2017,9 @@ pub fn emulate<H: Host>(gate: &mut Gate<H>, w: u32) -> Result<(), Trouble> {
     }
     // Scalar floating point: 0 0 0 1 1 1 1 0 in bits 31 to 24, bit 30 free
     // for the conversions.
-    let done = if (w & 0x5F00_0000 == 0x1E00_0000 && fld(w, 21, 1) == 1)
+    let done = if is_atomic(w) {
+        atomic(&mut cpu, w)
+    } else if (w & 0x5F00_0000 == 0x1E00_0000 && fld(w, 21, 1) == 1)
         || w & 0x5F00_0000 == 0x1F00_0000
     {
         scalar(&mut cpu, w)

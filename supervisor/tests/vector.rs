@@ -1915,3 +1915,131 @@ fn checksums_are_the_machines() {
         }
     }
 }
+
+/// What the machine makes of `x2` to `x5` and of the memory `x1` points
+/// to, with one instruction.
+type Atomic = fn(&mut [u64; 4], &mut [u8; 16]);
+
+/// The instruction word `$w` as a function that runs it on the machine.
+macro_rules! atomic {
+    ($name:literal, $w:literal) => {
+        ($name, $w, {
+            fn run(x: &mut [u64; 4], memory: &mut [u8; 16]) {
+                unsafe {
+                    asm!(
+                        concat!(".inst ", stringify!($w)),
+                        in("x1") memory.as_mut_ptr(),
+                        inout("x2") x[0],
+                        inout("x3") x[1],
+                        inout("x4") x[2],
+                        inout("x5") x[3],
+                        options(nostack),
+                    );
+                }
+            }
+            run as Atomic
+        })
+    };
+}
+
+/// The atomic instructions of ARMv8.1, with `x2` (and `x3`) for what is
+/// compared or put in, `x4` (and `x5`) for what is stored or read, and
+/// the memory at `x1`.
+const ATOMIC: &[(&str, u32, Atomic)] = &[
+    atomic!("ldadd of 1 bytes", 0x38e20024),
+    atomic!("ldclr of 1 bytes", 0x38e21024),
+    atomic!("ldeor of 1 bytes", 0x38e22024),
+    atomic!("ldset of 1 bytes", 0x38e23024),
+    atomic!("ldsmax of 1 bytes", 0x38e24024),
+    atomic!("ldsmin of 1 bytes", 0x38e25024),
+    atomic!("ldumax of 1 bytes", 0x38e26024),
+    atomic!("ldumin of 1 bytes", 0x38e27024),
+    atomic!("swp of 1 bytes", 0x38e28024),
+    atomic!("cas of 1 bytes", 0x08e2fc24),
+    atomic!("ldadd of 2 bytes", 0x78e20024),
+    atomic!("ldclr of 2 bytes", 0x78e21024),
+    atomic!("ldeor of 2 bytes", 0x78e22024),
+    atomic!("ldset of 2 bytes", 0x78e23024),
+    atomic!("ldsmax of 2 bytes", 0x78e24024),
+    atomic!("ldsmin of 2 bytes", 0x78e25024),
+    atomic!("ldumax of 2 bytes", 0x78e26024),
+    atomic!("ldumin of 2 bytes", 0x78e27024),
+    atomic!("swp of 2 bytes", 0x78e28024),
+    atomic!("cas of 2 bytes", 0x48e2fc24),
+    atomic!("ldadd of 4 bytes", 0xb8e20024),
+    atomic!("ldclr of 4 bytes", 0xb8e21024),
+    atomic!("ldeor of 4 bytes", 0xb8e22024),
+    atomic!("ldset of 4 bytes", 0xb8e23024),
+    atomic!("ldsmax of 4 bytes", 0xb8e24024),
+    atomic!("ldsmin of 4 bytes", 0xb8e25024),
+    atomic!("ldumax of 4 bytes", 0xb8e26024),
+    atomic!("ldumin of 4 bytes", 0xb8e27024),
+    atomic!("swp of 4 bytes", 0xb8e28024),
+    atomic!("cas of 4 bytes", 0x88e2fc24),
+    atomic!("ldadd of 8 bytes", 0xf8e20024),
+    atomic!("ldclr of 8 bytes", 0xf8e21024),
+    atomic!("ldeor of 8 bytes", 0xf8e22024),
+    atomic!("ldset of 8 bytes", 0xf8e23024),
+    atomic!("ldsmax of 8 bytes", 0xf8e24024),
+    atomic!("ldsmin of 8 bytes", 0xf8e25024),
+    atomic!("ldumax of 8 bytes", 0xf8e26024),
+    atomic!("ldumin of 8 bytes", 0xf8e27024),
+    atomic!("swp of 8 bytes", 0xf8e28024),
+    atomic!("cas of 8 bytes", 0xc8e2fc24),
+    atomic!("casp of two of 4 bytes", 0x0862fc24),
+    atomic!("casp of two of 8 bytes", 0x4862fc24),
+];
+
+#[test]
+fn atomic_instructions_are_the_machines() {
+    let mut g = Gate::setup(Page(vec![0; 2048], Account::new(u64::MAX)), 0).unwrap();
+    let mut rng = XorShift(0x0D95_748F_728E_B658);
+    let at = CTX + 0x2000;
+    for (name, w, native) in ATOMIC {
+        for round in 0..400 {
+            let mut x = [rng.next(), rng.next(), rng.next(), rng.next()];
+            let mut memory = [0u8; 16];
+            memory[..8].copy_from_slice(&rng.next().to_le_bytes());
+            memory[8..].copy_from_slice(&rng.next().to_le_bytes());
+            // Every other time, what is compared is what is there: all
+            // of it, or its low half, for a pair of two halves.
+            if round % 2 == 0 {
+                x[0] = u64::from_le_bytes(memory[..8].try_into().unwrap());
+                x[1] = u64::from_le_bytes(memory[8..].try_into().unwrap());
+                if round % 4 == 0 {
+                    x[1] = x[0] >> 32;
+                }
+            }
+            for (i, value) in x.iter().enumerate() {
+                assert!(g.write(slot(2 + i as u32), *value));
+            }
+            for (i, chunk) in memory.chunks(8).enumerate() {
+                let word = u64::from_le_bytes(chunk.try_into().unwrap());
+                assert!(g.write(at + 8 * i as u64, word));
+            }
+            assert!(g.write(slot(1), at));
+            assert!(
+                emulate(&mut g, *w).is_ok(),
+                "{name} ({w:#010x}) is not emulated"
+            );
+            native(&mut x, &mut memory);
+            for (i, value) in x.iter().enumerate() {
+                assert_eq!(
+                    g.read(slot(2 + i as u32)),
+                    Some(*value),
+                    "{name} ({w:#010x}): x{}",
+                    2 + i
+                );
+            }
+            for (i, chunk) in memory.chunks(8).enumerate() {
+                let word = u64::from_le_bytes(chunk.try_into().unwrap());
+                assert_eq!(
+                    g.read(at + 8 * i as u64),
+                    Some(word),
+                    "{name} ({w:#010x}): memory at {}",
+                    8 * i
+                );
+            }
+        }
+    }
+}

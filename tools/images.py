@@ -21,6 +21,7 @@ for docs/IMAGES.md. The exit status is 0 if every check held.
 """
 import contextlib
 import hashlib
+import json
 import os
 import pathlib
 import signal
@@ -208,14 +209,14 @@ print(text, hashlib.sha256(text.encode()).hexdigest()[:16], zlib.crc32(text.enco
 """
 
 
-def python():
-    out, s = run("python", ["python", "-c", "print('hello')"])
+def python(name: str = "python"):
+    out, s = run(name, ["python", "-c", "print('hello')"])
     expect(out, "hello")
     yield "`print('hello')`", s
-    out, s = run("python", ["python", "-c", PYTHON])
+    out, s = run(name, ["python", "-c", PYTHON])
     expect(out, '{"total": 49995000, "sums": [499500, 1999000]} ')
     yield "sqlite, threads, json, sha256 and crc32 in one script", s
-    out, s = run("python", ["python", "-c", "print(sum(i * i for i in range(1000000)))"])
+    out, s = run(name, ["python", "-c", "print(sum(i * i for i in range(1000000)))"])
     expect(out, "333332833333500000")
     yield "a loop of a million steps", s
 
@@ -229,11 +230,11 @@ console.log(text, crypto.createHash('sha256').update(text).digest('hex').slice(0
 """
 
 
-def node():
-    out, s = run("node", ["node", "-e", "console.log('hello')"])
+def node(name: str = "node"):
+    out, s = run(name, ["node", "-e", "console.log('hello')"])
     expect(out, "hello")
     yield "`console.log('hello')`", s
-    out, s = run("node", ["node", "-e", NODE])
+    out, s = run(name, ["node", "-e", NODE])
     expect(out, '{"sum":8999994,"list":[1,2,3],"root":1.4142135623730951} ')
     yield "a loop of three million steps, JSON and sha256", s
 
@@ -256,8 +257,8 @@ def httpd():
     yield from web("httpd", "It works!")
 
 
-def redis():
-    with Serving("redis", ("--network", "none")) as server:
+def redis(name: str = "redis"):
+    with Serving(name, ("--network", "none")) as server:
         yield "start, until it answers `redis-cli ping`", server.wait_for(lambda: "PONG" in server.exec("redis-cli", "ping")[0])
         expect(server.exec("redis-cli", "set", "greeting", "hello")[0], "OK")
         expect(server.exec("redis-cli", "get", "greeting")[0], "hello")
@@ -287,8 +288,8 @@ def memcached():
 SQL = "create table t(i int); insert into t select {series}; select sum(i), count(*) from t"
 
 
-def postgres():
-    with Serving("postgres", ("--network", "none", "--env", "POSTGRES_PASSWORD=secret")) as server:
+def postgres(name: str = "postgres"):
+    with Serving(name, ("--network", "none", "--env", "POSTGRES_PASSWORD=secret")) as server:
         # It starts twice: once to set the database up, and then for good.
         yield "start, with a new database set up", server.wait_for(
             lambda: server.said().count("database system is ready to accept connections") >= 2)
@@ -662,10 +663,256 @@ def gcc():
     yield "a program compiled with optimisations and run", s
 
 
+# More of them: other systems' files, other languages, programs that write
+# their own machine code as they run, and the same servers built against
+# another C library (Alpine's).
+
+def system(name: str, wanted: str, packages: str):
+    out, s = run(name, ["sh", "-c", f". /etc/os-release; echo $NAME; {packages} | wc -l"])
+    expect(out, wanted)
+    if int(out.split()[-1]) < 10:
+        raise RuntimeError(f"no list of packages in {out!r}")
+    yield "a shell script that lists the packages", s
+
+
+def alpine():
+    yield from system("alpine", "Alpine Linux", "apk info")
+
+
+def amazonlinux():
+    yield from system("amazonlinux", "Amazon Linux", "rpm -qa")
+
+
+def fedora():
+    yield from system("fedora", "Fedora Linux", "rpm -qa")
+
+
+def rockylinux():
+    yield from system("rockylinux", "Rocky Linux", "rpm -qa")
+
+
+def almalinux():
+    yield from system("almalinux", "AlmaLinux", "rpm -qa")
+
+
+def busybox():
+    out, s = run("busybox", ["sh", "-c", "busybox | head -1; seq 1 100000 | awk '{s += $1} END {print s}'"])
+    expect(out, "BusyBox v1.37")
+    expect(out, "5000050000")
+    yield "a shell script with `seq` and `awk`", s
+
+
+def bash():
+    out, s = run("bash", ["bash", "-c", "a=(5 3 9 1); s=0; for ((i = 1; i <= 100000; i++)); do ((s += i)); done; "
+                          "echo $s $(printf '%s\\n' \"${a[@]}\" | sort -n | tr '\\n' ' ') ${BASH_VERSINFO[0]}"])
+    expect(out, "5000050000 1 3 5 9 5")
+    yield "a loop of 100000 steps and an array", s
+
+
+def mysql():
+    with Serving("mysql", ("--network", "none", "--env", "MYSQL_ROOT_PASSWORD=secret")) as server:
+        # It starts twice: once to set the database up, and then for good,
+        # at its port.
+        yield "start, with a new database set up", server.wait_for(
+            lambda: "port: 3306" in server.said(), limit=300)
+        out, s = server.exec(
+            "mysql", "-uroot", "-psecret", "-e",
+            "set session cte_max_recursion_depth = 200000; create database d; use d; create table t(i int); "
+            "insert into t with recursive s(i) as (select 1 union all select i + 1 from s where i < 100000) "
+            "select i from s; select sum(i), count(*) from t")
+        expect(out, "5000050000\t100000")
+        yield "a table of 100000 rows made and summed", s
+
+
+def maven():
+    out, s = run("maven", ["mvn", "-version"], JAVA)
+    expect(out, "Apache Maven 3.9")
+    yield "`mvn -version`", s
+
+
+def gradle():
+    out, s = run("gradle", ["gradle", "--version"], JAVA)
+    expect(out, "Gradle 8")
+    yield "`gradle --version`", s
+
+
+def amazoncorretto():
+    out, s = run("amazoncorretto", ["sh", "-c", "java -XshowSettings:properties -version 2>&1"], JAVA)
+    expect(out, "java.vendor = Amazon.com Inc.")
+    yield "`java -version`", s
+
+
+def clojure():
+    out, s = run("clojure", ["clojure", "-M", "-e", "(println (reduce + (range 1 100001)))"], JAVA)
+    expect(out, "5000050000")
+    yield "100000 numbers summed", s
+
+
+def groovy():
+    out, s = run("groovy", ["groovy", "-e", "println((1L..100000L).sum())"], JAVA)
+    expect(out, "5000050000")
+    yield "100000 numbers summed", s
+
+
+def erlang():
+    out, s = run("erlang", ["erl", "-noshell", "-eval",
+                            'io:format("~p ~p~n", [lists:sum(lists:seq(1, 100000)), lists:sort([5, 3, 9, 1])]), halt().'])
+    expect(out, "5000050000 [1,3,5,9]")
+    yield "100000 numbers summed and a list sorted", s
+
+
+def elixir():
+    out, s = run("elixir", ["elixir", "-e", "IO.inspect({Enum.sum(1..100000), Enum.sort([5, 3, 9, 1])})"])
+    expect(out, "{5000050000, [1, 3, 5, 9]}")
+    yield "100000 numbers summed and a list sorted", s
+
+
+def julia():
+    out, s = run("julia", ["julia", "-e", "println(sum(i^2 for i in 1:1000), ' ', sort([5, 3, 9, 1]), ' ', sqrt(2))"])
+    expect(out, "333833500 [1, 3, 5, 9] 1.4142135623730951")
+    yield "a sum of squares, a sort and a root, compiled as it runs", s
+
+
+def pypy():
+    out, s = run("pypy", ["pypy3", "-c", "print(sum(i * i for i in range(3000000)))"])
+    expect(out, "8999995500000500000")
+    yield "a loop of three million steps, compiled as it runs", s
+
+
+def dart():
+    program = "void main() { var s = 0; for (var i = 1; i <= 3000000; i++) { s += i % 7; } print(s); }"
+    out, s = run("dart", ["sh", "-c", f"cd /tmp && printf '%s' '{program}' > m.dart && dart run m.dart"])
+    expect(out, "8999997")
+    yield "a loop of three million steps, compiled as it runs", s
+
+
+def r_base():
+    out, s = run("r_base", ["Rscript", "-e",
+                            "cat(format(sum(as.numeric(1:100000)), scientific = FALSE), sort(c(5, 3, 9, 1)), "
+                            "round(sqrt(2), 4))"])
+    expect(out, "5000050000 1 3 5 9 1.4142")
+    yield "100000 numbers summed, a sort and a root", s
+
+
+def composer():
+    out, s = run("composer", ["composer", "--version"])
+    expect(out, "Composer version 2")
+    yield "`composer --version`", s
+
+
+def telegraf():
+    out, s = run("telegraf", ["telegraf", "--version"])
+    expect(out, "Telegraf 1.32")
+    yield "`telegraf --version`", s
+
+
+def site(name: str, port_in: int, wanted: str, options: tuple[str, ...] = (), limit: int = 300):
+    """A web application that answers with its own page, or with the page
+    it sends everyone to before it is set up."""
+    port = free_port()
+
+    def page() -> str:
+        try:
+            return fetch(port)
+        except urllib.error.HTTPError as answer:
+            return answer.read().decode(errors="replace")
+
+    with Serving(name, ("--publish", f"{port}:{port_in}", *options)) as server:
+        yield "start, until it answers on its port", server.wait_for(lambda: wanted in page(), limit=limit)
+
+
+@contextlib.contextmanager
+def exact_directory():
+    """A new directory of this machine that tells apart names that differ
+    in case only, as a file system of Linux does."""
+    with tempfile.TemporaryDirectory(dir=os.environ.get("KEEP_VOLUMES")) as made:
+        if WINDOWS:
+            subprocess.run(["fsutil.exe", "file", "setCaseSensitiveInfo", made, "enable"], check=True,
+                           capture_output=True)
+            yield made
+        elif sys.platform == "darwin":
+            # A Mac's own file system does not, as it comes: a disk image
+            # with one that does, which takes no rights to make.
+            image, at = os.path.join(made, "exact.sparseimage"), os.path.join(made, "at")
+            os.mkdir(at)
+            subprocess.run(["hdiutil", "create", "-quiet", "-size", "4g", "-fs", "Case-sensitive APFS",
+                            "-volname", "keep-survey", "-type", "SPARSE", image], check=True)
+            subprocess.run(["hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", at, image], check=True)
+            try:
+                inside = os.path.join(at, "kept")
+                os.mkdir(inside)
+                yield inside
+            finally:
+                for _ in range(10):
+                    if subprocess.run(["hdiutil", "detach", "-quiet", at]).returncode == 0:
+                        break
+                    time.sleep(1)
+                else:
+                    subprocess.run(["hdiutil", "detach", "-quiet", "-force", at])
+        else:
+            yield made
+
+
+def nextcloud():
+    # It copies itself to where its files are to be kept, some 25000
+    # files. What a container writes is in memory, where every file takes
+    # 64 KiB at least and the container's kernel has room for 2.6 GB; so
+    # the place is a directory of this machine, as it is a volume in
+    # Docker. It looks for its classes under names in small letters, and
+    # is wrong about them where such a name finds the file with capitals.
+    with exact_directory() as kept:
+        yield from site("nextcloud", 80, "Nextcloud", ("--volume", f"{kept}:/var/www/html"), limit=600)
+
+
+def drupal():
+    yield from site("drupal", 80, "Drupal")
+
+
+def redmine():
+    yield from site("redmine", 3000, "Redmine")
+
+
+def matomo():
+    yield from site("matomo", 80, "Matomo")
+
+
+def kong():
+    # Without a database, and with no routes: it says so for every path.
+    # It keeps its configuration in a file that it maps into memory, and
+    # reserves 2 GiB of address space for it if it is not told otherwise.
+    # A process here has 4 GiB in all.
+    yield from site("kong", 8000, "no Route matched",
+                    ("--env", "KONG_DATABASE=off", "--env", "KONG_LMDB_MAP_SIZE=128m"))
+
+
+def nginx_alpine():
+    yield from web("nginx_alpine", "Welcome to nginx!")
+
+
+def redis_alpine():
+    yield from redis("redis_alpine")
+
+
+def postgres_alpine():
+    yield from postgres("postgres_alpine")
+
+
+def python_alpine():
+    yield from python("python_alpine")
+
+
+def node_alpine():
+    yield from node("node_alpine")
+
+
 CHECKS = [ubuntu, debian, nginx, httpd, redis, memcached, postgres, mariadb, python, node,
           perl, ruby, php, java, golang, caddy, registry, mongo, haproxy, mosquitto, nats, traefik,
           tomcat, rabbitmq, influxdb, couchdb, zookeeper, solr, neo4j, varnish, wordpress, cassandra,
-          elasticsearch, ghost, adminer, rust, gcc]
+          elasticsearch, ghost, adminer, rust, gcc,
+          alpine, busybox, bash, amazonlinux, fedora, rockylinux, almalinux, mysql, maven, gradle,
+          amazoncorretto, clojure, groovy, erlang, elixir, julia, pypy, dart, r_base, composer, telegraf,
+          nextcloud, drupal, redmine, matomo, kong, nginx_alpine, redis_alpine, postgres_alpine,
+          python_alpine, node_alpine]
 
 
 def main() -> int:
@@ -679,19 +926,21 @@ def main() -> int:
         sys.path.insert(0, str(ROOT / "tools"))
         FETCHED = Fetched(directory, [c.__name__ for c in CHECKS if not wanted or c.__name__ in wanted])
     failed = 0
+    pins = json.loads((ROOT / "tools" / "images.json").read_text())
     print("| Image | What it did | Seconds |")
     print("|---|---|---|")
     for check in CHECKS:
         name = check.__name__
         if wanted and name not in wanted:
             continue
+        said = f"{pins[name]['name']}:{pins[name]['tag']}"
         try:
             for what, seconds in check():
-                print(f"| `{name}` | {what} | {seconds:.2f} |")
+                print(f"| `{said}` | {what} | {seconds:.2f} |")
                 sys.stdout.flush()
         except Exception as error:  # A check that fails is a row of the table.
             failed += 1
-            print(f"| `{name}` | **failed**: {' '.join(str(error).split())[:300]} | |")
+            print(f"| `{said}` | **failed**: {' '.join(str(error).split())[:300]} | |")
             sys.stdout.flush()
         if FETCHED:
             FETCHED.done(name)

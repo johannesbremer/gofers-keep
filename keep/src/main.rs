@@ -1,5 +1,4 @@
-use keep::{Keep, Stop};
-use std::process::exit;
+use keep::{Keep, Stop, exit};
 
 /// The servers this machine asks for names, as the system lists them:
 /// those that a container can reach.

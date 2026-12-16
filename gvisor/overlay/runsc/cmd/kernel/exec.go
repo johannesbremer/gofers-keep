@@ -175,6 +175,9 @@ func (c *container) command(conn *socket) {
 		errors, theirs[2], made[2] = pipefs.NewConnectedPipeFDs(ctx, c.k.PipeMount(), 0)
 		for fd, end := range theirs {
 			if made[fd] == nil {
+				made[fd] = theirOwn(ctx, end, args.Credentials)
+			}
+			if made[fd] == nil {
 				_, made[fd] = fdTable.NewFDAt(ctx, int32(fd), end, kernel.FDFlags{})
 				end.DecRef(ctx)
 			}

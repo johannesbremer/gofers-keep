@@ -320,7 +320,7 @@ func main() {
 	args.FDTable = fdTable
 	var pipes *streams
 	if !atTerminal {
-		pipes, err = newStreams(ctx, k, fdTable)
+		pipes, err = newStreams(ctx, k, fdTable, args.Credentials)
 		check("the descriptors", err)
 	}
 	args.Filename, err = fsuser.ResolveExecutablePath(args.NewContext(k), &args)
@@ -455,6 +455,11 @@ func (c *container) process(ask *description, argv []string, atTerminal bool) (k
 	if err != nil {
 		return none, fmt.Errorf("the user's directory: %w", err)
 	}
+	// As many open files as Docker lets a container have. With no limit
+	// at all, a program that raises its own to what is allowed asks for
+	// more than there can be, and is refused.
+	most := limits.NewLimitSet()
+	most.SetUnchecked(limits.NumberOfFiles, limits.Limit{Cur: 1 << 20, Max: 1 << 20})
 	// The process gets a reference to the container's files of its own.
 	c.mntns.IncRef()
 	return kernel.CreateProcessArgs{
@@ -463,7 +468,7 @@ func (c *container) process(ask *description, argv []string, atTerminal bool) (k
 		WorkingDirectory:     wd,
 		Credentials:          creds,
 		Umask:                0022,
-		Limits:               limits.NewLimitSet(),
+		Limits:               most,
 		MaxSymlinkTraversals: linux.MaxSymlinkTraversals,
 		UTSNamespace:         c.k.RootUTSNamespace(),
 		IPCNamespace:         c.k.RootIPCNamespace(),

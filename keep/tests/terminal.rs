@@ -100,7 +100,9 @@ fn a_container_at_a_terminal_has_a_terminal() {
 fn a_container_at_a_console_has_a_terminal() {
     let kernel = kernel();
     let mut t = AtTerminal::start(&["run", "--kernel", &kernel, &alpine()], 30, 100);
-    t.until("# ");
+    // The prompt, without the space at its end: a console does not send
+    // spaces that end a line.
+    t.until("#");
     t.type_keys("tty; stty size; echo sum-$((6 * 7)); echo $TERM\r");
     let seen = t.until("xterm");
     for word in ["/dev/pts/0", "30 100", "sum-42"] {

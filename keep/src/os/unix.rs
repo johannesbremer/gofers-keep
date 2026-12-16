@@ -258,6 +258,12 @@ pub fn at_end(f: extern "C" fn()) {
     unsafe { libc::atexit(f) };
 }
 
+/// End this process in the ordinary way, with the calls that were
+/// registered for it.
+pub fn exit(status: i32) -> ! {
+    std::process::exit(status)
+}
+
 /* The terminal */
 
 /// The settings of a terminal.

@@ -763,11 +763,25 @@ pub fn end(status: i32, message: &[u8]) -> ! {
 unsafe extern "C" {
     /// The C library's list of calls for the end of the process.
     fn atexit(f: extern "C" fn()) -> i32;
+    /// The C library's end of the process: the calls of that list, and
+    /// then the system's.
+    #[link_name = "exit"]
+    fn c_exit(status: i32) -> !;
 }
 
 /// Call `f` when this process ends in the ordinary way.
 pub fn at_end(f: extern "C" fn()) {
     unsafe { atexit(f) };
+}
+
+/// End this process in the ordinary way, with the calls that were
+/// registered for it. `std::process::exit` is the system's end here, which
+/// makes none of them: the console would keep the container's settings,
+/// and the socket for commands its file.
+pub fn exit(status: i32) -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    unsafe { c_exit(status) }
 }
 
 /* Descriptors, and waiting for them */

@@ -20,9 +20,11 @@ import (
 	"sync"
 
 	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/pipefs"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
+	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
@@ -49,9 +51,21 @@ type streams struct {
 	written sync.WaitGroup
 }
 
-// newStreams makes the pipes and gives the process its ends as the
-// descriptors 0, 1 and 2 of fdTable.
-func newStreams(ctx context.Context, k *kernel.Kernel, fdTable *kernel.FDTable) (*streams, error) {
+// theirOwn makes a pipe the process's user's, as Docker does. A pipe is
+// its maker's, and that is the kernel here: a program that is not root
+// could write to its standard output and error, but not open
+// /dev/stdout or /dev/stderr, which are these pipes under other names.
+func theirOwn(ctx context.Context, end *vfs.FileDescription, creds *auth.Credentials) error {
+	return end.SetStat(ctx, vfs.SetStatOptions{Stat: linux.Statx{
+		Mask: linux.STATX_UID | linux.STATX_GID,
+		UID:  uint32(creds.EffectiveKUID),
+		GID:  uint32(creds.EffectiveKGID),
+	}})
+}
+
+// newStreams makes the pipes, the process's user's own, and gives the
+// process its ends as the descriptors 0, 1 and 2 of fdTable.
+func newStreams(ctx context.Context, k *kernel.Kernel, fdTable *kernel.FDTable, creds *auth.Credentials) (*streams, error) {
 	s := &streams{ctx: ctx, over: make(chan struct{})}
 	var theirs [3]*vfs.FileDescription
 	var err error
@@ -65,7 +79,10 @@ func newStreams(ctx context.Context, k *kernel.Kernel, fdTable *kernel.FDTable) 
 		return nil, err
 	}
 	for fd, end := range theirs {
-		_, err := fdTable.NewFDAt(ctx, int32(fd), end, kernel.FDFlags{})
+		err := theirOwn(ctx, end, creds)
+		if err == nil {
+			_, err = fdTable.NewFDAt(ctx, int32(fd), end, kernel.FDFlags{})
+		}
 		end.DecRef(ctx)
 		if err != nil {
 			return nil, err

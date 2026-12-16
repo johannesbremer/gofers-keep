@@ -17,7 +17,7 @@ impl XorShift {
 }
 
 /// Encodings the translator handles: (bits that are fixed, their values).
-const PATTERNS: [(u32, u32); 84] = [
+const PATTERNS: [(u32, u32); 86] = [
     (0x9F20_0400, 0x0E20_0400), // vector, three registers of the same arrangement
     (0x9F3E_0C00, 0x0E20_0800), // vector, two registers
     (0x9F3E_0C00, 0x0E30_0800), // vector, across the lanes
@@ -65,6 +65,8 @@ const PATTERNS: [(u32, u32); 84] = [
     (0x3F20_FC00, 0x3820_2000), // ldeor
     (0x3F20_FC00, 0x3820_3000), // ldset
     (0x3F20_FC00, 0x3820_8000), // swp
+    (0xBFA0_7C00, 0x0820_7C00), // casp
+    (0x3F20_CC00, 0x3820_4000), // ldsmax, ldsmin, ldumax, ldumin
     (0xBFFF_0000, 0x887F_0000), // ldxp, ldaxp
     (0xBFE0_0000, 0x8820_0000), // stxp, stlxp
     (0xFFDF_FFE0, 0xD51B_D040), // mrs, msr tpidr_el0

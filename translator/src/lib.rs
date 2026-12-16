@@ -762,6 +762,15 @@ pub fn is_store(w: u32) -> bool {
     if w & 0x0A00_0000 != 0x0800_0000 {
         return false;
     }
+    // The atomic instructions of ARMv8.1 load and store in one, and need
+    // what a store needs: `casp`, `cas`, and `ldadd` and its like with
+    // `swp`. Their bits 22 and 23 say in what order, not which way.
+    if w & 0xBFA0_7C00 == 0x0820_7C00
+        || w & 0x3FA0_7C00 == 0x08A0_7C00
+        || (w & 0x3F20_0C00 == 0x3820_0000 && (fld(w, 15, 1) == 0 || fld(w, 12, 3) == 0))
+    {
+        return true;
+    }
     match fld(w, 28, 2) {
         // One register: SIMD has the direction in bit 22 alone.
         3 if fld(w, 26, 1) == 1 => fld(w, 22, 1) == 0,
@@ -1408,6 +1417,16 @@ fn instruction(o: &mut Out, pc: u64, w: u32) -> bool {
             }
             return true;
         }
+    }
+    // The other atomic instructions of ARMv8.1: a pair that is compared
+    // and swapped (casp), and the greater and the lesser of two (ldsmax,
+    // ldsmin, ldumax, ldumin). The supervisor emulates them on the
+    // registers in the context block.
+    if w & 0xBFA0_7C00 == 0x0820_7C00 || w & 0x3F20_CC00 == 0x3820_4000 {
+        o.mov_imm(T0, pc);
+        o.store_ctx(T0, CTX_PC);
+        o.b(o.entries.emulate);
+        return false;
     }
     // clrex: no exclusive load is open any more.
     if w & 0xFFFF_F0FF == 0xD503_305F {
