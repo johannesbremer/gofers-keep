@@ -2,8 +2,9 @@
 //!
 //! Programs run and containers start with what is here: memory, code
 //! memory, faults, the standard streams, the clocks, random bytes,
-//! sockets, a share of a processor, and files. What is not written yet
-//! refuses: the terminal, signals.
+//! sockets, a share of a processor, files, the way in for a second
+//! command, and what the console says in place of signals. What is not
+//! written yet refuses: the terminal.
 //!
 //! Memory. Windows gives memory in a way of its own. Address space is
 //! reserved as a placeholder, which can be split into smaller ones, and a
@@ -46,6 +47,9 @@ use windows_sys::Win32::Foundation::{
     EXCEPTION_ILLEGAL_INSTRUCTION, EXCEPTION_IN_PAGE_ERROR, FILETIME, GetLastError, HANDLE,
     INVALID_HANDLE_VALUE, SetLastError, WAIT_OBJECT_0,
 };
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    FIXED_INFO_W2KSP1, GetNetworkParams, IP_ADDR_STRING,
+};
 use windows_sys::Win32::Networking::WinSock::{
     AF_INET, FIONBIO, INVALID_SOCKET, POLLERR, POLLHUP, POLLNVAL, POLLRDNORM, POLLWRNORM, SD_SEND,
     SO_ERROR, SOCK_DGRAM, SOCK_STREAM, SOCKADDR_IN, SOCKET, SOL_SOCKET, WSA_FLAG_NO_HANDLE_INHERIT,
@@ -78,7 +82,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_TYPE_CHAR, FILE_TYPE_PIPE, GetFileType, ReadFile, WriteFile,
 };
 use windows_sys::Win32::System::Console::{
-    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, GetStdHandle, STD_ERROR_HANDLE,
+    STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, CONTEXT, EXCEPTION_POINTERS, FlushInstructionCache,
@@ -103,6 +108,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::System::WindowsProgramming::{
     FILE_CREATED, FILE_RENAME_FLAG_POSIX_SEMANTICS, FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
 };
+use windows_sys::core::BOOL;
 
 /* Memory */
 
@@ -759,9 +765,6 @@ pub fn at_end(f: extern "C" fn()) {
 pub const INTERRUPTED: i32 = -1;
 pub const WOULD_WAIT: i32 = WSAEWOULDBLOCK;
 
-/// What is not done on Windows yet says so with this error.
-const NOT_YET: i32 = ERROR_CALL_NOT_IMPLEMENTED as i32;
-
 /// Windows has no small numbers for what is open, as the rest of `keep`
 /// passes them around: they are made here. 0, 1 and 2 are the standard
 /// streams; from 3 on, a number is a place in this table, of a socket or
@@ -860,7 +863,7 @@ fn socket_failed() -> i32 {
 }
 
 /// Sockets are to be asked for before the first is made.
-fn sockets_start() {
+pub(super) fn sockets_start() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| unsafe {
         let mut said: WSADATA = core::mem::zeroed();
@@ -1150,7 +1153,7 @@ pub fn linux_error(host: i32) -> u64 {
     }
 }
 
-/* Not on Windows yet */
+/* What reaches a tenant from outside */
 
 /// The settings of a terminal. `keep` takes no console for a tenant yet.
 #[derive(Clone, Copy)]
@@ -1177,12 +1180,46 @@ pub fn terminal_size() -> (u16, u16) {
 }
 
 /// The signals that are passed on to a tenant, by Linux's numbers, which
-/// the tenant knows. None comes yet.
+/// the tenant knows. Windows has no signals. What it has is what the
+/// console tells every program at it: that the interrupt key was pressed,
+/// or the break key, that the console's window was closed, or that the
+/// user logs off or the machine shuts down. They count as an interrupt, a
+/// request to end, and the terminal hanging up.
+const HANG_UP: i32 = 1;
+const INTERRUPT: i32 = 2;
+const TERMINATE: i32 = 15;
 pub const SIZE_CHANGED: i32 = 28;
 
-/// Nothing is passed on to a tenant yet: what the console sends for the
-/// interrupt key ends `keep`, as it ends a program that does not ask.
-pub fn on_signals(_f: extern "C" fn(i32)) {}
+static ON_SIGNAL: std::sync::OnceLock<extern "C" fn(i32)> = std::sync::OnceLock::new();
+
+/// Windows calls this on a thread of its own when the console has
+/// something to say.
+unsafe extern "system" fn console_said(what: u32) -> BOOL {
+    let signal = match what {
+        CTRL_C_EVENT => INTERRUPT,
+        CTRL_BREAK_EVENT => TERMINATE,
+        CTRL_CLOSE_EVENT => HANG_UP,
+        _ => TERMINATE,
+    };
+    if let Some(f) = ON_SIGNAL.get() {
+        f(signal);
+    }
+    // After the two keys `keep` goes on. After the others Windows ends
+    // it when this returns, or five seconds later: the tenant gets most
+    // of them to end by itself.
+    if what != CTRL_C_EVENT && what != CTRL_BREAK_EVENT {
+        sleep(4_500_000_000);
+    }
+    1
+}
+
+/// From now on `f` is called with a signal's number for what the console
+/// says to this process, on a thread of its own, while the others go on.
+pub fn on_signals(f: extern "C" fn(i32)) {
+    if ON_SIGNAL.set(f).is_ok() {
+        unsafe { SetConsoleCtrlHandler(Some(console_said), 1) };
+    }
+}
 
 /// From now on `f` is called each time this process has used `micros`
 /// microseconds of processor time, whatever code used it, with the thread
@@ -1230,49 +1267,100 @@ pub fn on_processor_time(micros: i32, f: extern "C" fn(i32)) {
 }
 
 /// A socket of this machine alone that takes connections, and a
-/// connection to one: the way in for commands. There are none yet:
-/// nothing makes a value of these types.
-pub struct LocalListener(());
-pub struct LocalStream(());
+/// connection to one: the way in for commands (`control`).
+pub struct LocalListener(SOCKET);
+pub struct LocalStream(Owned);
 
-fn not_yet() -> std::io::Error {
-    std::io::Error::from_raw_os_error(NOT_YET)
+/// Have the socket `socket` wait in its calls, or not.
+fn waits(socket: SOCKET, not: bool) -> std::io::Result<()> {
+    let mut not = not as u32;
+    if unsafe { ioctlsocket(socket, FIONBIO, &mut not) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::from_raw_os_error(socket_failed()))
+    }
 }
 
 impl LocalListener {
-    pub fn set_nonblocking(&self, _: bool) -> std::io::Result<()> {
-        Err(not_yet())
+    pub(super) fn of(socket: SOCKET) -> LocalListener {
+        LocalListener(socket)
+    }
+
+    pub fn set_nonblocking(&self, nonblocking: bool) -> std::io::Result<()> {
+        waits(self.0, nonblocking)
     }
 }
 
 impl LocalStream {
-    pub fn set_nonblocking(&self, _: bool) -> std::io::Result<()> {
-        Err(not_yet())
+    /// `None`, and the socket closed, if it cannot be prepared.
+    pub(super) fn of(socket: SOCKET) -> Option<LocalStream> {
+        Owned::of(socket).map(LocalStream)
+    }
+
+    pub fn set_nonblocking(&self, nonblocking: bool) -> std::io::Result<()> {
+        waits(
+            socket_or(self.0.raw).map_err(std::io::Error::from_raw_os_error)?,
+            nonblocking,
+        )
     }
 }
 
 impl std::io::Read for LocalStream {
-    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-        Err(not_yet())
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        receive(self.0.raw, bytes).map_err(std::io::Error::from_raw_os_error)
     }
 }
 
 impl std::io::Write for LocalStream {
-    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-        Err(not_yet())
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        send(self.0.raw, bytes).map_err(std::io::Error::from_raw_os_error)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        Err(not_yet())
+        Ok(())
     }
 }
 
-pub fn local_listener(_listener: LocalListener) -> Owned {
-    unreachable!("no local socket is made on Windows yet")
+/// The descriptor of a socket of this machine alone that takes
+/// connections.
+pub fn local_listener(listener: LocalListener) -> Owned {
+    Owned::of(listener.0).unwrap_or(Owned { raw: super::NONE })
 }
 
-pub fn local_raw(_stream: &LocalStream) -> Raw {
-    super::NONE
+pub fn local_raw(stream: &LocalStream) -> Raw {
+    stream.0.raw
+}
+
+/// The servers this machine asks for names, as Windows lists them: those
+/// with an address of the Internet protocol, version 4.
+pub fn name_servers() -> Vec<std::net::Ipv4Addr> {
+    // Asked twice: for how much room the answer takes, and for the
+    // answer.
+    let mut size = 0u32;
+    unsafe { GetNetworkParams(null_mut(), &mut size) };
+    let mut room = vec![0u64; (size as usize).div_ceil(8).max(1)];
+    let said: *mut FIXED_INFO_W2KSP1 = room.as_mut_ptr().cast();
+    if size == 0 || unsafe { GetNetworkParams(said, &mut size) } != 0 {
+        return Vec::new();
+    }
+    let mut servers = Vec::new();
+    let mut at: *const IP_ADDR_STRING = unsafe { &raw const (*said).DnsServerList };
+    while !at.is_null() {
+        let text = unsafe { &(*at).IpAddress.String };
+        let text: Vec<u8> = text
+            .iter()
+            .map(|&b| b as u8)
+            .take_while(|&b| b != 0)
+            .collect();
+        if let Some(address) = core::str::from_utf8(&text)
+            .ok()
+            .and_then(|t| t.parse().ok())
+        {
+            servers.push(address);
+        }
+        at = unsafe { (*at).Next };
+    }
+    servers
 }
 
 /* Files and directories, each reached from an open directory by one name */

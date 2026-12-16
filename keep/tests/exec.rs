@@ -1,36 +1,23 @@
 //! A second command in a container that runs (`keep exec`), and the names
 //! by which containers are found (`--name`, `keep ps`).
 
-// Not on Windows yet: this needs what `keep` does not do there so far
-// (a directory of the host, the way in for a second command, a terminal).
-#![cfg(unix)]
-
 mod common;
+#[cfg(unix)]
 use common::{AtTerminal, handles_lines, window};
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-/// The container's kernel, built once.
+/// The container's kernel.
 fn kernel() -> String {
-    static KERNEL: OnceLock<String> = OnceLock::new();
-    KERNEL
-        .get_or_init(|| {
-            let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("gvisor");
-            assert!(
-                std::env::var_os("GVISOR_SRC").is_some(),
-                "GVISOR_SRC is not set: run the tests inside `nix develop`"
-            );
-            let build = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../gvisor/build.sh");
-            let status = Command::new(build).arg(&out).status().unwrap();
-            assert!(status.success(), "gvisor/build.sh failed");
-            out.join("kernel").to_str().unwrap().to_string()
-        })
-        .clone()
+    common::gvisor()
+        .join("kernel")
+        .to_str()
+        .unwrap()
+        .to_string()
 }
 
 fn alpine() -> String {
@@ -39,13 +26,70 @@ fn alpine() -> String {
 }
 
 /// A new directory for the sockets of a test's containers, the user's
-/// alone.
+/// alone. On Windows `keep` makes it so itself: one that is made here
+/// lets in whom the directory around it lets in.
 fn sockets(test: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     dir
+}
+
+/// Let others into the directory `dir`.
+fn open_to_others(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // Everyone, by the name the system has for them in every language.
+    #[cfg(windows)]
+    assert!(
+        Command::new("icacls.exe")
+            .arg(dir)
+            .args(["/grant", "*S-1-1-0:(OI)(CI)R"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+/// How many files a `keep` leaves that is ended without a chance to take
+/// anything away: its socket and its lock's file. Windows takes the
+/// lock's file away itself.
+const LEFT: usize = if cfg!(windows) { 1 } else { 2 };
+
+/// `command` is started so that it can be asked to end by itself. On
+/// Windows that is asked of a group of processes: it is one of its own.
+fn to_be_asked(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x200);
+    }
+    command
+}
+
+/// Ask the `keep` that `child` is to end: the signal for that, or on
+/// Windows what the console says when the break key is pressed.
+fn ask_to_end(child: &Child) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGTERM);
+    }
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
+        }
+        assert_ne!(unsafe { GenerateConsoleCtrlEvent(1, child.id()) }, 0);
+    }
 }
 
 fn keep(dir: &Path) -> Command {
@@ -263,6 +307,7 @@ fn a_second_command_runs_in_the_container() {
 /// `keep exec` at a terminal: the command has a terminal of its own, of
 /// that size, which follows the window; the interrupt key is the
 /// command's; and the terminal is as it was afterwards.
+#[cfg(unix)]
 #[test]
 fn a_second_command_at_a_terminal_has_one() {
     let dir = sockets("exec-terminal");
@@ -307,7 +352,7 @@ fn signals_and_the_end_of_the_container_reach_a_second_command() {
     let dir = sockets("exec-signals");
     let mut first = container(&dir, &["--name", "box"], "echo started; read line");
     let start = |script: &str| {
-        let mut child = keep(&dir)
+        let mut child = to_be_asked(&mut keep(&dir))
             .args(["exec", "box", "sh", "-c", script])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -319,7 +364,7 @@ fn signals_and_the_end_of_the_container_reach_a_second_command() {
     };
     let mut second =
         start("trap 'echo caught; exit 5' TERM; echo ready; while :; do sleep 1; done");
-    unsafe { libc::kill(second.id() as i32, libc::SIGTERM) };
+    ask_to_end(&second);
     assert_eq!(until(&mut second, "caught\n"), "caught\n");
     assert_eq!(second.wait().unwrap().code(), Some(5));
 
@@ -409,9 +454,9 @@ fn containers_have_names() {
     // same: the system gave up the lock, and that is what is asked.
     let mut killed = container(&dir, &["--name", "left"], "echo started; read line");
     assert_eq!(names(&dir), "left\n");
-    unsafe { libc::kill(killed.id() as i32, libc::SIGKILL) };
+    killed.kill().unwrap();
     killed.wait().unwrap();
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), LEFT);
     assert_eq!(names(&dir), "");
     assert_eq!(text(&dir, &["left", "true"]).0, Some(125));
     let mut again = container(&dir, &["--name", "left"], "echo started; read line");
@@ -422,7 +467,7 @@ fn containers_have_names() {
     // What a `keep` started later finds left behind by others, it takes
     // away.
     let mut other = container(&dir, &["--name", "abandoned"], "echo started; read line");
-    unsafe { libc::kill(other.id() as i32, libc::SIGKILL) };
+    other.kill().unwrap();
     other.wait().unwrap();
     let mut sweeper = container(&dir, &["--name", "sweeper"], "echo started; read line");
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
@@ -431,7 +476,7 @@ fn containers_have_names() {
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
 
     // A directory that others can get into is not used.
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    open_to_others(&dir);
     let out = keep(&dir).arg("ps").output().unwrap();
     assert_eq!(out.status.code(), Some(125));
     assert!(
@@ -464,6 +509,7 @@ fn a_connection_that_says_nothing_does_no_harm() {
 }
 
 /// One message as the two ends send them.
+#[cfg(unix)]
 fn message(kind: u8, bytes: &[u8]) -> Vec<u8> {
     let mut m = vec![kind];
     m.extend((bytes.len() as u32).to_le_bytes());
@@ -471,6 +517,7 @@ fn message(kind: u8, bytes: &[u8]) -> Vec<u8> {
     m
 }
 
+#[cfg(unix)]
 /// `keep exec` against a container that answers with `answer` and then
 /// goes away: its status, its standard output and its standard error.
 /// The "container" is this test, at a socket where a container's would be.
@@ -506,6 +553,7 @@ fn against(dir: &Path, name: &str, answer: Vec<u8>) -> (Option<i32>, Vec<u8>, St
 /// `keep exec` makes of it bytes for its two outputs and a status, and
 /// nothing else: it does not wait for more than it is sent, takes no
 /// message of any size, and ends when the container says so or goes away.
+#[cfg(unix)]
 #[test]
 fn keep_exec_takes_only_messages_from_a_container() {
     let dir = sockets("exec-hostile");

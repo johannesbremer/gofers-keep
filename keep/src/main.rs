@@ -1,16 +1,11 @@
 use keep::{Keep, Stop};
 use std::process::exit;
 
-/// The servers this machine asks for names, as /etc/resolv.conf lists
-/// them: those with an address of the Internet protocol, version 4, that
-/// a container can reach.
+/// The servers this machine asks for names, as the system lists them:
+/// those that a container can reach.
 fn name_servers() -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string("/etc/resolv.conf") else {
-        return Vec::new();
-    };
-    text.lines()
-        .filter_map(|line| line.trim().strip_prefix("nameserver"))
-        .filter_map(|rest| rest.trim().parse::<std::net::Ipv4Addr>().ok())
+    keep::name_servers()
+        .into_iter()
         .filter(|a| !a.is_loopback() && !a.is_unspecified())
         .map(|a| a.to_string())
         .collect()
@@ -351,9 +346,8 @@ fn main() {
         }
         // The way in for a second command (`keep exec`): a socket of this
         // user's, which the container takes connections on. What comes in
-        // there is not the same on every run. On a system that has no
-        // such way in yet, a container starts without one.
-        if real_time && keep::control::THERE {
+        // there is not the same on every run.
+        if real_time {
             let made = keep::control::listen(&name)
                 .and_then(|listener| keep::net::control(listener).map_err(|e| e.to_string()));
             match made {

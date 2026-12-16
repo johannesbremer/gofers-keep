@@ -53,7 +53,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 /// What `keep` takes from the system's allocator is counted (`heap.rs`).
 #[global_allocator]
 static HEAP: heap::Counted = heap::Counted;
-pub use os::{ILLEGAL_INSTRUCTION, control, more_descriptors};
+pub use os::{ILLEGAL_INSTRUCTION, control, more_descriptors, name_servers};
 pub use supervisor::Stop;
 use supervisor::{Fault, Go, Sandboxes, Supervisor};
 

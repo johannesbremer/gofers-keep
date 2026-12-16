@@ -866,3 +866,15 @@ pub fn set_changed_at(dir: Raw, name: &core::ffi::CStr, ns: u64) -> Result<(), i
     let flags = libc::AT_SYMLINK_NOFOLLOW;
     done(unsafe { libc::utimensat(dir, name.as_ptr(), times(ns).as_ptr(), flags) })
 }
+
+/// The servers this machine asks for names, as /etc/resolv.conf lists
+/// them: those with an address of the Internet protocol, version 4.
+pub fn name_servers() -> Vec<std::net::Ipv4Addr> {
+    let Ok(text) = std::fs::read_to_string("/etc/resolv.conf") else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| line.trim().strip_prefix("nameserver"))
+        .filter_map(|rest| rest.trim().parse().ok())
+        .collect()
+}
