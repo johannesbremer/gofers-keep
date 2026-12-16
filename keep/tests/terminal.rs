@@ -103,6 +103,13 @@ fn a_container_at_a_console_has_a_terminal() {
     // The prompt, without the space at its end: a console does not send
     // spaces that end a line.
     t.until("#");
+    // The shell asks the terminal where the cursor is, and a console
+    // answers, as a terminal does (a pseudo-terminal of a test does not).
+    // BusyBox takes the answer for row 1 and column 5, where the first
+    // prompt of a cleared screen ends, for the start of another key, and
+    // drops it with whatever was typed in the next 50 ms. Nobody types
+    // that fast.
+    std::thread::sleep(Duration::from_millis(500));
     t.type_keys("tty; stty size; echo sum-$((6 * 7)); echo $TERM\r");
     let seen = t.until("xterm");
     for word in ["/dev/pts/0", "30 100", "sum-42"] {
@@ -125,8 +132,9 @@ fn a_container_at_a_console_has_a_terminal() {
 }
 
 /// What is typed at a console of Windows reaches the container, byte for
-/// byte, and nothing else does: not when nothing was asked, and not after
-/// the container has asked the terminal where its cursor is.
+/// byte, and nothing else does when nothing was asked. A container that
+/// asks the terminal where its cursor is gets the console's answer, and
+/// then what is typed.
 #[cfg(windows)]
 #[test]
 fn a_console_gives_a_container_what_was_typed() {
@@ -148,12 +156,22 @@ fn a_console_gives_a_container_what_was_typed() {
     std::thread::sleep(Duration::from_secs(1));
     t.type_keys("ijklmnop");
     let seen = t.until("over");
-    for line in [
-        "first: 61 62 63 64 65 66 67 68.",
-        "second: 69 6a 6b 6c 6d 6e 6f 70.",
-    ] {
-        assert!(seen.contains(line), "no {line:?} in {seen:?}\n{}", t.sent());
-    }
+    let line = "first: 61 62 63 64 65 66 67 68.";
+    assert!(seen.contains(line), "no {line:?} in {seen:?}\n{}", t.sent());
+    // ESC [ row ; column R, in digits, and then the keys.
+    let second = seen.split("second: ").nth(1).unwrap_or("");
+    let answer = second
+        .strip_prefix("1b 5b ")
+        .and_then(|rest| rest.split_once(" 52 69 6a 6b 6c 6d 6e 6f 70."))
+        .map(|(place, _)| place.split(' ').collect::<Vec<_>>())
+        .unwrap_or_default();
+    let digits = |part: &[&str]| !part.is_empty() && part.iter().all(|d| ("30"..="39").contains(d));
+    let place: Vec<&[&str]> = answer.split(|d| *d == "3b").collect();
+    assert!(
+        place.len() == 2 && digits(place[0]) && digits(place[1]),
+        "no answer and keys in {seen:?}\n{}",
+        t.sent()
+    );
     assert_eq!(t.end(), Some(0));
 }
 

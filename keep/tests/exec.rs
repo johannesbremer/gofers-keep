@@ -331,6 +331,13 @@ fn a_second_command_at_a_console_has_a_terminal() {
     // The prompt, without the space at its end: a console does not send
     // spaces that end a line.
     t.until("#");
+    // The shell asks the terminal where the cursor is, and a console
+    // answers, as a terminal does (a pseudo-terminal of a test does not).
+    // BusyBox takes the answer for row 1 and column 5, where the first
+    // prompt of a cleared screen ends, for the start of another key, and
+    // drops it with whatever was typed in the next 50 ms. Nobody types
+    // that fast.
+    std::thread::sleep(Duration::from_millis(500));
     t.type_keys("tty; stty size; echo $TERM\r");
     let seen = t.until("xterm");
     for word in ["/dev/pts/0", "33 111"] {
