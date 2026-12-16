@@ -65,33 +65,6 @@ fn open_to_others(dir: &Path) {
 /// lock's file away itself.
 const LEFT: usize = if cfg!(windows) { 1 } else { 2 };
 
-/// `command` is started so that it can be asked to end by itself. On
-/// Windows that is asked of a group of processes: it is one of its own.
-fn to_be_asked(command: &mut Command) -> &mut Command {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x200);
-    }
-    command
-}
-
-/// Ask the `keep` that `child` is to end: the signal for that, or on
-/// Windows what the console says when the break key is pressed.
-fn ask_to_end(child: &Child) {
-    #[cfg(unix)]
-    unsafe {
-        libc::kill(child.id() as i32, libc::SIGTERM);
-    }
-    #[cfg(windows)]
-    {
-        unsafe extern "system" {
-            fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
-        }
-        assert_ne!(unsafe { GenerateConsoleCtrlEvent(1, child.id()) }, 0);
-    }
-}
-
 fn keep(dir: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_keep"));
     command.env("KEEP_DIR", dir);
@@ -352,7 +325,7 @@ fn signals_and_the_end_of_the_container_reach_a_second_command() {
     let dir = sockets("exec-signals");
     let mut first = container(&dir, &["--name", "box"], "echo started; read line");
     let start = |script: &str| {
-        let mut child = to_be_asked(&mut keep(&dir))
+        let mut child = common::to_be_asked(&mut keep(&dir))
             .args(["exec", "box", "sh", "-c", script])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -364,7 +337,7 @@ fn signals_and_the_end_of_the_container_reach_a_second_command() {
     };
     let mut second =
         start("trap 'echo caught; exit 5' TERM; echo ready; while :; do sleep 1; done");
-    ask_to_end(&second);
+    common::ask_to_end(&second);
     assert_eq!(until(&mut second, "caught\n"), "caught\n");
     assert_eq!(second.wait().unwrap().code(), Some(5));
 

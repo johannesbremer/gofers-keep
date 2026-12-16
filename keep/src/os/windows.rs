@@ -3,8 +3,8 @@
 //! Programs run and containers start with what is here: memory, code
 //! memory, faults, the standard streams, the clocks, random bytes,
 //! sockets, a share of a processor, files, the way in for a second
-//! command, and what the console says in place of signals. What is not
-//! written yet refuses: the terminal.
+//! command, the console as a tenant's terminal, and what the console
+//! says in place of signals.
 //!
 //! Memory. Windows gives memory in a way of its own. Address space is
 //! reserved as a placeholder, which can be split into smaller ones, and a
@@ -21,7 +21,7 @@ use super::{Access, How, Raw, Waited, Written};
 use core::ffi::c_void;
 use core::ptr::{null, null_mut};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_CASE_SENSITIVE_INFORMATION, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE,
@@ -82,8 +82,13 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_TYPE_CHAR, FILE_TYPE_PIPE, GetFileType, ReadFile, WriteFile,
 };
 use windows_sys::Win32::System::Console::{
-    CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, GetStdHandle, STD_ERROR_HANDLE,
-    STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
+    CONSOLE_SCREEN_BUFFER_INFO, CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT,
+    DISABLE_NEWLINE_AUTO_RETURN, ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_INPUT,
+    ENABLE_VIRTUAL_TERMINAL_PROCESSING, ENABLE_WINDOW_INPUT, ENABLE_WRAP_AT_EOL_OUTPUT,
+    GetConsoleCP, GetConsoleMode, GetConsoleOutputCP, GetConsoleScreenBufferInfo,
+    GetNumberOfConsoleInputEvents, GetStdHandle, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW,
+    STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCP, SetConsoleCtrlHandler,
+    SetConsoleMode, SetConsoleOutputCP, WINDOW_BUFFER_SIZE_EVENT,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, CONTEXT, EXCEPTION_POINTERS, FlushInstructionCache,
@@ -639,6 +644,10 @@ pub unsafe fn read_file_at(
 /// read. A console is asked whether anything happened at it, which may be
 /// something else than a key: then reading waits for one.
 pub fn input_ready() -> bool {
+    if RAW.load(Ordering::SeqCst) {
+        typed(false);
+        return !TYPED.lock().unwrap_or_else(|e| e.into_inner()).0.is_empty();
+    }
     let input = standard(super::INPUT);
     match unsafe { GetFileType(input) } {
         FILE_TYPE_PIPE => {
@@ -656,6 +665,10 @@ pub fn input_ready() -> bool {
 /// Copy up to `len` bytes of standard input to `addr`. How many were
 /// copied, 0 at the end of the input; `None` for an error.
 pub unsafe fn input(addr: u64, len: u64) -> Option<u64> {
+    if RAW.load(Ordering::SeqCst) {
+        let bytes = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len as usize) };
+        return Some(read_typed(bytes) as u64);
+    }
     unsafe { read_from(standard(super::INPUT), addr as *mut u8, len) }.ok()
 }
 
@@ -887,6 +900,7 @@ pub fn write(raw: Raw, bytes: &[u8]) -> Result<usize, i32> {
 /// system's error.
 pub fn read(raw: Raw, bytes: &mut [u8]) -> Result<usize, i32> {
     match raw {
+        super::INPUT if RAW.load(Ordering::SeqCst) => Ok(read_typed(bytes)),
         super::INPUT => unsafe { read_from(standard(raw), bytes.as_mut_ptr(), bytes.len() as u64) }
             .map(|n| n as usize),
         _ => receive(raw, bytes),
@@ -1155,28 +1169,172 @@ pub fn linux_error(host: i32) -> u64 {
 
 /* What reaches a tenant from outside */
 
-/// The settings of a terminal. `keep` takes no console for a tenant yet.
+/// The settings of a console: how it takes keys, how it shows what is
+/// written to it, and in which encodings.
 #[derive(Clone, Copy)]
-pub struct Terminal;
+pub struct Terminal {
+    input: u32,
+    output: u32,
+    input_page: u32,
+    output_page: u32,
+}
 
-/// The settings of the terminal that standard input and standard output
-/// are, if they are one: none yet.
+/// UTF-8, as Windows numbers encodings.
+const UTF_8: u32 = 65001;
+
+/// Whether the console is the tenant's now: then its keys are read here,
+/// one event at a time (`typed`).
+static RAW: AtomicBool = AtomicBool::new(false);
+
+/// The settings of the console that standard input and standard output
+/// are, if they are one.
 pub fn terminal() -> Option<Terminal> {
-    None
+    let (mut input, mut output) = (0, 0);
+    unsafe {
+        if GetConsoleMode(standard(super::INPUT), &mut input) == 0
+            || GetConsoleMode(standard(super::OUTPUT), &mut output) == 0
+        {
+            return None;
+        }
+        Some(Terminal {
+            input,
+            output,
+            input_page: GetConsoleCP(),
+            output_page: GetConsoleOutputCP(),
+        })
+    }
 }
 
 impl Terminal {
+    /// Take the console's own handling of lines and keys away: every key
+    /// comes as it is typed, as the bytes a terminal sends for it, and
+    /// what is written is shown as a terminal shows it. Returns whether it
+    /// did: a console that knows no such bytes is left as it was.
     pub fn make_raw(&self) -> bool {
-        false
+        let input = ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_WINDOW_INPUT;
+        let output = ENABLE_PROCESSED_OUTPUT
+            | ENABLE_WRAP_AT_EOL_OUTPUT
+            | ENABLE_VIRTUAL_TERMINAL_PROCESSING
+            | DISABLE_NEWLINE_AUTO_RETURN;
+        let done = unsafe {
+            SetConsoleMode(standard(super::INPUT), input) != 0
+                && SetConsoleMode(standard(super::OUTPUT), output) != 0
+                && SetConsoleCP(UTF_8) != 0
+                && SetConsoleOutputCP(UTF_8) != 0
+        };
+        if done {
+            RAW.store(true, Ordering::SeqCst);
+        } else {
+            self.set();
+        }
+        done
     }
 
-    pub fn set(&self) {}
+    /// Give the console these settings. Only calls that may be made
+    /// anywhere.
+    pub fn set(&self) {
+        RAW.store(false, Ordering::SeqCst);
+        unsafe {
+            SetConsoleMode(standard(super::INPUT), self.input);
+            SetConsoleMode(standard(super::OUTPUT), self.output);
+            SetConsoleCP(self.input_page);
+            SetConsoleOutputCP(self.output_page);
+        }
+    }
 }
 
-/// The rows and columns of the terminal that standard input is; 0 for
-/// what it does not know.
+/// The rows and columns of the console's window; 0 for what it does not
+/// know.
 pub fn terminal_size() -> (u16, u16) {
-    (0, 0)
+    let mut is: CONSOLE_SCREEN_BUFFER_INFO = unsafe { core::mem::zeroed() };
+    if unsafe { GetConsoleScreenBufferInfo(standard(super::OUTPUT), &mut is) } == 0 {
+        return (0, 0);
+    }
+    let window = is.srWindow;
+    (
+        (window.Bottom - window.Top + 1).max(0) as u16,
+        (window.Right - window.Left + 1).max(0) as u16,
+    )
+}
+
+/// What was typed at the tenant's console and is not read yet, as UTF-8,
+/// and the first half of a letter that takes two of Windows's 16 bits.
+static TYPED: Mutex<(Vec<u8>, u16)> = Mutex::new((Vec::new(), 0));
+
+/// Take what happened at the tenant's console since this was last
+/// called: the keys go to `TYPED`, and a new size of the window is a
+/// signal. With `wait`, wait until something is there. A console tells
+/// more than keys, and a read of its bytes would wait for a key after
+/// something else has happened: so each thing that happened is taken by
+/// itself.
+fn typed(wait: bool) {
+    let console = standard(super::INPUT);
+    let mut typed = TYPED.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let mut there = 0;
+        if unsafe { GetNumberOfConsoleInputEvents(console, &mut there) } == 0 {
+            return;
+        }
+        if there == 0 {
+            if !wait || !typed.0.is_empty() {
+                return;
+            }
+            unsafe { WaitForSingleObject(console, u32::MAX) };
+        }
+        let mut events: [INPUT_RECORD; 64] = unsafe { core::mem::zeroed() };
+        let mut count = 0;
+        if unsafe { ReadConsoleInputW(console, events.as_mut_ptr(), 64, &mut count) } == 0 {
+            return;
+        }
+        for event in &events[..count as usize] {
+            if event.EventType as u32 == WINDOW_BUFFER_SIZE_EVENT {
+                if let Some(f) = ON_SIGNAL.get() {
+                    f(SIZE_CHANGED);
+                }
+                continue;
+            }
+            if event.EventType as u32 != KEY_EVENT {
+                continue;
+            }
+            let key = unsafe { event.Event.KeyEvent };
+            let unit = unsafe { key.uChar.UnicodeChar };
+            // A key that went down, or a letter that was put together
+            // from several keys and comes when the last is let go.
+            if unit == 0 || (key.bKeyDown == 0 && key.wVirtualKeyCode != 0x12) {
+                continue;
+            }
+            let letter = match (typed.1, unit) {
+                (0xD800..=0xDBFF, 0xDC00..=0xDFFF) => {
+                    let both = [typed.1, unit];
+                    typed.1 = 0;
+                    char::decode_utf16(both).next().and_then(Result::ok)
+                }
+                (_, 0xD800..=0xDBFF) => {
+                    typed.1 = unit;
+                    None
+                }
+                _ => char::from_u32(unit as u32),
+            };
+            if let Some(letter) = letter {
+                let mut bytes = [0u8; 4];
+                let bytes = letter.encode_utf8(&mut bytes).as_bytes();
+                for _ in 0..key.wRepeatCount.max(1) {
+                    typed.0.extend(bytes);
+                }
+            }
+        }
+    }
+}
+
+/// Take up to `bytes.len()` bytes of what was typed at the tenant's
+/// console, after waiting until something was.
+fn read_typed(bytes: &mut [u8]) -> usize {
+    typed(true);
+    let mut typed = TYPED.lock().unwrap_or_else(|e| e.into_inner());
+    let n = bytes.len().min(typed.0.len());
+    bytes[..n].copy_from_slice(&typed.0[..n]);
+    typed.0.drain(..n);
+    n
 }
 
 /// The signals that are passed on to a tenant, by Linux's numbers, which

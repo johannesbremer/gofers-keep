@@ -128,3 +128,30 @@ pub fn keep_with_input(args: &[&str], input: &str) -> (Option<i32>, String, Stri
         String::from_utf8(stderr).unwrap(),
     )
 }
+
+/// `command` is started so that it can be asked to end by itself. On
+/// Windows that is asked of a group of processes: it is one of its own.
+pub fn to_be_asked(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x200);
+    }
+    command
+}
+
+/// Ask the `keep` that `child` is to end: the signal for that, or on
+/// Windows what the console says when the break key is pressed.
+pub fn ask_to_end(child: &std::process::Child) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGTERM);
+    }
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
+        }
+        assert_ne!(unsafe { GenerateConsoleCtrlEvent(1, child.id()) }, 0);
+    }
+}

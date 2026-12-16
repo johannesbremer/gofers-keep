@@ -5,34 +5,22 @@
 //! holds the master end, as a terminal program does. It types by writing
 //! there and sees the screen by reading there.
 
-// Not on Windows yet: this needs what `keep` does not do there so far
-// (a directory of the host, the way in for a second command, a terminal).
-#![cfg(unix)]
-
 mod common;
+use common::ask_to_end;
+#[cfg(unix)]
 use common::{AtTerminal, handles_lines, window};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
-use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
 use std::time::Duration;
 
-/// The container's kernel, built once.
+/// The container's kernel.
 fn kernel() -> String {
-    static KERNEL: OnceLock<String> = OnceLock::new();
-    KERNEL
-        .get_or_init(|| {
-            let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("gvisor");
-            assert!(
-                std::env::var_os("GVISOR_SRC").is_some(),
-                "GVISOR_SRC is not set: run the tests inside `nix develop`"
-            );
-            let build = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../gvisor/build.sh");
-            let status = Command::new(build).arg(&out).status().unwrap();
-            assert!(status.success(), "gvisor/build.sh failed");
-            out.join("kernel").to_str().unwrap().to_string()
-        })
-        .clone()
+    common::gvisor()
+        .join("kernel")
+        .to_str()
+        .unwrap()
+        .to_string()
 }
 
 fn alpine() -> String {
@@ -45,6 +33,7 @@ fn alpine() -> String {
 /// and follows it, the interrupt key interrupts the command in the
 /// foreground and not the shell, and the container ends as its shell does.
 /// Afterwards the real terminal is as it was.
+#[cfg(unix)]
 #[test]
 fn a_container_at_a_terminal_has_a_terminal() {
     let kernel = kernel();
@@ -103,7 +92,7 @@ fn a_container_at_a_terminal_has_a_terminal() {
 /// `keep` with pipes, to send it signals: the child, and what it has
 /// written so far.
 fn piped(args: &[&str]) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_keep"))
+    common::to_be_asked(&mut Command::new(env!("CARGO_BIN_EXE_keep")))
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -133,7 +122,7 @@ fn a_signal_for_keep_is_the_containers() {
     let script = "trap 'echo caught; exit 5' TERM; echo ready; while :; do sleep 1; done";
     let mut child = piped(&["run", "--kernel", &kernel, &alpine(), "sh", "-c", script]);
     output_until(&mut child, "ready\n");
-    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    ask_to_end(&child);
     assert_eq!(output_until(&mut child, "caught\n"), "caught\n");
     assert_eq!(child.wait().unwrap().code(), Some(5));
 }
@@ -146,10 +135,10 @@ fn the_second_signal_ends_keep() {
     let script = "trap '' TERM; echo ready; sleep 1000";
     let mut child = piped(&["run", "--kernel", &kernel, &alpine(), "sh", "-c", script]);
     output_until(&mut child, "ready\n");
-    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    ask_to_end(&child);
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(child.try_wait().unwrap(), None, "the first signal ended it");
-    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    ask_to_end(&child);
     assert_eq!(child.wait().unwrap().code(), Some(128 + 15));
 }
 
@@ -158,28 +147,33 @@ fn the_second_signal_ends_keep() {
 /// without one the signal ends the program, as it does on Linux.
 #[test]
 fn a_signal_for_keep_is_the_programs() {
-    use std::io::Read;
     let program = common::guests().join("waits");
     let program = program.to_str().unwrap();
-    let mut child = piped(&[program]);
-    output_until(&mut child, "ready\n");
-    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(child.try_wait().unwrap(), None, "the interrupt ended it");
-    // Its input ends.
-    drop(child.stdin.take());
-    let mut rest = String::new();
-    child
-        .stdout
-        .as_mut()
-        .unwrap()
-        .read_to_string(&mut rest)
-        .unwrap();
-    assert_eq!(rest, "interrupts: 1\n");
-    assert_eq!(child.wait().unwrap().code(), Some(0));
+    // On Windows a test can send the break key to one program, and the
+    // interrupt key only to all at its console, itself among them.
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        let mut child = piped(&[program]);
+        output_until(&mut child, "ready\n");
+        unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(child.try_wait().unwrap(), None, "the interrupt ended it");
+        // Its input ends.
+        drop(child.stdin.take());
+        let mut rest = String::new();
+        child
+            .stdout
+            .as_mut()
+            .unwrap()
+            .read_to_string(&mut rest)
+            .unwrap();
+        assert_eq!(rest, "interrupts: 1\n");
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+    }
 
     let mut child = piped(&[program]);
     output_until(&mut child, "ready\n");
-    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    ask_to_end(&child);
     assert_eq!(child.wait().unwrap().code(), Some(128 + 15));
 }
