@@ -22,6 +22,13 @@
 #                              did to FILE (cpu/)
 #   tools/ci.sh model FILE...  compare such files with the model of the
 #                              CPU that the proofs are about. Needs Lean
+#   tools/ci.sh images KERNEL [NAME ...]
+#                              start a container from each image that
+#                              many people run, or from those named, and
+#                              have it do what it is for (tools/images.py):
+#                              with the optimised `keep`, the container's
+#                              kernel in the file KERNEL, and the images
+#                              fetched by Python, by their digests
 #
 # `proofs` builds the four Lean packages. A proof that does not check, a
 # main theorem that comes to rest on another axiom (the `#guard_msgs` in
@@ -121,8 +128,22 @@ model)
     done
     exit $status
     ;;
+images)
+    [ $# -ge 2 ] || { echo "usage: tools/ci.sh images KERNEL [NAME ...]" >&2; exit 2; }
+    kernel=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
+    shift 2
+    echo "== keep: cargo build --release"
+    (cd "$root/keep" && cargo build --release)
+    # On Windows `python3` may be a file that only offers to install it.
+    python=python3
+    [ "${OS:-}" = Windows_NT ] && python=python
+    # The table is the job's summary too. A machine of CI is slower than
+    # the one the times in docs/IMAGES.md are from, and does other things.
+    KEEP_KERNEL=$kernel KEEP_SLOW=${KEEP_SLOW:-5} "$python" "$root/tools/images.py" \
+        --fetch "$root/keep/target/tmp/images" "$@" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+    ;;
 *)
-    echo "usage: tools/ci.sh proofs | tests | keep | portable | machine FILE | model FILE..." >&2
+    echo "usage: tools/ci.sh proofs | tests | keep | portable | machine FILE | model FILE... | images KERNEL" >&2
     exit 2
     ;;
 esac

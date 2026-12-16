@@ -14,6 +14,14 @@
 # programs, which are arm64 Linux programs on every system, are built by
 # `guests` in the pinned environment on Linux and handed over.
 #
+# `images` starts, on each of the three systems, a container from each of
+# the images that many people run (tools/images.json, docs/IMAGES.md) and
+# has it do what it is for: a web server answers, a database stores and
+# sums. It needs no Nix anywhere: the optimised `keep` is built with the
+# runner's rustup, the container's kernel is the one `guests` built, and
+# the images are fetched by Python, each by its digest
+# (tools/fetch_image.py).
+#
 # Two more jobs are about all three systems. `machine` runs what needs
 # neither Lean nor the pinned environment: the tests of the crates that know no system, and
 # single instructions of the whitelist on the runner's CPU (cpu/). `model`
@@ -149,6 +157,33 @@ jobs:
           # An error of Windows that has no number of Linux is said.
           KEEP_ERRORS: 1
         run: tools/ci.sh keep
+
+  images:
+    name: Images that many people run (${{ matrix.os }})
+    needs: guests
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04-arm, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: rustup toolchain install && rustc --version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: handed
+          path: handed
+      - name: Start a container from each image and have it do what it is for
+        env:
+          KEEP_ERRORS: 1
+        run: tools/ci.sh images handed/gvisor/kernel
 
   machine:
     name: Machine (${{ matrix.os }})

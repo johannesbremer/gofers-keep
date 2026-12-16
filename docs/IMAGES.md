@@ -1,7 +1,7 @@
 # Images that many people run
 
 What `keep` does with thirty-seven of Docker's own official images, unchanged, each
-pinned by its digest in `flake.nix` (`image-NAME`). `tools/images.py`
+pinned by its digest in `tools/images.json`. `tools/images.py`
 starts each one, has it do what it is for, and prints the table below.
 Nothing in it reaches out: a container has no network, or one port of
 this machine's loopback.

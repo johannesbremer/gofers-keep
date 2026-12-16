@@ -2,13 +2,18 @@
 """Try containers from images that many people run: start each, have it do
 what it is for, and say whether it did and how long it took.
 
-    tools/images.py [NAME ...]
+    tools/images.py [--fetch DIRECTORY] [NAME ...]
 
 The images are Docker's own official images, unchanged, each by its digest
-(`flake.nix`, the packages `image-NAME`); one is fetched from Docker's
-registry when it is first asked for. Run inside `nix develop`, after
-`cargo build --release` in keep/ and `gvisor/build.sh keep/target/tmp/gvisor`
-(or with KEEP_KERNEL set to a container's kernel).
+(`tools/images.json`); one is fetched from Docker's registry when it is
+first asked for, by Nix (`nix build .#image-NAME`). Run inside `nix
+develop`, after `cargo build --release` in keep/ and `gvisor/build.sh
+keep/target/tmp/gvisor` (or with KEEP_KERNEL set to a container's kernel).
+
+With `--fetch` nothing of Nix is needed, as in CI on the three systems:
+`tools/fetch_image.py` fetches each image into DIRECTORY, a few ahead of
+the checks, and each is taken away after its check. KEEP_SLOW=N gives
+every check N times the time before it is given up, for a slow machine.
 
 Nothing here reaches out: a container gets no network, or one port of this
 machine's loopback, which is asked from here. What is printed is a table
@@ -23,18 +28,67 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-KEEP = ROOT / "keep" / "target" / "release" / "keep"
+WINDOWS = os.name == "nt"
+KEEP = ROOT / "keep" / "target" / "release" / ("keep.exe" if WINDOWS else "keep")
 KERNEL = os.environ.get("KEEP_KERNEL") or str(ROOT / "keep" / "target" / "tmp" / "gvisor" / "kernel")
+SLOW = float(os.environ.get("KEEP_SLOW", "1"))
+# What a container writes is read as UTF-8 on every system.
+TEXT = {"text": True, "encoding": "utf-8", "errors": "replace"}
+
+
+class Fetched:
+    """The images `names`, fetched without Nix into a directory: three at
+    a time, in their order, and no more than four that are not taken away
+    yet. The large ones are a gigabyte and more."""
+
+    def __init__(self, directory: pathlib.Path, names: list[str]):
+        import concurrent.futures
+        directory.mkdir(parents=True, exist_ok=True)
+        self.directory = directory
+        self.files = {name: concurrent.futures.Future() for name in names}
+        self.names = iter(names)
+        self.next = threading.Lock()
+        self.room = threading.Semaphore(4)
+        for _ in range(3):
+            threading.Thread(target=self.work, daemon=True).start()
+
+    def work(self) -> None:
+        import fetch_image
+        while True:
+            with self.next:
+                name = next(self.names, None)
+                if name is None:
+                    return
+                self.room.acquire()
+            out = self.directory / f"{name}.tar"
+            try:
+                fetch_image.fetch(name, out)
+                self.files[name].set_result(str(out))
+            except Exception as error:
+                self.files[name].set_exception(RuntimeError(f"not fetched: {error}"))
+
+    def file(self, name: str) -> str:
+        return self.files[name].result()
+
+    def done(self, name: str) -> None:
+        (self.directory / f"{name}.tar").unlink(missing_ok=True)
+        self.room.release()
+
+
+FETCHED: Fetched | None = None
 
 
 def image(name: str) -> str:
     """The file of the image `name`, fetched if it is not there yet."""
+    if FETCHED:
+        return FETCHED.file(name)
     out = subprocess.run(
         ["nix", "build", f".#image-{name}", "--no-link", "--print-out-paths"],
         cwd=ROOT, capture_output=True, text=True)
@@ -55,7 +109,7 @@ def run(name: str, command: list[str], options: tuple[str, ...] = (), limit: int
     start = time.monotonic()
     done = subprocess.run(
         [str(KEEP), "run", "--kernel", KERNEL, "--network", "none", *options, file, *command],
-        capture_output=True, text=True, timeout=limit, stdin=subprocess.DEVNULL)
+        capture_output=True, **TEXT, timeout=limit * SLOW, stdin=subprocess.DEVNULL)
     seconds = time.monotonic() - start
     if done.returncode != 0:
         raise RuntimeError(f"status {done.returncode}: {(done.stderr or done.stdout).strip()[-200:]}")
@@ -70,9 +124,12 @@ class Serving:
         self.log = tempfile.TemporaryFile()
         file = image(name)
         self.start = time.monotonic()
+        # On Windows what asks `keep` to end is sent to a group of
+        # processes: `keep` is one of its own, or this tool would end too.
         self.process = subprocess.Popen(
             [str(KEEP), "run", "--kernel", KERNEL, "--name", self.name, *options, file, *command],
-            stdout=self.log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+            stdout=self.log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if WINDOWS else 0)
 
     def said(self) -> str:
         self.log.seek(0)
@@ -80,6 +137,7 @@ class Serving:
 
     def wait_for(self, ready, limit: int = 180) -> float:
         """Wait until `ready()` holds: the seconds since the start."""
+        limit *= SLOW
         while time.monotonic() - self.start < limit:
             if self.process.poll() is not None:
                 raise RuntimeError(f"ended with status {self.process.returncode}: {self.said().strip()[-300:]}")
@@ -93,7 +151,7 @@ class Serving:
         """A second command in the container: what it wrote, and the seconds."""
         start = time.monotonic()
         done = subprocess.run([str(KEEP), "exec", self.name, *command],
-                              capture_output=True, text=True, timeout=limit, stdin=subprocess.DEVNULL)
+                              capture_output=True, **TEXT, timeout=limit * SLOW, stdin=subprocess.DEVNULL)
         if done.returncode != 0:
             raise RuntimeError(f"{command[0]}: status {done.returncode}: {(done.stderr or done.stdout).strip()[-200:]}")
         return done.stdout, time.monotonic() - start
@@ -103,11 +161,12 @@ class Serving:
 
     def __exit__(self, *_):
         if self.process.poll() is None:
-            self.process.send_signal(signal.SIGTERM)
             try:
-                self.process.wait(timeout=30)
-            except subprocess.TimeoutExpired:
+                self.process.send_signal(signal.CTRL_BREAK_EVENT if WINDOWS else signal.SIGTERM)
+                self.process.wait(timeout=30 * SLOW)
+            except (OSError, subprocess.TimeoutExpired):
                 self.process.kill()
+                self.process.wait()
         self.log.close()
 
 
@@ -117,7 +176,7 @@ def expect(got: str, wanted: str) -> None:
 
 
 def fetch(port: int, path: str = "/") -> str:
-    with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5) as page:
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5 * SLOW) as page:
         return page.read().decode(errors="replace")
 
 
@@ -212,7 +271,7 @@ def memcached():
     port = free_port()
 
     def ask(what: bytes) -> bytes:
-        with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        with socket.create_connection(("127.0.0.1", port), timeout=5 * SLOW) as s:
             s.sendall(what)
             return s.recv(4096)
 
@@ -316,7 +375,7 @@ def registry():
         headers = {"Content-Type": "application/octet-stream"} if body else {}
         request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=body,
                                          method=method, headers=headers)
-        with urllib.request.urlopen(request, timeout=5) as answer:
+        with urllib.request.urlopen(request, timeout=5 * SLOW) as answer:
             return answer.status, answer.headers, answer.read()
 
     with Serving("registry", ("--publish", f"{port}:5000")) as server:
@@ -380,7 +439,7 @@ def nats():
     port = free_port()
 
     def talk() -> bytes:
-        with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        with socket.create_connection(("127.0.0.1", port), timeout=5 * SLOW) as s:
             got = b""
             s.sendall(b"CONNECT {}\r\nSUB t 1\r\nPUB t 9\r\na message\r\nPING\r\n")
             while b"PONG" not in got:
@@ -471,7 +530,7 @@ def zookeeper():
     port = free_port()
 
     def ask(word: bytes) -> bytes:
-        with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        with socket.create_connection(("127.0.0.1", port), timeout=5 * SLOW) as s:
             s.sendall(word)
             return s.recv(4096)
 
@@ -610,7 +669,15 @@ CHECKS = [ubuntu, debian, nginx, httpd, redis, memcached, postgres, mariadb, pyt
 
 
 def main() -> int:
+    global FETCHED
     wanted = sys.argv[1:]
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if wanted[:1] == ["--fetch"]:
+        if len(wanted) < 2:
+            sys.exit(__doc__)
+        directory, wanted = pathlib.Path(wanted[1]), wanted[2:]
+        sys.path.insert(0, str(ROOT / "tools"))
+        FETCHED = Fetched(directory, [c.__name__ for c in CHECKS if not wanted or c.__name__ in wanted])
     failed = 0
     print("| Image | What it did | Seconds |")
     print("|---|---|---|")
@@ -626,6 +693,8 @@ def main() -> int:
             failed += 1
             print(f"| `{name}` | **failed**: {' '.join(str(error).split())[:300]} | |")
             sys.stdout.flush()
+        if FETCHED:
+            FETCHED.done(name)
     return 1 if failed else 0
 
 
