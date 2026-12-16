@@ -106,7 +106,7 @@ fn a_container_at_a_console_has_a_terminal() {
     t.type_keys("tty; stty size; echo sum-$((6 * 7)); echo $TERM\r");
     let seen = t.until("xterm");
     for word in ["/dev/pts/0", "30 100", "sum-42"] {
-        assert!(seen.contains(word), "no {word} in {seen:?}");
+        assert!(seen.contains(word), "no {word} in {seen:?}\n{}", t.sent());
     }
     // The window gets another size.
     t.resize(40, 120);
@@ -122,6 +122,39 @@ fn a_container_at_a_console_has_a_terminal() {
     t.until("went-9-on");
     t.type_keys("exit 5\r");
     assert_eq!(t.end(), Some(5));
+}
+
+/// What is typed at a console of Windows reaches the container, byte for
+/// byte, and nothing else does: not when nothing was asked, and not after
+/// the container has asked the terminal where its cursor is.
+#[cfg(windows)]
+#[test]
+fn a_console_gives_a_container_what_was_typed() {
+    let kernel = kernel();
+    let script = "stty raw -echo; echo ready-1; \
+        a=$(timeout 4 dd bs=1 count=64 2>/dev/null | od -An -tx1); \
+        printf '\\033[6n'; echo ready-2; \
+        b=$(timeout 4 dd bs=1 count=64 2>/dev/null | od -An -tx1); \
+        stty sane; echo first: $a.; echo second: $b.; echo over";
+    let mut t = AtTerminal::start(
+        &["run", "--kernel", &kernel, &alpine(), "sh", "-c", script],
+        30,
+        100,
+    );
+    t.until("ready-1");
+    std::thread::sleep(Duration::from_secs(1));
+    t.type_keys("abcdefgh");
+    t.until("ready-2");
+    std::thread::sleep(Duration::from_secs(1));
+    t.type_keys("ijklmnop");
+    let seen = t.until("over");
+    for line in [
+        "first: 61 62 63 64 65 66 67 68.",
+        "second: 69 6a 6b 6c 6d 6e 6f 70.",
+    ] {
+        assert!(seen.contains(line), "no {line:?} in {seen:?}\n{}", t.sent());
+    }
+    assert_eq!(t.end(), Some(0));
 }
 
 /// `keep` with pipes, to send it signals: the child, and what it has

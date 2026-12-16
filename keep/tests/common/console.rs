@@ -49,6 +49,8 @@ pub struct AtTerminal {
     /// What was on the screen and has not been looked at yet, without
     /// the sequences.
     pub screen: String,
+    /// The last of what the console sent, as it sent it.
+    sent: Vec<u8>,
 }
 
 /// One word of a command line, as Windows takes a line apart.
@@ -156,6 +158,7 @@ impl AtTerminal {
                 process: started.hProcess,
                 within: In::Text,
                 screen: String::new(),
+                sent: Vec::new(),
             }
         }
     }
@@ -224,6 +227,9 @@ impl AtTerminal {
         if read == 0 || n == 0 {
             return false;
         }
+        self.sent.extend(&bytes[..n as usize]);
+        let more = self.sent.len().saturating_sub(4096);
+        self.sent.drain(..more);
         let mut text = Vec::new();
         for &byte in &bytes[..n as usize] {
             self.within = match (self.within, byte) {
@@ -247,6 +253,15 @@ impl AtTerminal {
         true
     }
 
+    /// The last of what the console sent, with its sequences, for a
+    /// report of what went wrong.
+    pub fn sent(&self) -> String {
+        format!(
+            "The console sent: {:?}",
+            String::from_utf8_lossy(&self.sent)
+        )
+    }
+
     /// Wait until `text` is on the screen, and give what came up to its
     /// end. What follows it stays for the next look.
     pub fn until(&mut self, text: &str) -> String {
@@ -258,8 +273,9 @@ impl AtTerminal {
             }
             assert!(
                 start.elapsed() < Duration::from_secs(120),
-                "{text:?} did not come. On the screen: {:?}",
-                self.screen
+                "{text:?} did not come. On the screen: {:?}\n{}",
+                self.screen,
+                self.sent()
             );
             self.look(1000);
         }
