@@ -81,10 +81,12 @@
         arch = "arm64";
       };
       # Images that many people run, to try containers on
-      # (`tools/images.py`). Docker's own official images, each by its
-      # digest. They are not part of the environment: one is fetched when
-      # it is asked for, with `nix build .#image-NAME`.
-      popular = builtins.fromJSON (builtins.readFile ./tools/images.json);
+      # (`tools/images.py`), each by its digest. They are not part of the
+      # environment: one is fetched when it is asked for, with `nix build
+      # .#image-NAME`. One that has no hash for Nix yet is only fetched
+      # without Nix (`tools/fetch_image.py`).
+      popular = nixpkgs.lib.filterAttrs (_: pin: pin ? hash)
+        (builtins.fromJSON (builtins.readFile ./tools/images.json));
     in
     {
       packages = forAllSystems (system:

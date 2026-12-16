@@ -82,8 +82,9 @@ impl Drop for Lent {
 }
 
 /// Who `keep` runs as, or who owns what it makes: the system's name for
-/// them, in memory that begins with where the name is.
-struct Who([u64; 32]);
+/// them, in memory that begins with where in that memory the name is. So
+/// the memory stays where it is.
+struct Who(Box<[u64; 32]>);
 
 impl Who {
     fn of(class: TOKEN_INFORMATION_CLASS) -> Result<Who, String> {
@@ -92,8 +93,8 @@ impl Who {
             return Err("the system does not say who you are".into());
         }
         let token = Held(token);
-        let mut who = Who([0; 32]);
-        let (size, mut needed) = (core::mem::size_of_val(&who.0) as u32, 0);
+        let mut who = Who(Box::new([0; 32]));
+        let (size, mut needed) = (core::mem::size_of_val(&*who.0) as u32, 0);
         let at = who.0.as_mut_ptr().cast();
         if unsafe { GetTokenInformation(token.0, class, at, size, &mut needed) } == 0 {
             return Err("the system does not say who you are".into());

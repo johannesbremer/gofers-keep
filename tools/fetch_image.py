@@ -3,6 +3,7 @@
 nothing but Python: for a machine without Nix, as in CI on Windows.
 
     tools/fetch_image.py NAME OUT
+    tools/fetch_image.py --digest IMAGE:TAG
 
 OUT is a file of the format `docker save` writes, as `nix build
 .#image-NAME` gives it: the image's configuration as the registry has it,
@@ -14,7 +15,11 @@ packed layers by their digests, and the configuration names the unpacked
 layers by theirs: each of them is hashed as it arrives, and OUT is there
 only if every one was what it was named. So it does not matter which
 registry answers. Docker's own is asked first, then two that keep copies
-of Docker's official images.
+of its images.
+
+The second form prints the digest that a registry has for a tag today,
+for a new line of tools/images.json: `ubuntu:24.04`, or with the name of
+who publishes it, `grafana/grafana:11.3.0`.
 """
 import hashlib
 import json
@@ -29,12 +34,22 @@ import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-# A registry's host, and what it calls the official image NAME.
+# A registry's host, and what it calls an official image NAME of Docker's
+# and an image WHO/NAME of someone else's on Docker's registry: `None`
+# where it has no copies of those.
 REGISTRIES = [
-    ("registry-1.docker.io", "library/{}"),
-    ("public.ecr.aws", "docker/library/{}"),
-    ("mirror.gcr.io", "library/{}"),
+    ("registry-1.docker.io", "library/{}", "{}"),
+    ("public.ecr.aws", "docker/library/{}", None),
+    ("mirror.gcr.io", "library/{}", "{}"),
 ]
+
+
+def registries(name: str):
+    """The registries that may have the image `name`, each ready to ask."""
+    for host, official, other in REGISTRIES:
+        form = other if "/" in name else official
+        if form:
+            yield host, Registry(host, form.format(name))
 
 LISTS = ["application/vnd.oci.image.index.v1+json",
          "application/vnd.docker.distribution.manifest.list.v2+json"]
@@ -193,10 +208,10 @@ def fetch(name: str, out: pathlib.Path) -> None:
     pin = json.loads((ROOT / "tools" / "images.json").read_text())[name]
     part = out.with_name(out.name + ".part")
     failed = []
-    for host, repository in REGISTRIES:
+    for host, registry in registries(pin["name"]):
         try:
             with open(part, "wb") as file:
-                Registry(host, repository.format(pin["name"])).image(pin["digest"], file)
+                registry.image(pin["digest"], file)
             part.replace(out)
             return
         except (OSError, ValueError, KeyError, TypeError, zlib.error) as error:
@@ -205,7 +220,24 @@ def fetch(name: str, out: pathlib.Path) -> None:
     raise RuntimeError("; ".join(failed))
 
 
+def digest(image: str) -> str:
+    """The digest a registry has for `image`, a name and a tag."""
+    name, _, tag = image.partition(":")
+    failed = []
+    for host, registry in registries(name):
+        try:
+            with registry.open(f"manifests/{tag or 'latest'}", LISTS + MANIFESTS) as answer:
+                body = answer.read(SMALL)
+            return "sha256:" + hashlib.sha256(body).hexdigest()
+        except (OSError, ValueError, KeyError) as error:
+            failed.append(f"{host}: {error}")
+    raise RuntimeError("; ".join(failed))
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 3:
         sys.exit(__doc__)
-    fetch(sys.argv[1], pathlib.Path(sys.argv[2]))
+    if sys.argv[1] == "--digest":
+        print(digest(sys.argv[2]))
+    else:
+        fetch(sys.argv[1], pathlib.Path(sys.argv[2]))
