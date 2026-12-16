@@ -905,6 +905,157 @@ def node_alpine():
     yield from node("node_alpine")
 
 
+def oraclelinux():
+    yield from system("oraclelinux", "Oracle Linux", "rpm -qa")
+
+
+def photon():
+    # It has no `rpm`: its own tool reads the same list.
+    yield from system("photon", "Photon", "tdnf list installed")
+
+
+def php_apache():
+    port = free_port()
+    page = "echo '<?php echo \"php-\" . (6 * 7);' > /var/www/html/index.php && exec apache2-foreground"
+    with Serving("php_apache", ("--publish", f"{port}:80"), ("sh", "-c", page)) as server:
+        yield "start, until it answers on its port", server.wait_for(lambda: "php-42" in fetch(port))
+        start = time.monotonic()
+        for _ in range(100):
+            expect(fetch(port), "php-42")
+        yield "100 requests for a page that PHP makes, one after another", time.monotonic() - start
+
+
+def phpmyadmin():
+    yield from site("phpmyadmin", 80, "phpMyAdmin")
+
+
+def mediawiki():
+    yield from site("mediawiki", 80, "MediaWiki")
+
+
+def jetty():
+    # No application: it says so for every path, and who it is.
+    yield from site("jetty", 8080, "Jetty", JAVA)
+
+
+def tomee():
+    yield from site("tomee", 8080, "TomEE", JAVA)
+
+
+def sapmachine():
+    out, s = run("sapmachine", ["sh", "-c", "java -XshowSettings:properties -version 2>&1"], JAVA)
+    expect(out, "java.vendor = SAP SE")
+    yield "`java -version`", s
+
+
+def jruby():
+    out, s = run("jruby", ["jruby", "-e", "puts (1..100000).sum; p [5, 3, 9, 1].sort"], JAVA)
+    expect(out, "5000050000\n[1, 3, 5, 9]")
+    yield "100000 numbers summed and a list sorted", s
+
+
+def swipl():
+    out, s = run("swipl", ["swipl", "-g", "numlist(1, 100000, L), sum_list(L, S), msort([5, 3, 9, 1], M), "
+                           "print(S-M), nl", "-t", "halt"])
+    expect(out, "5000050000-[1,3,5,9]")
+    yield "100000 numbers summed and a list sorted", s
+
+
+def rakudo():
+    out, s = run("rakudo", ["raku", "-e", "say [+] 1..100000; say (5, 3, 9, 1).sort"])
+    expect(out, "5000050000\n(1 3 5 9)")
+    yield "100000 numbers summed and a list sorted", s
+
+
+def hylang():
+    out, s = run("hylang", ["hy", "-c", "(print (sum (range 100001)) (sorted [5 3 9 1]))"])
+    expect(out, "5000050000 [1, 3, 5, 9]")
+    yield "100000 numbers summed and a list sorted", s
+
+
+def haxe():
+    program = ("class Main { static function main() { var s = 0.0; for (i in 1...100001) s += i; "
+               "Sys.println(Std.string(s)); } }")
+    out, s = run("haxe", ["sh", "-c", f"cd /tmp && echo '{program}' > Main.hx && haxe --main Main --interp"])
+    expect(out, "5000050000")
+    yield "a program that sums 100000 numbers, compiled and run", s
+
+
+def fluentd():
+    out, s = run("fluentd", ["fluentd", "--dry-run", "-c", "/fluentd/etc/fluent.conf"])
+    expect(out, "finished dry run mode")
+    yield "its configuration read and checked", s
+
+
+def mqtt(port: int) -> bool:
+    """MQTT 3.1.1 by hand: connect, subscribe to a topic, publish to it,
+    and get the message back."""
+    with socket.create_connection(("127.0.0.1", port), timeout=5 * SLOW) as s:
+        def answer(n: int) -> bytes:
+            got = b""
+            while len(got) < n:
+                more = s.recv(n - len(got))
+                if not more:
+                    break
+                got += more
+            return got
+
+        s.sendall(b"\x10\x0e\x00\x04MQTT\x04\x02\x00\x3c\x00\x02ks")
+        if answer(4) != b"\x20\x02\x00\x00":
+            return False
+        s.sendall(b"\x82\x06\x00\x01\x00\x01t\x00")
+        if answer(5) != b"\x90\x03\x00\x01\x00":
+            return False
+        s.sendall(b"\x30\x0c\x00\x01ta message")
+        return answer(14) == b"\x30\x0c\x00\x01ta message"
+
+
+def emqx():
+    port = free_port()
+    with Serving("emqx", ("--publish", f"{port}:1883")) as server:
+        yield "start, until a message published to it comes back", server.wait_for(lambda: mqtt(port), limit=600)
+
+
+def flink():
+    port = free_port()
+    with Serving("flink", ("--publish", f"{port}:8081", *JAVA), ("jobmanager",)) as server:
+        yield "start of a job manager, until it answers on its port", server.wait_for(
+            lambda: "flink-version" in ask_json(port, "/overview"), limit=600)
+
+
+def spark():
+    # Without a network the container's name has no address, and Spark
+    # asks for it if it is not told one.
+    options = (*JAVA, "--env", "SPARK_LOCAL_IP=127.0.0.1", "--env", "SPARK_LOCAL_HOSTNAME=localhost")
+    out, s = run("spark", ["sh", "-c", "/opt/spark/bin/run-example SparkPi 2 2>/dev/null"], options, limit=600)
+    expect(out, "Pi is roughly 3.1")
+    yield "pi by darts, on this machine alone", s
+
+
+def chronograf():
+    yield from site("chronograf", 8888, "Chronograf")
+
+
+def sonarqube():
+    # Three Java machines and a search engine in one container, each with
+    # a heap of 512 MB or more if it is not told otherwise. What a
+    # container holds in memory has to fit into 2.6 GB: with those heaps
+    # two of them end with a segmentation fault while the rules are
+    # indexed. Each machine gets its options by a name of its own.
+    port = free_port()
+    small = "-XX:-UseCompressedClassPointers"
+    options = ("--publish", f"{port}:9000", "--env", "SONAR_ES_BOOTSTRAP_CHECKS_DISABLE=true",
+               "--env", f"SONAR_SEARCH_JAVAADDITIONALOPTS={small}",
+               "--env", f"SONAR_WEB_JAVAADDITIONALOPTS={small}",
+               "--env", f"SONAR_CE_JAVAADDITIONALOPTS={small}",
+               "--env", "SONAR_SEARCH_JAVAOPTS=-Xmx256m -Xms256m -XX:MaxDirectMemorySize=128m",
+               "--env", "SONAR_WEB_JAVAOPTS=-Xmx256m -Xms128m",
+               "--env", "SONAR_CE_JAVAOPTS=-Xmx256m -Xms128m")
+    with Serving("sonarqube", options) as server:
+        yield "start, until it says that it is up", server.wait_for(
+            lambda: ask_json(port, "/api/system/status")["status"] == "UP", limit=900)
+
+
 CHECKS = [ubuntu, debian, nginx, httpd, redis, memcached, postgres, mariadb, python, node,
           perl, ruby, php, java, golang, caddy, registry, mongo, haproxy, mosquitto, nats, traefik,
           tomcat, rabbitmq, influxdb, couchdb, zookeeper, solr, neo4j, varnish, wordpress, cassandra,
@@ -912,7 +1063,9 @@ CHECKS = [ubuntu, debian, nginx, httpd, redis, memcached, postgres, mariadb, pyt
           alpine, busybox, bash, amazonlinux, fedora, rockylinux, almalinux, mysql, maven, gradle,
           amazoncorretto, clojure, groovy, erlang, elixir, julia, pypy, dart, r_base, composer, telegraf,
           nextcloud, drupal, redmine, matomo, kong, nginx_alpine, redis_alpine, postgres_alpine,
-          python_alpine, node_alpine]
+          python_alpine, node_alpine,
+          oraclelinux, photon, php_apache, phpmyadmin, mediawiki, jetty, tomee, sapmachine, jruby, swipl,
+          rakudo, hylang, haxe, fluentd, emqx, flink, spark, chronograf, sonarqube]
 
 
 def main() -> int:
