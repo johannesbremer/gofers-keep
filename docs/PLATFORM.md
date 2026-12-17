@@ -800,7 +800,7 @@ Each step ends with a test in the repository, and none needs the next.
      hello-world, Alpine and BusyBox, a container that reaches a server
      and one whose port is published, the limits on memory and on
      processor time, second commands, and a container at a console; and
-     the 68 images that many people run, in the optimised build. It has
+     the 87 images that many people run, in the optimised build. It has
      run on no other Windows machine.
      - `os/windows.rs` shares nothing with `unix.rs`. The few types that
        the calls of every system take and give are in `os/mod.rs` now.
@@ -918,6 +918,13 @@ Each step ends with a test in the repository, and none needs the next.
          (`terminal-signal-keys-at-once.patch`) calls `signalsNow` in
          `overlay/pkg/sentry/fsimpl/devpts/keep.go`, and the test is
          `the_interrupt_key_does_not_wait_for_what_was_typed_before`.
+       - A connection that is closed while something that came over
+         it is unread is broken off, and what was on its way to the
+         other end is dropped. The container's kernel closed a second
+         command's connection right behind the command's status, and
+         `keep exec` said once in a while that the container had ended.
+         The kernel's end says now that it sends no more, and closes
+         when `keep exec` has closed, or after ten seconds.
      - The tests at a console (`tests/common/console.rs`) start `keep`
        at a pseudo-console (`CreatePseudoConsole`), type into its one
        pipe and read its other, without the sequences, and look for

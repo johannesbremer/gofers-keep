@@ -1,6 +1,6 @@
 # Images that many people run
 
-What `keep` does with sixty-eight of Docker's own official images,
+What `keep` does with eighty-seven of Docker's own official images,
 unchanged, each pinned by its digest in `tools/images.json`.
 `tools/images.py` starts each one, has it do what it is for, and prints
 the table below. Nothing in it reaches out: a container has no network,
@@ -14,7 +14,8 @@ come from the registry by their digests, without Nix
 writes the same file).
 
 The times are from one run on an Apple M-series MacBook, release build,
-on 2026-12-16, with nothing else running. A time for a command includes
+on 2026-12-16, with nothing else running (the nineteen images from
+`oraclelinux` on: a day later). A time for a command includes
 starting `keep`, reading the index of the image and starting the
 container's kernel. A time for a server that is asked something while
 it runs does not.
@@ -119,6 +120,26 @@ it runs does not.
 | `python:3.13-alpine` | a loop of a million steps | 0.37 |
 | `node:22-alpine` | `console.log('hello')` | 0.24 |
 | `node:22-alpine` | a loop of three million steps, JSON and sha256 | 0.30 |
+| `oraclelinux:9` | a shell script that lists the packages | 0.36 |
+| `photon:5.0` | a shell script that lists the packages | 0.25 |
+| `php:8.3-apache` | start, until it answers on its port | 0.36 |
+| `php:8.3-apache` | 100 requests for a page that PHP makes, one after another | 0.26 |
+| `phpmyadmin:5` | start, until it answers on its port | 0.80 |
+| `mediawiki:1.43` | start, until it answers on its port | 0.72 |
+| `jetty:12-jre21` | start, until it answers on its port | 2.58 |
+| `tomee:10` | start, until it answers on its port | 8.03 |
+| `sapmachine:21-jre-ubuntu` | `java -version` | 0.33 |
+| `jruby:9.4` | 100000 numbers summed and a list sorted | 3.93 |
+| `swipl:9.2.9` | 100000 numbers summed and a list sorted | 0.22 |
+| `rakudo-star:2024.10` | 100000 numbers summed and a list sorted | 0.75 |
+| `hylang:1` | 100000 numbers summed and a list sorted | 0.29 |
+| `haxe:4.3` | a program that sums 100000 numbers, compiled and run | 0.40 |
+| `fluentd:v1.17-1` | its configuration read and checked | 1.12 |
+| `emqx:5.8` | start, until a message published to it comes back | 6.11 |
+| `flink:1.20` | start of a job manager, until it answers on its port | 13.57 |
+| `spark:3.5.3` | pi by darts, on this machine alone | 8.47 |
+| `chronograf:1.10` | start, until it answers on its port | 3.77 |
+| `sonarqube:community` | start, until it says that it is up | 148.31 |
 
 The same checks on 2026-11-30, when every floating-point and SIMD
 instruction was emulated and code was written to the code cache a word at
@@ -133,6 +154,19 @@ Node's, 5.23 s and 14.18 s for setting up Postgres and MariaDB.
   of a container has 4 GiB of address space: that is the size of a
   sandbox's region, and the proofs are about that size. Any program that
   wants more address space than that fails the same way.
+- **Programs that were built for pages of 4 KiB only do not run.** A
+  container's pages are 64 KiB, as on an arm64 Linux that was built so,
+  and for the same reason: what is linked for arm64 Linux is linked for
+  pages up to that size. ArangoDB and RethinkDB each bring an allocator
+  (jemalloc) that was built for 4 KiB and ends with "Unsupported system
+  page size". They are not in the table.
+- **SonarQube needs smaller heaps.** Its three Java machines and its
+  search engine take 512 MB of heap or more each by themselves, and with
+  the rest of what they hold, the 2.6 GB that a container's memory has
+  to fit into run out: two of them end with a segmentation fault while
+  the rules are indexed. With 256 MB each (`SONAR_SEARCH_JAVAOPTS`,
+  `SONAR_WEB_JAVAOPTS`, `SONAR_CE_JAVAOPTS`, as the tool passes them) it
+  is up after two and a half minutes, with the container at 2.6 GB.
 - **`kong` needs one option.** It keeps its configuration in a file
   that it maps into memory, and reserves 2 GiB of address space for it
   if it is not told otherwise (`KONG_LMDB_MAP_SIZE=128m`, as the tool
@@ -177,7 +211,7 @@ Node's, 5.23 s and 14.18 s for setting up Postgres and MariaDB.
   ring it is alone in, and three times 8 s for gossip to settle.
 - **Without a network a container's name has no address,** as in Docker.
   Elasticsearch and Cassandra ask for one, so the tool starts them with
-  a port.
+  a port; Spark is told one (`SPARK_LOCAL_IP`, `SPARK_LOCAL_HOSTNAME`).
 - **Translated code takes about twice the time.** Calls, returns and
   loops over memory in C take 1.4 to 1.9 times what they take on this
   machine itself, measured in a container. A loop that keeps its numbers
@@ -341,6 +375,20 @@ On Windows the first run of the survey did not come back: the tool asks
 it yet. Signals, a container's terminal, `keep exec` and `keep ps` were
 written for Windows the same day (docs/PLATFORM.md), and all the images
 ran there.
+
+Nineteen more came the next day. Sixteen needed nothing; Spark and
+SonarQube needed the options above, and Photon another way to list its
+packages. Two do not run: ArangoDB and RethinkDB, for the size of a
+page.
+
+The Windows runs of the tests found two more things that are the same
+on every system. The interrupt key did nothing while a line that was
+typed waited to be read, since gVisor looks at a key only when the
+process comes to read it: keys that send a signal send it when they
+come now, as on Linux. And the container's kernel closed a second
+command's connection right behind the command's status, which Windows
+answers by dropping the status if anything from `keep exec` is unread:
+`keep exec` closes last now (docs/PLATFORM.md).
 
 Nothing of this is in the proven part or in what the proofs assume: the
 translator, the supervisor and the container's kernel changed, none of
