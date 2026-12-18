@@ -1540,6 +1540,13 @@ pub fn local_raw(stream: &LocalStream) -> Raw {
     stream.0.raw
 }
 
+/// A local connection as a socket for a tenant, which never waits.
+/// `None` if it cannot be made so.
+pub fn local_stream(stream: LocalStream) -> Option<Owned> {
+    stream.set_nonblocking(true).ok()?;
+    Some(stream.0)
+}
+
 /// The servers this machine asks for names, as Windows lists them: those
 /// with an address of the Internet protocol, version 4.
 pub fn name_servers() -> Vec<std::net::Ipv4Addr> {

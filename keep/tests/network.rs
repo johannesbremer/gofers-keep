@@ -257,3 +257,128 @@ fn a_port_of_a_container_is_published() {
         (Some(0), "from outside\n", "")
     );
 }
+
+/// A new directory for the sockets of a test's containers, the user's
+/// alone. On Windows `keep` makes it so itself.
+fn sockets(test: &str) -> std::path::PathBuf {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
+    let _ = std::fs::remove_dir_all(&dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    dir
+}
+
+/// Containers of one network reach each other by their names, and by the
+/// other names they were given there: a connection to a port of the
+/// other, a large answer whole and in order, and a question for a name's
+/// address that never leaves the container. A container of another
+/// network, or of none, does not reach them, and a name that no
+/// container of the network has is none. The network is listed, and is
+/// taken away only when no container in it runs.
+#[test]
+fn containers_of_one_network_reach_each_other() {
+    let dir = sockets("network-of-containers");
+    let (kernel, alpine) = (kernel(), alpine());
+    // BusyBox's own image has its server of pages; Alpine's BusyBox has
+    // none.
+    let busybox = std::env::var("IMAGE_BUSYBOX")
+        .expect("IMAGE_BUSYBOX is not set: run the tests inside `nix develop`");
+    let keep_in = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_keep"))
+            .env("KEEP_DIR", &dir)
+            .env("KEEP_KERNEL", &kernel)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    // A server in the network `inner`, in the background: it says what
+    // it is asked, and has three million bytes to give.
+    let serve = "mkdir /www && cd /www && echo from the server > index.html && \
+                 head -c 3000000 /dev/urandom > big && sha256sum < big > sum && \
+                 echo ready && exec httpd -f -p 8080";
+    let (code, out, err) = keep_in(&[
+        "run",
+        "--detach",
+        "--name",
+        "server",
+        "--network",
+        "inner",
+        "--network-alias",
+        "www",
+        &busybox,
+        "sh",
+        "-c",
+        serve,
+    ]);
+    assert_eq!((code, out.as_str()), (Some(0), "server\n"), "{err}");
+    let start = Instant::now();
+    while !keep_in(&["logs", "server"]).1.contains("ready") {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the server did not start"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(keep_in(&["network", "ls"]).1, "inner\n");
+
+    // A container of the same network: by the name, by the other name,
+    // and by the name in capital letters.
+    let client = |network: &[&str], script: &str| {
+        let mut args = vec!["run", "--dns", "192.0.2.53"];
+        args.extend(network);
+        args.extend([alpine.as_str(), "sh", "-c", script]);
+        keep_in(&args)
+    };
+    let (code, out, err) = client(
+        &["--network", "inner", "--name", "client"],
+        "wget -qO- http://server:8080/; wget -qO- http://www:8080/; wget -qO- http://SERVER:8080/; \
+         wget -qO- http://www:8080/big | sha256sum > /tmp/sum; wget -qO- http://www:8080/sum | cmp - /tmp/sum && echo the same; \
+         nslookup server 2>&1 | grep -c 'Address: 198.18.0.'; \
+         wget -T 5 -qO- http://nobody:8080/ 2>&1; echo status $?; \
+         wget -T 5 -qO- http://server:8081/ 2>&1; echo status $?",
+    );
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(
+        out,
+        "from the server\nfrom the server\nfrom the server\nthe same\n1\n\
+         wget: bad address 'nobody:8080'\nstatus 1\n\
+         wget: can't connect to remote host (198.18.0.2): Connection refused\nstatus 1\n",
+        "{err}"
+    );
+
+    // A container of another network, and one of none: the name is no
+    // name there, and the address is no container's.
+    for network in [&["--network", "other"][..], &[]] {
+        let (code, out, err) = client(
+            network,
+            "wget -T 5 -qO- http://server:8080/ 2>&1; echo status $?; \
+             wget -T 5 -qO- http://198.18.0.2:8080/ 2>&1 | grep -c 'from the server'",
+        );
+        assert_eq!(code, Some(1), "{network:?}: {out}{err}");
+        assert_eq!(
+            out, "wget: bad address 'server:8080'\nstatus 1\n0\n",
+            "{network:?}: {err}"
+        );
+    }
+
+    // While the server runs, its network stays.
+    let (code, _, err) = keep_in(&["network", "rm", "inner"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("has a container that runs: server"), "{err}");
+    assert_eq!(keep_in(&["rm", "--force", "server"]).0, Some(0));
+    assert_eq!(
+        keep_in(&["network", "rm", "inner", "other"]).1,
+        "inner\nother\n"
+    );
+    assert_eq!(keep_in(&["network", "ls"]).1, "");
+}

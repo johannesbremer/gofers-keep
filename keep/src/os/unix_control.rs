@@ -201,6 +201,42 @@ pub fn connect(name: &str) -> Result<UnixStream, String> {
         .map_err(|_| format!("no container with the name {name} is running"))
 }
 
+/// Connect to the container with this name without ever waiting for
+/// it: a container that does not take its connections is one that
+/// cannot be connected to now. The connection does not wait in its calls
+/// either. For the host layer, while a tenant runs.
+pub fn connect_at_once(name: &str) -> Result<UnixStream, String> {
+    checked(name)?;
+    let (dir, _) = directory()?;
+    let none = || format!("no container with the name {name} takes a connection");
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    if fd < 0 {
+        return Err(none());
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let mut at: libc::sockaddr_un = unsafe { core::mem::zeroed() };
+    at.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    // A name is short: it has room, with a zero behind it.
+    let file = format!("{name}.socket");
+    if file.len() >= at.sun_path.len() {
+        return Err(none());
+    }
+    for (to, from) in at.sun_path.iter_mut().zip(file.bytes()) {
+        *to = from as libc::c_char;
+    }
+    let size = core::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+    let connected = inside(&dir, || unsafe {
+        libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) == 0
+            && libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) == 0
+            && libc::connect(fd.as_raw_fd(), (&raw const at).cast(), size) == 0
+    })?;
+    if connected {
+        Ok(UnixStream::from(fd))
+    } else {
+        Err(none())
+    }
+}
+
 /// Is the lock of the container with the name `name` held? Only looked
 /// at: nothing is made and nothing is taken away.
 fn held(dir: &std::fs::File, name: &str) -> bool {
@@ -311,6 +347,36 @@ pub fn images() -> Result<PathBuf, String> {
     let at = path.join("images");
     std::fs::create_dir_all(&at).map_err(|e| format!("{}: {e}", at.display()))?;
     Ok(at)
+}
+
+/// Do `f` with the directory of the networks, which is in the directory
+/// of the sockets and the user's alone, while no other `keep` does
+/// anything there: a lock is held meanwhile. The directory is made if it
+/// is not there.
+pub fn with_networks<T>(f: impl FnOnce(&std::path::Path) -> T) -> Result<T, String> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let (_dir, path) = directory()?;
+    let at = path.join("networks");
+    let said = |e: std::io::Error| format!("{}: {e}", at.display());
+    if std::fs::symlink_metadata(&at).is_err() {
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&at)
+            .map_err(said)?;
+    }
+    let open = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(&at)
+        .map_err(said)?;
+    // Whoever holds the lock is done in a moment.
+    for _ in 0..1000 {
+        if let Some(_held) = lock(&open, ".lock")? {
+            return Ok(f(&at));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Err(format!("{}: another keep is at work there", at.display()))
 }
 
 /* What a container in the background wrote */

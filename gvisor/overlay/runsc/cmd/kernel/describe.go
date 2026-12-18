@@ -61,6 +61,9 @@ type description struct {
 	// memory is how many bytes of the host's memory the container may
 	// have, its kernel included. 0: nobody said.
 	memory uint64
+	// peers is the network of containers that the container is in, if
+	// it is in one.
+	peers *peers
 	// control is the handle of the socket of the host on which commands
 	// for the running container come in, if there is one.
 	control *uint32
@@ -132,6 +135,14 @@ func describe(args []string) (*description, error) {
 			d.published = append(d.published, uint16(port))
 		case "--dns":
 			d.dns = append(d.dns, value)
+		case "--peers":
+			// The handle of the network's directory, and the network's name.
+			number, network, _ := strings.Cut(value, ":")
+			handle, err := strconv.ParseUint(number, 10, 16)
+			if err != nil || network == "" {
+				return nil, fmt.Errorf("--peers %s: not a handle and a name", value)
+			}
+			d.peers = &peers{handle: uintptr(handle), network: network}
 		case "--control":
 			handle, err := strconv.ParseUint(value, 10, 32)
 			if err != nil {

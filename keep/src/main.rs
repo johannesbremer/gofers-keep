@@ -79,6 +79,7 @@ const RUN: &[Known] = &[
     ("--name", None, true),
     ("--cpus", None, true),
     ("--network", None, true),
+    ("--network-alias", None, true),
     ("--dns", None, true),
     ("--entrypoint", None, true),
     ("--kernel", None, true),
@@ -372,6 +373,7 @@ fn main() {
         keep kill [--signal SIGNAL] NAME...\n       \
         keep rm [--force] NAME...\n       \
         keep volume ls | keep volume create NAME... | keep volume rm NAME...\n       \
+        keep network ls | keep network create NAME... | keep network rm NAME...\n       \
         keep pull IMAGE... | keep images | keep rmi IMAGE...\n       \
         keep [--env NAME=VALUE | --memory SIZE | --cpus NUMBER]... PROGRAM [ARGUMENT]...\n       \
         keep --scan PROGRAM\n\n\
@@ -400,6 +402,9 @@ fn main() {
         --network none        no network: the container reaches nothing but itself.\n                        \
         Without this it has one: its connections are made by keep, as this\n                        \
         user, to any address but this machine's own loopback\n  \
+        --network NAME        with its network, a network of containers: it reaches the\n                        \
+        containers that were put into the network NAME, by their names\n                        \
+        (--name, and --network-alias NAME for more), and no others\n  \
         --host-loopback       the container may connect to this machine's own loopback:\n                        \
         in the container it is the address 10.0.2.2\n  \
         --publish [ADDRESS:]PORT:CONTAINER-PORT\n                        \
@@ -523,6 +528,38 @@ fn main() {
         }
         exit(status);
     }
+    // keep network ls, keep network create NAME..., keep network rm NAME...
+    if args.len() > 2 && args[1] == "network" {
+        let names = &args[3..];
+        let mut status = 0;
+        match (args[2].as_str(), names.is_empty()) {
+            ("ls", true) => match keep::networks::names() {
+                Ok(names) => names.iter().for_each(|name| println!("{name}")),
+                Err(e) => {
+                    eprintln!("keep: {e}");
+                    status = 1;
+                }
+            },
+            (command @ ("create" | "rm"), false) => {
+                for name in names {
+                    let done = if command == "rm" {
+                        keep::networks::remove(name)
+                    } else {
+                        keep::networks::create(name)
+                    };
+                    match done {
+                        Ok(()) => println!("{name}"),
+                        Err(e) => {
+                            eprintln!("keep: {e}");
+                            status = 1;
+                        }
+                    }
+                }
+            }
+            _ => usage(),
+        }
+        exit(status);
+    }
     // keep pull IMAGE..., keep rmi IMAGE..., keep images
     if args.len() == 2 && args[1] == "images" {
         match keep::images::names() {
@@ -610,6 +647,10 @@ fn main() {
     // otherwise. A program by itself has its own.
     let mut real_time = false;
     let container = args.len() > 1 && args[1] == "run";
+    // The network of containers that the container is in, if it is in
+    // one: the network's directory, and the container's number and name
+    // there.
+    let mut joined: Option<(std::path::PathBuf, u8, String)> = None;
     keep::more_descriptors();
     keep::outside::tidy_on_panic();
     let args = if container {
@@ -665,6 +706,10 @@ fn main() {
         let mut host_loopback = false;
         let mut dns: Vec<String> = Vec::new();
         let mut published: Vec<String> = Vec::new();
+        // The network of containers to put it into, and the names it has
+        // there beside its own.
+        let mut among: Option<String> = None;
+        let mut also: Vec<String> = Vec::new();
         // The name `keep exec` finds the container by.
         let mut name = std::process::id().to_string();
         for (option, value) in &found {
@@ -693,9 +738,16 @@ fn main() {
                 }
                 "--network" => match value.as_str() {
                     "none" => network = false,
-                    "host" => network = true,
-                    _ => usage(),
+                    // The network every container has: the way out.
+                    "host" | "bridge" | "default" => network = true,
+                    // And with it, one that it shares with the containers
+                    // that were put into the network of the same name.
+                    _ => {
+                        network = true;
+                        among = Some(value.clone());
+                    }
                 },
+                "--network-alias" => also.push(value.clone()),
                 "--dns" => {
                     if value.parse::<std::net::Ipv4Addr>().is_err() {
                         eprintln!("keep: --dns {value}: not an address like 192.0.2.1");
@@ -812,6 +864,35 @@ fn main() {
                 }
             }
         }
+        // A network of containers: this one is a member from now on,
+        // under the name whose socket was just made, and is given the
+        // network's directory to read, as the last of its directories.
+        if let Some(among) = among {
+            if !network || !real_time {
+                eprintln!("keep: --network {among}: the container has no network");
+                exit(2);
+            }
+            let made = keep::networks::join(&among, &name, &also).and_then(|(dir, slot)| {
+                let opened = keep::files::open_directory(&dir)
+                    .map_err(|e| format!("{}: {e}", dir.display()))?;
+                let handle = keep::files::add_directory(opened, true);
+                Ok((dir, slot, handle))
+            });
+            match made {
+                Ok((dir, slot, handle)) => {
+                    description.extend(["--peers".into(), format!("{handle}:{among}")]);
+                    keep::net::join(dir.clone(), among);
+                    joined = Some((dir, slot, name.clone()));
+                }
+                Err(e) => {
+                    eprintln!("keep: {e}");
+                    exit(125);
+                }
+            }
+        } else if !also.is_empty() {
+            eprintln!("keep: --network-alias needs a network of containers (--network NAME)");
+            exit(2);
+        }
         // The kernel's own log, for whoever asks for it (`KERNEL_LOG=1`),
         // and in it the applications' system calls (`KERNEL_STRACE=1`);
         // the image unpacked into memory (`KERNEL_UNPACK=1`), where it
@@ -889,6 +970,10 @@ fn main() {
         keep::outside::take_terminal();
     }
     let stop = keep.run();
+    // The container is over: it is no member of its network any more.
+    if let Some((dir, slot, name)) = &joined {
+        keep::networks::leave(dir, *slot, name);
+    }
     keep::outside::give_back_terminal();
     if trace {
         for (nr, a, result) in keep.traced() {

@@ -533,6 +533,13 @@ pub fn local_raw(stream: &LocalStream) -> Raw {
     stream.as_raw_fd()
 }
 
+/// A local connection as a socket for a tenant, which never waits.
+/// `None` if it cannot be made so.
+pub fn local_stream(stream: LocalStream) -> Option<Owned> {
+    let fd: std::os::fd::OwnedFd = stream.into();
+    prepare(&fd).then_some(Owned(fd))
+}
+
 /// A socket never waits, is not passed on to programs that `keep`
 /// starts, and gives an error where the system would send a signal for a
 /// connection that is gone (the system's `no_signal`, and its flags for

@@ -17,6 +17,11 @@
 //!   version 4, and a port: a stream (TCP) or datagrams (UDP) to that one
 //!   address. The address is not this machine's own loopback, unless that
 //!   was allowed too, and not an address for many machines at once.
+//! * If it was put into a network of containers (`join`), an address of
+//!   that network is a container of the network and no machine: the
+//!   connection is one to that container's own socket, on which `keep`
+//!   has said what it is for (`networks.rs`). Datagrams go to no
+//!   container.
 //! * It can take connections that come in on the ports that `keep` opened
 //!   for it before it started (`publish`). It cannot open a port itself.
 //! * It can take the connections of `keep exec`, which come in on a socket
@@ -33,7 +38,7 @@
 //! The connections are this process's own: what a tenant sends comes from
 //! this machine, as from any program of the user who started `keep`.
 
-use crate::errors::{EAGAIN, EBADF, EINVAL, EIO, EMFILE, ENETUNREACH, err, of};
+use crate::errors::{EAGAIN, EBADF, ECONNREFUSED, EINVAL, EIO, EMFILE, ENETUNREACH, err, of};
 use crate::os::{self, Raw};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -115,6 +120,18 @@ static WAITED_FOR: Mutex<Vec<os::Waited>> = Mutex::new(Vec::new());
 static ALLOWED: AtomicBool = AtomicBool::new(false);
 /// Whether it may connect to this machine's own loopback.
 static LOOPBACK: AtomicBool = AtomicBool::new(false);
+
+/// The network of containers the tenant is in, if it is in one: its
+/// directory, and its name.
+static PEERS: Mutex<Option<(std::path::PathBuf, String)>> = Mutex::new(None);
+
+/// Put the tenant into the network of containers `network`, whose
+/// directory is `directory`. To be called before the tenant starts.
+pub fn join(directory: std::path::PathBuf, network: String) {
+    if let Ok(mut peers) = PEERS.lock() {
+        *peers = Some((directory, network));
+    }
+}
 
 /// Whether the tenant has a network. The gate asks.
 pub fn network() -> bool {
@@ -217,6 +234,22 @@ pub fn connect(address: [u8; 4], port: u16, kind: u64) -> u64 {
         DATAGRAMS => Kind::Datagrams,
         _ => return err(EINVAL),
     };
+    // An address of the tenant's network of containers is a container
+    // and no machine: nothing is sent to that address. Without such a
+    // network it is an address like any other.
+    if address[..3] == crate::networks::ADDRESSES
+        && let Ok(peers) = PEERS.lock()
+        && let Some((directory, network)) = peers.as_ref()
+    {
+        if kind != Kind::Stream {
+            return err(ENETUNREACH);
+        }
+        let to = crate::networks::to(directory, network, address[3], port);
+        return match to.and_then(os::local_stream) {
+            Some(fd) => keep(&mut sockets, Socket { fd, kind }),
+            None => err(ECONNREFUSED),
+        };
+    }
     let fd = match os::socket(kind == Kind::Datagrams) {
         Ok(fd) => fd,
         Err(error) => return of(error),

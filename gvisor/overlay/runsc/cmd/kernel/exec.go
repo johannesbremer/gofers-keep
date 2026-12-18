@@ -54,6 +54,8 @@ const (
 	msgInput  = 'I' // bytes of standard input; the next after msgTaken
 	msgEnd    = 'E' // standard input is over
 	msgSignal = 'K' // a signal for the command: its number
+	// From the keep of another container of this container's network.
+	msgToPort = 'C' // a connection to a port: the port, and the network's name
 	msgWindow = 'W' // the terminal's size: rows and columns, two bytes each
 
 	// To keep exec.
@@ -136,7 +138,13 @@ func (c *container) command(conn *socket) {
 	// this end says that it sends no more, and closes when keep exec has
 	// closed its own, or has not for ten seconds.
 	var received chan struct{}
+	// handed says that the connection is no command's: whoever carries
+	// its bytes ends it.
+	handed := false
 	defer func() {
+		if handed {
+			return
+		}
 		conn.CloseWrite()
 		if received == nil {
 			received = make(chan struct{})
@@ -154,6 +162,16 @@ func (c *container) command(conn *socket) {
 	// Whoever only looks whether the container is there says nothing.
 	kind, body, err := receive(conn)
 	if err != nil {
+		return
+	}
+	// A connection from a container of this container's network, to one
+	// of this container's ports. From any other network it is not taken.
+	if kind == msgToPort {
+		if len(body) < 2 || c.outside == nil || c.desc.peers == nil || string(body[2:]) != c.desc.peers.network {
+			return
+		}
+		handed = true
+		c.outside.toPort(conn, binary.LittleEndian.Uint16(body))
 		return
 	}
 	to := &sender{conn: conn}

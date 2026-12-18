@@ -591,6 +591,24 @@ pub fn images() -> Result<PathBuf, String> {
     Ok(at)
 }
 
+/// Do `f` with the directory of the networks, which is in the directory
+/// of the sockets and the user's alone, while no other `keep` does
+/// anything there: a lock is held meanwhile. The directory is made if it
+/// is not there.
+pub fn with_networks<T>(f: impl FnOnce(&std::path::Path) -> T) -> Result<T, String> {
+    let (_open, dir) = directory()?;
+    let at = dir.join("networks");
+    std::fs::create_dir_all(&at).map_err(|e| format!("{}: {e}", at.display()))?;
+    // Whoever holds the lock is done in a moment.
+    for _ in 0..1000 {
+        if let Some(_held) = lock(&at, ".lock")? {
+            return Ok(f(&at));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Err(format!("{}: another keep is at work there", at.display()))
+}
+
 /* What a container in the background wrote */
 
 /// A new, empty file for what the container with this name writes to its
@@ -640,6 +658,14 @@ pub fn connect(name: &str) -> Result<LocalStream, String> {
         return Err(connected.err().unwrap_or_else(none));
     }
     LocalStream::of(made).ok_or_else(none)
+}
+
+/// Connect to the container with this name, for the host layer while a
+/// tenant runs. Windows refuses a connection to a socket that has no
+/// room for one more, and does not wait for room: that is assumed here,
+/// and not tried.
+pub fn connect_at_once(name: &str) -> Result<LocalStream, String> {
+    connect(name)
 }
 
 /// The names of the containers that run, sorted: those whose lock is

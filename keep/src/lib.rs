@@ -44,6 +44,7 @@ pub mod host;
 pub mod images;
 pub mod limits;
 pub mod net;
+pub mod networks;
 mod os;
 pub mod outside;
 pub mod volumes;

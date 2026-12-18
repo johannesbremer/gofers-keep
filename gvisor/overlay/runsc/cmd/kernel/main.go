@@ -193,6 +193,7 @@ func main() {
 	if desc.network {
 		outside, err = connect(netStack.Stack, poll)
 		check("the network", err)
+		outside.peers = desc.peers
 		for handle, port := range desc.published {
 			go outside.published(uint32(handle), port)
 		}
@@ -336,7 +337,7 @@ func main() {
 	// Its standard streams: a terminal of its own if the kernel's are a
 	// terminal, and the kernel's streams otherwise.
 	rows, cols, atTerminal := hostTerminal()
-	box := &container{k: k, fs: fs, mntns: mntns, userns: userns, config: config, desc: desc}
+	box := &container{k: k, fs: fs, mntns: mntns, userns: userns, config: config, desc: desc, outside: outside}
 	args, err := box.process(desc, argv, atTerminal)
 	check("the process", err)
 	fdTable := k.NewFDTable()
@@ -451,6 +452,8 @@ type container struct {
 	// The container's first process, once it is made: the container ends
 	// with it.
 	first *kernel.ThreadGroup
+	// The container's way out, if it has a network.
+	outside *network
 }
 
 // process describes a process of the container that runs argv. Its user,

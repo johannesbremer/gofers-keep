@@ -11,6 +11,7 @@ pub(crate) const EMFILE: u64 = 24;
 pub(crate) const EROFS: u64 = 30;
 pub(crate) const ENAMETOOLONG: u64 = 36;
 pub(crate) const ENETUNREACH: u64 = 101;
+pub(crate) const ECONNREFUSED: u64 = 111;
 
 /// The error `errno` as a call's result.
 pub(crate) fn err(errno: u64) -> u64 {

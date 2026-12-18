@@ -189,6 +189,9 @@ func make16(b byte) []byte {
 type network struct {
 	gateway *stack.Stack
 	poll    *poller
+	// The network of containers that the container is in, if it is in
+	// one.
+	peers *peers
 	// The streams on which the container may still send something that
 	// has not gone out.
 	streams sync.WaitGroup
@@ -384,6 +387,14 @@ func (n *network) datagrams(r *udp.ForwarderRequest) bool {
 				return
 			}
 			last.Store(time.Now().UnixNano())
+			// Whoever is asked for the address of a container of this
+			// container's network: the answer is known here.
+			if id.LocalPort == 53 && n.peers != nil {
+				if answer := n.peers.answer(buf[:got]); answer != nil {
+					inside.Write(answer)
+					continue
+				}
+			}
 			if _, err := outside.Write(buf[:got]); err != nil {
 				return
 			}
@@ -421,6 +432,27 @@ func (n *network) published(handle uint32, port uint16) {
 	}
 }
 
+// toPort connects outside, a connection that another container of this
+// container's network asked for, to the container's port.
+//
+// The other container's kernel waits to hear how that went before it tells
+// its program that it is connected: one byte, 0 if the port took the
+// connection.
+func (n *network) toPort(outside *socket, port uint16) {
+	inside, err := gonet.DialTCP(n.gateway, tcpip.FullAddress{NIC: 1, Addr: containerAddress, Port: port}, ipv4.ProtocolNumber)
+	if err != nil {
+		outside.Write([]byte{1})
+		outside.Close()
+		return
+	}
+	if _, err := outside.Write([]byte{0}); err != nil {
+		inside.Close()
+		outside.Close()
+		return
+	}
+	n.between(inside, outside)
+}
+
 // open makes a connection of the host to address and port: a stream, which
 // is connected when this returns, or datagrams.
 func (n *network) open(address tcpip.Address, port uint16, kind uintptr) (*socket, error) {
@@ -436,6 +468,15 @@ func (n *network) open(address tcpip.Address, port uint16, kind uintptr) (*socke
 		if _, err := netCall(netState, handle, nil, 0); err != nil {
 			s.Close()
 			return nil, err
+		}
+		// A container of this container's network says first whether its
+		// port took the connection (toPort).
+		if n.peers != nil && [3]byte{a[0], a[1], a[2]} == peerAddress {
+			took := []byte{1}
+			if got, err := s.Read(took); err != nil || got != 1 || took[0] != 0 {
+				s.Close()
+				return nil, unix.ECONNREFUSED
+			}
 		}
 	}
 	return s, nil
