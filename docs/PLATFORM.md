@@ -795,11 +795,12 @@ Each step ends with a test in the repository, and none needs the next.
        is asked for) and pages of 4 KiB or 16 KiB. Not tried: a kernel
        that forbids memory that runs from a memory file.
    - Done: `keep` on arm64 Windows (2026-12-02, and what was left on
-     2026-12-16). Programs run there and containers start: 75 tests pass
+     2026-12-16). Programs run there and containers start: 82 tests pass
      in CI (`windows-11-arm`, the debug build), among them Docker's
      hello-world, Alpine and BusyBox, a container that reaches a server
      and one whose port is published, the limits on memory and on
-     processor time, second commands, and a container at a console; and
+     processor time, second commands, containers in the background,
+     volumes, and a container at a console; and
      the 87 images that many people run, in the optimised build. It has
      run on no other Windows machine.
      - `os/windows.rs` shares nothing with `unix.rs`. The few types that
@@ -881,6 +882,21 @@ Each step ends with a test in the repository, and none needs the next.
        for a key after the window has changed its size.
      - The name servers of this machine, as Windows's own list says
        them.
+     - Containers in the background and their end from outside
+       (2026-12-18). A container in the background is a `keep` with no
+       console (`DETACHED_PROCESS`); this `keep`'s own standard streams
+       are marked as not to be passed on before it is started, or
+       whoever reads them would wait for the container. Windows has no
+       signal to end another process with, and no call that says who
+       listens on a socket. So a `keep` that runs a container writes its
+       process's number into a file that it holds open and that goes
+       with its last handle, as its lock does, and `keep stop` ends that
+       process with the system's call when the container has not ended
+       by itself (`TerminateProcess`). Such a `keep` takes nothing away:
+       whoever ended it takes its socket's file away.
+     - Volumes (2026-12-18) are in `%LOCALAPPDATA%\keep\volumes`. A
+       volume is made to tell names apart that differ in case only, by
+       the call that `fsutil.exe` makes.
      - The optimised build and the popular images run there in CI
        (docs/IMAGES.md).
      - Found by the runs on Windows, since nothing of this could be

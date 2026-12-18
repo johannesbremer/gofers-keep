@@ -664,6 +664,13 @@ pub fn open_directory(path: &std::path::Path) -> std::io::Result<std::fs::File> 
     std::fs::File::open(path)
 }
 
+/// Make the new, empty directory at `path` tell names apart that differ
+/// in case only, as a container expects. Here that is the file system's
+/// to say: on a Mac it usually does not.
+pub fn tell_case_apart(_path: &std::path::Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// The descriptor of an open directory or file.
 pub fn opened(file: std::fs::File) -> Owned {
     Owned(file.into())

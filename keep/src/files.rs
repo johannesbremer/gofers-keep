@@ -1,9 +1,9 @@
-//! The tenant's directory: one directory of the host that a tenant may be
-//! given, with what is in it. Trusted, as the rest of the host layer; the
+//! The tenant's directories: the directories of the host that a tenant
+//! was given, each with what is in it. Trusted, as the rest of the host layer; the
 //! gate passes its calls on to here (`Gate::file`, `Gate::named`), and has
 //! checked that the memory of a call lies in the tenant's region.
 //!
-//! What keeps a tenant inside the directory:
+//! What keeps a tenant inside its directories:
 //!
 //! * No call takes a path. A file is named by a handle for an open
 //!   directory and one name in it. A name is not empty, has no `/` in it,
@@ -23,8 +23,12 @@
 //!   files; no call here goes where it points.
 //! * Only files and directories are opened: no devices, no pipes, no
 //!   sockets.
-//! * A handle is a number into a table here. The first one, 0, is the
-//!   directory itself, which `keep` opened before the tenant started.
+//! * A handle is a number into a table here. The first ones, from 0 on,
+//!   are the directories themselves, which `keep` opened before the
+//!   tenant started.
+//! * A directory that was given to be read only is not written: no call
+//!   changes what a handle is for that was reached from it, or what has a
+//!   name there. That is held here, whatever the tenant's kernel does.
 //!
 //! A hard link inside the directory to a file outside it is that file:
 //! whoever gives a tenant a directory gives it what is in it. And a tenant
@@ -34,10 +38,11 @@
 //! directory does, as it runs what a tenant wrote if it runs files from
 //! there.
 
-use crate::errors::{EBADF, EINVAL, EIO, EMFILE, ENAMETOOLONG, ENOENT, EPERM, err, of};
+use crate::errors::{EBADF, EINVAL, EIO, EMFILE, ENAMETOOLONG, ENOENT, EPERM, EROFS, err, of};
 use crate::os::{self, Raw};
 use std::ffi::CString;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Open the file or directory with the name `name`, in the directory
 /// `handle`. `arg` says how: the flags below, and from bit 16 on
@@ -117,6 +122,8 @@ const MAX_HANDLES: usize = 4096;
 struct Open {
     fd: os::Owned,
     marked: bool,
+    /// It was reached from a directory that is only to be read.
+    read_only: bool,
 }
 
 /// The open files and directories, by handle. A handle that was closed is
@@ -130,16 +137,52 @@ pub fn open_directory(path: &std::path::Path) -> std::io::Result<std::fs::File> 
     os::open_directory(path)
 }
 
-/// Make `directory` the tenant's directory: handle 0.
+/// How many directories the tenant was given: the handles below this
+/// number are theirs, and stay.
+static GIVEN: AtomicUsize = AtomicUsize::new(0);
+
+/// Make `directory` the tenant's only directory: handle 0.
 pub fn set_directory(directory: std::fs::File) {
     if let Ok(mut handles) = HANDLES.lock() {
         handles.clear();
-        handles.push(Some(Open {
-            fd: os::opened(directory),
-            // The directory itself is as it was given.
-            marked: true,
-        }));
+        GIVEN.store(0, Ordering::SeqCst);
     }
+    add_directory(directory, false);
+}
+
+/// Give the tenant one more directory, to read only with `read_only`:
+/// its handle, the next from 0 on. To be called before the tenant starts.
+pub fn add_directory(directory: std::fs::File, read_only: bool) -> u64 {
+    let Ok(mut handles) = HANDLES.lock() else {
+        return err(EIO);
+    };
+    let handle = GIVEN.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(
+        handles.len(),
+        handle,
+        "a directory is given before any other handle is"
+    );
+    handles.push(Some(Open {
+        fd: os::opened(directory),
+        // The directory itself is as it was given.
+        marked: true,
+        read_only,
+    }));
+    handle as u64
+}
+
+/// Is `handle` one of the directories the tenant was given?
+fn given(handle: u64) -> bool {
+    handle < GIVEN.load(Ordering::SeqCst) as u64
+}
+
+/// Is the handle `handle` for something that is only to be read?
+fn read_only(handles: &[Option<Open>], handle: u64) -> bool {
+    usize::try_from(handle)
+        .ok()
+        .and_then(|i| handles.get(i))
+        .and_then(|h| h.as_ref())
+        .is_some_and(|h| h.read_only)
 }
 
 /// The descriptor of the handle `handle`, if it is one.
@@ -169,6 +212,9 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
     let Some(fd) = at(&handles, handle) else {
         return err(EBADF);
     };
+    if matches!(op, WRITE | TRUNCATE | SET_MODE | SET_TIMES) && read_only(&handles, handle) {
+        return err(EROFS);
+    }
     match op {
         READ => {
             let Ok(offset) = i64::try_from(arg) else {
@@ -197,8 +243,8 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
         },
         LIST => list(fd, memory, arg),
         CLOSE => {
-            // The directory itself stays.
-            if handle == 0 {
+            // The directories themselves stay.
+            if given(handle) {
                 return err(EBADF);
             }
             handles[handle as usize] = None;
@@ -216,7 +262,7 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
         }
         SET_MODE => {
             // The directory itself is as whoever gave it made it.
-            if handle == 0 {
+            if given(handle) {
                 return err(EPERM);
             }
             // The nine bits, and the others as they are on the host.
@@ -224,7 +270,7 @@ pub fn call(op: u32, handle: u64, memory: &mut [u8], arg: u64) -> u64 {
         }
         SET_TIMES => {
             // The directory itself is as whoever gave it made it.
-            if handle == 0 {
+            if given(handle) {
                 return err(EPERM);
             }
             // When it was last read stays as it is.
@@ -251,6 +297,18 @@ pub fn named(op: u32, handle: u64, name: &[u8], other: &[u8], memory: &mut [u8],
     let Ok(name) = CString::new(name) else {
         return err(EINVAL);
     };
+    // What is only to be read is not changed: nothing is made, removed or
+    // renamed there, and nothing is opened to be written.
+    let only_read = read_only(&handles, handle);
+    let changes = match op {
+        OPEN => arg & (TO_WRITE | CREATE) != 0,
+        REMOVE | MAKE_LINK | SET_MODE | SET_TIMES => true,
+        RENAME => true,
+        _ => false,
+    };
+    if changes && (only_read || (op == RENAME && read_only(&handles, arg))) {
+        return err(EROFS);
+    }
     match op {
         OPEN => {
             // Room for a handle first: nothing is made that cannot be
@@ -304,6 +362,7 @@ pub fn named(op: u32, handle: u64, name: &[u8], other: &[u8], memory: &mut [u8],
             let open = Some(Open {
                 fd: opened,
                 marked: made,
+                read_only: only_read,
             });
             match handles.iter().position(|h| h.is_none()) {
                 Some(free) => {

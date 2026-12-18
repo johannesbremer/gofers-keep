@@ -91,6 +91,9 @@ fn a_container_runs_in_the_background() {
     let dir = sockets("background");
     let script = "trap 'echo stopped; exit 7' TERM; echo started as $WHO in $PWD; \
                   while true; do sleep 1; done";
+    // The kernel is built when it is first asked for, which takes its
+    // time and is not what is measured here.
+    kernel();
     let start = Instant::now();
     let (status, out, err) = keep(
         &dir,

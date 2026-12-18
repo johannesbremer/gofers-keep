@@ -8,6 +8,7 @@ pub(crate) const EBADF: u64 = 9;
 pub(crate) const EAGAIN: u64 = 11;
 pub(crate) const EINVAL: u64 = 22;
 pub(crate) const EMFILE: u64 = 24;
+pub(crate) const EROFS: u64 = 30;
 pub(crate) const ENAMETOOLONG: u64 = 36;
 pub(crate) const ENETUNREACH: u64 = 101;
 

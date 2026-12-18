@@ -68,6 +68,9 @@ const RUN: &[Known] = &[
     ("--host-loopback", None, false),
     ("--env", Some('e'), true),
     ("--volume", Some('v'), true),
+    ("--mount", None, true),
+    ("--tmpfs", None, true),
+    ("--read-only", None, false),
     ("--publish", Some('p'), true),
     ("--workdir", Some('w'), true),
     ("--user", Some('u'), true),
@@ -153,6 +156,126 @@ fn options(
     Ok((found, at))
 }
 
+/// What a container gets beside its image, somewhere among its files.
+enum Mount {
+    /// A directory of this machine, by its path or as the volume with
+    /// that name: at this place of the container, and perhaps only to be
+    /// read.
+    Directory(String, String, bool),
+    /// Files in memory at this place.
+    Memory(String),
+}
+
+/// Is `source` the path of a directory, and not the name of a volume? As
+/// Docker tells them apart: a path starts at the root, at this directory
+/// or at the one above, or has more than one step.
+fn is_path(source: &str) -> bool {
+    let drive =
+        cfg!(windows) && matches!(source.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic());
+    drive || source.starts_with(['/', '.', '~']) || source.contains(['/', '\\'])
+}
+
+/// `--volume SOURCE:PLACE[:OPTIONS]`. Of the options, `ro` says that the
+/// directory is only read; the others that Docker has change nothing
+/// here.
+fn volume(value: &str) -> Result<Mount, String> {
+    // A path of Windows may start with a drive and a colon, which is not
+    // one of the colons between the parts.
+    let drive = cfg!(windows)
+        && matches!(value.as_bytes(), [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic());
+    let at = if drive { 2 } else { 0 };
+    let parts: Vec<&str> = value[at..].split(':').collect();
+    let (source, place, options) = match parts[..] {
+        [source, place] => (source, place, ""),
+        [source, place, options] => (source, place, options),
+        _ => return Err("not SOURCE:PLACE or SOURCE:PLACE:ro".into()),
+    };
+    let mut read_only = false;
+    for option in options.split(',').filter(|o| !o.is_empty()) {
+        match option {
+            "ro" => read_only = true,
+            "rw" | "z" | "Z" | "cached" | "delegated" | "consistent" => {}
+            _ => return Err(format!("{option}: no such option of a volume")),
+        }
+    }
+    let source = &value[..at + source.len()];
+    Ok(Mount::Directory(source.into(), place.into(), read_only))
+}
+
+/// `--mount type=bind,source=DIRECTORY,target=PLACE[,readonly]`, with
+/// `type=volume` and the name of a volume, or `type=tmpfs` and no source.
+fn mount(value: &str) -> Result<Mount, String> {
+    let (mut kind, mut source, mut target, mut read_only) = ("volume", None, None, false);
+    for part in value.split(',') {
+        let (key, said) = part.split_once('=').unwrap_or((part, ""));
+        match key {
+            "type" => kind = said,
+            "source" | "src" => source = Some(said),
+            "target" | "dst" | "destination" => target = Some(said),
+            "readonly" | "ro" => read_only = said != "false" && said != "0",
+            _ => return Err(format!("{key}: keep does not know this of a mount")),
+        }
+    }
+    let Some(target) = target else {
+        return Err("no target".into());
+    };
+    match (kind, source) {
+        ("tmpfs", None) => Ok(Mount::Memory(target.into())),
+        ("bind", Some(source)) if is_path(source) => {
+            Ok(Mount::Directory(source.into(), target.into(), read_only))
+        }
+        ("volume", Some(source)) if !is_path(source) => {
+            Ok(Mount::Directory(source.into(), target.into(), read_only))
+        }
+        ("bind", _) => Err("type=bind needs the path of a directory as its source".into()),
+        ("volume", _) => Err("type=volume needs the name of a volume as its source".into()),
+        ("tmpfs", _) => Err("type=tmpfs has no source".into()),
+        _ => Err(format!("{kind}: no such type of a mount")),
+    }
+}
+
+/// Give the container that is about to start what `mount` asks for, and
+/// add to `description` what its kernel is told of it.
+fn given(mount: Mount, description: &mut Vec<String>) -> Result<(), String> {
+    let absolute = |place: &str| {
+        if place.starts_with('/') {
+            Ok(())
+        } else {
+            Err(format!(
+                "{place}: not a place in a container, which starts with /"
+            ))
+        }
+    };
+    match mount {
+        Mount::Memory(place) => {
+            absolute(&place)?;
+            description.extend(["--tmpfs".into(), place]);
+        }
+        Mount::Directory(source, place, read_only) => {
+            absolute(&place)?;
+            let directory = if is_path(&source) {
+                std::path::PathBuf::from(&source)
+            } else {
+                keep::volumes::directory(&source)?
+            };
+            // The directory is opened here, once. The container reaches
+            // what is in it by calls that take a handle and one name,
+            // never a path.
+            let opened = keep::files::open_directory(&directory)
+                .map_err(|e| format!("{}: {e}", directory.display()))?;
+            if !opened.metadata().is_ok_and(|m| m.is_dir()) {
+                return Err(format!("{}: not a directory", directory.display()));
+            }
+            // The container's kernel knows the directories by the order
+            // they are named in.
+            keep::files::add_directory(opened, read_only);
+            let option = if read_only { "--volume-ro" } else { "--volume" };
+            description.extend([option.into(), place]);
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().collect();
     // `keep --scan PROGRAM` lists the instruction words in the program's
@@ -184,6 +307,7 @@ fn main() {
         keep stop [--time SECONDS] NAME...\n       \
         keep kill [--signal SIGNAL] NAME...\n       \
         keep rm [--force] NAME...\n       \
+        keep volume ls | keep volume create NAME... | keep volume rm NAME...\n       \
         keep [--env NAME=VALUE | --memory SIZE | --cpus NUMBER]... PROGRAM [ARGUMENT]...\n       \
         keep --scan PROGRAM\n\n\
         `keep run` starts a container from IMAGE, a Docker image as `docker save` writes it,\n\
@@ -213,12 +337,21 @@ fn main() {
         container's CONTAINER-PORT\n  \
         --dns ADDRESS         a server the container asks for names, in place of the\n                        \
         ones this machine asks\n  \
-        --volume DIRECTORY:PLACE\n                        \
+        --volume DIRECTORY:PLACE[:ro]\n                        \
         the container gets DIRECTORY of this machine at PLACE, as it is:\n                        \
         what the container writes there is written on this machine at once,\n                        \
         and what changes here, the container reads next. A file that is\n                        \
         mapped into memory is written back when it is synced, closed or\n                        \
-        unmapped\n  \
+        unmapped. With :ro the container only reads there. In place of\n                        \
+        DIRECTORY, a name: the volume with that name, a directory that\n                        \
+        keep keeps and makes when it is first named. More than once for\n                        \
+        more than one\n  \
+        --mount type=bind,source=DIRECTORY,target=PLACE[,readonly]\n                        \
+        the same, as Docker also writes it; type=volume with a volume's\n                        \
+        name as the source; type=tmpfs with no source\n  \
+        --tmpfs PLACE         files in memory at PLACE, gone with the container\n  \
+        --read-only           the container's own files are not written: only what is in\n                        \
+        a volume or in memory\n  \
         --memory SIZE         the container, with its kernel, has at most SIZE of this\n                        \
         machine's memory (512m, 2g). A process that wants more than is\n                        \
         left for processes is ended. A container that takes more than\n                        \
@@ -286,6 +419,38 @@ fn main() {
         request.push("--".into());
         request.extend(args[at + 1..].iter().cloned());
         keep::exec::run(&args[at], request);
+    }
+    // keep volume ls, keep volume create NAME..., keep volume rm NAME...
+    if args.len() > 2 && args[1] == "volume" {
+        let names = &args[3..];
+        let mut status = 0;
+        match (args[2].as_str(), names.is_empty()) {
+            ("ls", true) => match keep::volumes::names() {
+                Ok(names) => names.iter().for_each(|name| println!("{name}")),
+                Err(e) => {
+                    eprintln!("keep: {e}");
+                    status = 1;
+                }
+            },
+            (command @ ("create" | "rm"), false) => {
+                for name in names {
+                    let done = if command == "rm" {
+                        keep::volumes::remove(name)
+                    } else {
+                        keep::volumes::directory(name).map(|_| ())
+                    };
+                    match done {
+                        Ok(()) => println!("{name}"),
+                        Err(e) => {
+                            eprintln!("keep: {e}");
+                            status = 1;
+                        }
+                    }
+                }
+            }
+            _ => usage(),
+        }
+        exit(status);
     }
     // keep logs [--follow] NAME
     if args.len() > 1 && args[1] == "logs" {
@@ -446,37 +611,25 @@ fn main() {
                     }
                     published.push(inside.to_string());
                 }
-                "--volume" => {
-                    // A path of Windows may start with a drive and a
-                    // colon, which is not the colon between the two.
-                    let drive = cfg!(windows)
-                        && matches!(value.as_bytes(), [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic());
-                    let at = if drive { 2 } else { 0 };
-                    let split = value[at..]
-                        .split_once(':')
-                        .map(|(directory, place)| (&value[..at + directory.len()], place));
-                    let Some((directory, place)) = split else {
-                        usage();
+                option @ ("--volume" | "--mount" | "--tmpfs") => {
+                    let asked = match option {
+                        "--volume" => volume(value),
+                        "--mount" => mount(value),
+                        // What Docker can be told of such files (their
+                        // size, their mode) is not looked at.
+                        _ => Ok(Mount::Memory(
+                            value.split_once(':').map_or(value.as_str(), |v| v.0).into(),
+                        )),
                     };
-                    if description.iter().any(|d| d == "--volume") {
-                        eprintln!("keep: --volume {value}: a container gets one directory");
-                        exit(2);
-                    }
-                    // The directory is opened here, once. The container
-                    // reaches what is in it by calls that take a handle and
-                    // one name, never a path.
-                    let opened =
-                        keep::files::open_directory(directory.as_ref()).unwrap_or_else(|e| {
-                            eprintln!("keep: {directory}: {e}");
+                    match asked.and_then(|mount| given(mount, &mut description)) {
+                        Ok(()) => {}
+                        Err(e) => {
+                            eprintln!("keep: {option} {value}: {e}");
                             exit(2);
-                        });
-                    if !opened.metadata().is_ok_and(|m| m.is_dir()) {
-                        eprintln!("keep: {directory}: not a directory");
-                        exit(2);
+                        }
                     }
-                    keep::files::set_directory(opened);
-                    description.extend(["--volume".into(), place.into()]);
                 }
+                "--read-only" => description.push("--read-only".into()),
                 // What the container is to be beyond its image: the
                 // container's kernel reads these, and knows the image.
                 option @ ("--env" | "--workdir" | "--user" | "--hostname" | "--entrypoint") => {

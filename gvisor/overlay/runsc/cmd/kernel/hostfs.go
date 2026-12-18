@@ -20,6 +20,7 @@ import (
 	"encoding/binary"
 	"io"
 	"math"
+	"strconv"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -156,11 +157,12 @@ func hostLook(handle uintptr, name string) (hostIs, error) {
 	return hostIsFrom(b[:]), nil
 }
 
-// hostFSType is the kind of file system that the directory is.
+// hostFSType is the kind of file system that a directory of the host is.
 type hostFSType struct {
 	mf *pgalloc.MemoryFile
-	// made is the one file system of this kind.
-	made *hostFS
+	// made are the file systems of this kind: one for each directory
+	// that was mounted.
+	made []*hostFS
 }
 
 const hostFSName = "keep"
@@ -173,25 +175,32 @@ func (*hostFSType) Release(context.Context) {}
 
 // GetFilesystem implements vfs.FilesystemType.GetFilesystem.
 func (t *hostFSType) GetFilesystem(ctx context.Context, vfsObj *vfs.VirtualFilesystem, creds *auth.Credentials, source string, opts vfs.GetFilesystemOptions) (*vfs.Filesystem, *vfs.Dentry, error) {
-	if t.made != nil {
-		return nil, nil, linuxerr.EBUSY
+	// Which directory: the host opened them before this program started,
+	// and their handles are the numbers from 0 on. Each is mounted once.
+	handle, err := strconv.ParseUint(source, 10, 16)
+	if err != nil {
+		return nil, nil, linuxerr.EINVAL
+	}
+	for _, other := range t.made {
+		if other.handle == uintptr(handle) {
+			return nil, nil, linuxerr.EBUSY
+		}
 	}
 	minor, err := vfsObj.GetAnonBlockDevMinor()
 	if err != nil {
 		return nil, nil, err
 	}
-	fs := &hostFS{mf: t.mf, minor: minor, clock: ktime.RealtimeClockFromContext(ctx), mapped: map[*hostInode]struct{}{}}
+	fs := &hostFS{mf: t.mf, minor: minor, handle: uintptr(handle), clock: ktime.RealtimeClockFromContext(ctx), mapped: map[*hostInode]struct{}{}}
 	fs.VFSFilesystem().Init(vfsObj, t, fs)
-	// The directory itself is handle 0, which the host opened.
-	is, err := hostStat(0)
+	is, err := hostStat(fs.handle)
 	if err != nil {
 		return nil, nil, err
 	}
-	root := &hostInode{fs: fs, kind: hostDirectory, number: is.number, open: true}
+	root := &hostInode{fs: fs, kind: hostDirectory, number: is.number, handle: fs.handle, open: true}
 	root.set(is)
 	var d kernfs.Dentry
 	d.InitRoot(&fs.Filesystem, root)
-	t.made = fs
+	t.made = append(t.made, fs)
 	return fs.VFSFilesystem(), d.VFSDentry(), nil
 }
 
@@ -201,7 +210,10 @@ type hostFS struct {
 
 	mf    *pgalloc.MemoryFile
 	minor uint32
-	clock ktime.Clock
+	// handle is the handle of the directory itself, which the host
+	// opened.
+	handle uintptr
+	clock  ktime.Clock
 
 	// host is held for whatever uses the handle of a directory, and for
 	// what an inode knows about its place and its handles. Nothing else
@@ -1616,12 +1628,15 @@ func (i *hostInode) InvalidateUnsavable(ctx context.Context) error {
 	return nil
 }
 
-// mount makes the directory of the host be at place in the container.
-func (f *files) mount(place string) error {
+// mount makes the directory of the host with the handle handle be at place
+// in the container, to read only if readOnly says so. The host holds that
+// too: it writes nothing there, whatever this program asks for.
+func (f *files) mount(handle int, place string, readOnly bool) error {
 	if err := f.mkdirAll(place); err != nil {
 		return err
 	}
-	_, err := f.vfs.MountAt(f.ctx, f.creds, "directory", f.at(place), hostFSName, &vfs.MountOptions{
+	_, err := f.vfs.MountAt(f.ctx, f.creds, strconv.Itoa(handle), f.at(place), hostFSName, &vfs.MountOptions{
+		ReadOnly:             readOnly,
 		GetFilesystemOptions: vfs.GetFilesystemOptions{InternalMount: true},
 	})
 	return err

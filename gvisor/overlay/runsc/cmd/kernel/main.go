@@ -50,9 +50,14 @@
 //	                     have, this program included. The host sees to
 //	                     that; here the container's processes are told
 //	                     what is left for them, and get no more
-//	--volume PLACE       the one directory of the host that the nucleus
-//	                     lets this program reach is at PLACE, as a file
-//	                     system that reads and writes the host's files
+//	--volume PLACE       a directory of the host that the nucleus lets
+//	                     this program reach is at PLACE, as a file system
+//	                     that reads and writes the host's files: the
+//	                     first one that is named has the handle 0, the
+//	                     next one 1, and so on
+//	--volume-ro PLACE    the same, for a directory that is only read
+//	--tmpfs PLACE        files in memory are at PLACE
+//	--read-only          the container's own files are not written
 //
 // The container's standard input, output and error are this program's own,
 // and this program leaves with the exit status of the container's first
@@ -293,14 +298,32 @@ func main() {
 	check("the names", fs.names(desc.hostname, desc.dns, desc.network))
 	step("mounts")
 
-	// The container's directory of the host, if it was given one: a file
-	// system that reads and writes the host's files as they are.
+	// Files in memory, where they were asked for.
+	for _, at := range desc.tmpfs {
+		at = path.Clean("/" + at)
+		check(at, fs.mkdirAll(at))
+		_, err := vfsObj.MountAt(ctx, creds, "none", fs.at(at), tmpfs.Name, &vfs.MountOptions{
+			GetFilesystemOptions: vfs.GetFilesystemOptions{Data: "mode=1777"},
+		})
+		check(at, err)
+	}
+
+	// The container's directories of the host, if it was given any: file
+	// systems that read and write the host's files as they are.
 	var shared *hostFSType
-	if at := desc.volume; at != "" {
+	if len(desc.volumes) > 0 {
 		shared = &hostFSType{mf: k.MemoryFile()}
 		vfsObj.MustRegisterFilesystemType(hostFSName, shared, &vfs.RegisterFilesystemTypeOptions{})
-		check(at, fs.mount(path.Clean("/"+at)))
+		for handle, v := range desc.volumes {
+			check(v.place, fs.mount(handle, path.Clean("/"+v.place), v.readOnly))
+		}
 		step("directory")
+	}
+
+	// The container's own files are as they are now, if that was asked
+	// for: what is mounted over them is written all the same.
+	if desc.readOnly {
+		check("the file system", vfsObj.SetMountReadOnly(root.Mount(), true))
 	}
 
 	// The container's first process: its command, its user, its
@@ -371,8 +394,10 @@ func main() {
 
 	// What was changed in mapped memory and is not on the host yet goes
 	// there now, whoever still has it mapped.
-	if shared != nil && shared.made != nil {
-		shared.made.flush(ctx)
+	if shared != nil {
+		for _, made := range shared.made {
+			made.flush(ctx)
+		}
 	}
 
 	// How its first process ended: as a shell says it, 128 and the

@@ -574,6 +574,13 @@ pub fn end(name: &str) -> Result<(), String> {
     })
 }
 
+/// Where the volumes are: directories that `keep` keeps for containers
+/// by name, in the directory of the sockets, which is the user's alone.
+pub fn volumes() -> Result<PathBuf, String> {
+    let (_open, dir) = directory()?;
+    Ok(dir.join("volumes"))
+}
+
 /* What a container in the background wrote */
 
 /// A new, empty file for what the container with this name writes to its

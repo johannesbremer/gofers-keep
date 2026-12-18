@@ -42,8 +42,15 @@ type description struct {
 	// entrypoint is the program that gets the command as its arguments,
 	// in place of the image's. Empty for none at all.
 	entrypoint *string
-	// volume is where the directory of the host is in the container.
-	volume string
+	// volumes are the places in the container of the directories of the
+	// host that it was given, in the order of their handles, which are
+	// the numbers from 0 on.
+	volumes []volume
+	// memory file systems are at these places.
+	tmpfs []string
+	// readOnly says that the container's own files are not to be
+	// written: what the image has, and what was made of it here.
+	readOnly bool
 	// network says whether the container has a way out of itself.
 	network bool
 	// published are the container's ports that connections from outside
@@ -64,6 +71,14 @@ type description struct {
 	command []string
 }
 
+// volume is a directory of the host in the container.
+type volume struct {
+	// place is where it is.
+	place string
+	// readOnly says that it is only to be read.
+	readOnly bool
+}
+
 // describe reads a description from the arguments of this program.
 func describe(args []string) (*description, error) {
 	d := &description{hostname: "container"}
@@ -78,6 +93,11 @@ func describe(args []string) (*description, error) {
 		}
 		if option == "--network" {
 			d.network = true
+			args = args[1:]
+			continue
+		}
+		if option == "--read-only" {
+			d.readOnly = true
 			args = args[1:]
 			continue
 		}
@@ -100,8 +120,10 @@ func describe(args []string) (*description, error) {
 			d.hostname = value
 		case "--entrypoint":
 			d.entrypoint = &value
-		case "--volume":
-			d.volume = value
+		case "--volume", "--volume-ro":
+			d.volumes = append(d.volumes, volume{place: value, readOnly: option == "--volume-ro"})
+		case "--tmpfs":
+			d.tmpfs = append(d.tmpfs, value)
 		case "--publish":
 			port, err := strconv.ParseUint(value, 10, 16)
 			if err != nil || port == 0 {

@@ -446,8 +446,10 @@ fn containers_have_names() {
         let (code, _, err) = text(&dir, &[name, "true"]);
         assert!(code == Some(125) || code == Some(2), "{name:?}: {err}");
     }
-    // Two containers: a socket and a lock for each, and nothing else.
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
+    // Two containers: a socket and a lock for each, on Windows a file
+    // that names its process too, and nothing else.
+    let each = if cfg!(windows) { 3 } else { 2 };
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2 * each);
 
     // Every run the same: nothing comes in from outside.
     let mut same = container(

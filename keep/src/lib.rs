@@ -45,6 +45,7 @@ pub mod limits;
 pub mod net;
 mod os;
 pub mod outside;
+pub mod volumes;
 
 use checker::DATA_SIZE;
 use checker::gate::{ENTER_OFFSET, EXIT_OFFSET, GUARD, Gate, PAGE_SIZE, Start};

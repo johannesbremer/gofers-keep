@@ -1900,6 +1900,42 @@ pub fn open_directory(path: &std::path::Path) -> std::io::Result<std::fs::File> 
     Ok(open)
 }
 
+/// Make the new, empty directory at `path` tell names apart that differ
+/// in case only, as a container expects and as [`open_directory`] asks.
+pub fn tell_case_apart(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    let open = std::fs::OpenOptions::new()
+        .access_mode(WITH_A_DIRECTORY | SYNCHRONIZE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let handle = open.as_raw_handle();
+    if tells_case(handle) {
+        return Ok(());
+    }
+    let tell = FILE_CASE_SENSITIVE_INFORMATION {
+        Flags: FILE_CS_FLAG_CASE_SENSITIVE_DIR,
+    };
+    let mut done: IO_STATUS_BLOCK = unsafe { core::mem::zeroed() };
+    let size = core::mem::size_of::<FILE_CASE_SENSITIVE_INFORMATION>() as u32;
+    let status = unsafe {
+        NtSetInformationFile(
+            handle,
+            &mut done,
+            (&raw const tell).cast(),
+            size,
+            FileCaseSensitiveInformation,
+        )
+    };
+    if status < 0 || !tells_case(handle) {
+        return Err(std::io::Error::other(
+            "this Windows does not let a directory tell names apart that differ in case only",
+        ));
+    }
+    Ok(())
+}
+
 /// The descriptor of an open directory or file.
 pub fn opened(file: std::fs::File) -> Owned {
     use std::os::windows::io::IntoRawHandle;

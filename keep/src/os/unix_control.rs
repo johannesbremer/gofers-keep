@@ -296,6 +296,13 @@ pub fn end(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Where the volumes are: directories that `keep` keeps for containers
+/// by name, in the directory of the sockets, which is the user's alone.
+pub fn volumes() -> Result<PathBuf, String> {
+    let (_dir, path) = directory()?;
+    Ok(path.join("volumes"))
+}
+
 /* What a container in the background wrote */
 
 fn log_file(dir: &std::fs::File, name: &str, flags: i32) -> std::io::Result<std::fs::File> {
