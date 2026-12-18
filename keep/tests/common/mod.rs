@@ -66,6 +66,53 @@ pub fn gvisor() -> &'static PathBuf {
     })
 }
 
+/// The image of the program that fetches images (`pull/build.sh`): built
+/// once, or built elsewhere, as `KEEP_PULL` says.
+pub fn puller() -> &'static PathBuf {
+    static FILE: OnceLock<PathBuf> = OnceLock::new();
+    FILE.get_or_init(|| {
+        if let Some(built) = std::env::var_os("KEEP_PULL") {
+            return PathBuf::from(built);
+        }
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("pull");
+        assert!(
+            std::env::var_os("GUEST_GO").is_some() && std::env::var_os("KEEP_CA_BUNDLE").is_some(),
+            "GUEST_GO or KEEP_CA_BUNDLE is not set: run the tests inside `nix develop`"
+        );
+        let status = Command::new(root.join("pull/build.sh"))
+            .arg(&out)
+            .status()
+            .unwrap();
+        assert!(status.success(), "pull/build.sh failed");
+        out.join("pull.tar")
+    })
+}
+
+/// The SHA-256 sum of `bytes` in hexadecimal, by the system's program for
+/// it, whichever of the two it has.
+pub fn sum_of(bytes: &[u8]) -> String {
+    use std::io::Write;
+    let programs: [(&str, &[&str]); 2] = [("sha256sum", &[]), ("shasum", &["-a", "256"])];
+    for (program, args) in programs {
+        let started = Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn();
+        if let Ok(mut sum) = started {
+            // Who writes may wait for who reads: from another thread.
+            let mut to = sum.stdin.take().unwrap();
+            let all = bytes.to_vec();
+            let wrote = std::thread::spawn(move || to.write_all(&all).unwrap());
+            let out = sum.wait_with_output().unwrap().stdout;
+            wrote.join().unwrap();
+            return String::from_utf8(out).unwrap()[..64].to_string();
+        }
+    }
+    panic!("neither sha256sum nor shasum");
+}
+
 /// `tools/make_image.py`, to be given its arguments. Windows does not run
 /// a script by its first line, and does not say which file is a program:
 /// there every file of the image is one.

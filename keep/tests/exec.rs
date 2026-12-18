@@ -487,7 +487,7 @@ fn containers_have_names() {
     other.kill().unwrap();
     other.wait().unwrap();
     let mut sweeper = container(&dir, &["--name", "sweeper"], "echo started; read line");
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), each);
     sweeper.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
     assert_eq!(sweeper.wait().unwrap().code(), Some(0));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);

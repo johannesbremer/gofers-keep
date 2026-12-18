@@ -5,7 +5,7 @@
 //! allowed to (`--host-loopback`), at the address 10.0.2.2.
 
 mod common;
-use common::{gvisor, keep};
+use common::{gvisor, keep, sum_of};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::process::{Command, Stdio};
@@ -16,25 +16,6 @@ use std::time::{Duration, Instant};
 /// The container's kernel.
 fn kernel() -> String {
     gvisor().join("kernel").to_str().unwrap().to_string()
-}
-
-/// The SHA-256 sum of `bytes` in hexadecimal, by the system's program for
-/// it, whichever of the two it has.
-fn sum_of(bytes: &[u8]) -> String {
-    let programs: [(&str, &[&str]); 2] = [("sha256sum", &[]), ("shasum", &["-a", "256"])];
-    for (program, args) in programs {
-        let started = Command::new(program)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn();
-        if let Ok(mut sum) = started {
-            sum.stdin.take().unwrap().write_all(bytes).unwrap();
-            let sum = String::from_utf8(sum.wait_with_output().unwrap().stdout).unwrap();
-            return sum[..64].to_string();
-        }
-    }
-    panic!("neither sha256sum nor shasum");
 }
 
 fn alpine() -> String {

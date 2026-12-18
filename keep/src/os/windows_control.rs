@@ -581,6 +581,16 @@ pub fn volumes() -> Result<PathBuf, String> {
     Ok(dir.join("volumes"))
 }
 
+/// Where the images are that were fetched by name: files in the
+/// directory of the sockets, which is the user's alone. It is made if it
+/// is not there.
+pub fn images() -> Result<PathBuf, String> {
+    let (_open, dir) = directory()?;
+    let at = dir.join("images");
+    std::fs::create_dir_all(&at).map_err(|e| format!("{}: {e}", at.display()))?;
+    Ok(at)
+}
+
 /* What a container in the background wrote */
 
 /// A new, empty file for what the container with this name writes to its

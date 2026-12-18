@@ -141,6 +141,10 @@
             # Go, for guest programs with the Go runtime. It builds for
             # arm64 Linux by itself. The version gVisor's source asks for.
             GUEST_GO = "${pkgs.go_1_27}/bin/go";
+            # The certificates of who is trusted to say whose a server
+            # is, for the program that fetches images (pull/build.sh): it
+            # runs in a container, which has none of its own.
+            KEEP_CA_BUNDLE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
             # gVisor's source and its Go modules, for gvisor/build.sh.
             GVISOR_SRC = "${gvisor}";
             GVISOR_VENDOR = "${gvisorVendor}";

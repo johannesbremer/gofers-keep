@@ -41,6 +41,7 @@ pub mod exec;
 pub mod files;
 pub mod heap;
 pub mod host;
+pub mod images;
 pub mod limits;
 pub mod net;
 mod os;

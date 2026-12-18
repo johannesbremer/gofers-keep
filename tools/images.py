@@ -1068,6 +1068,36 @@ CHECKS = [ubuntu, debian, nginx, httpd, redis, memcached, postgres, mariadb, pyt
           rakudo, hylang, haxe, fluentd, emqx, flink, spark, chronograf, sonarqube]
 
 
+def by_name(pins: dict):
+    """What `keep` does with the name of an image, where the program that
+    fetches is there (KEEP_PULL): it fetches three of the images from
+    their registry, in a container, each by its digest, starts a
+    container from one by its name, and takes them away."""
+    with tempfile.TemporaryDirectory() as kept:
+        # A directory of its own for what keep keeps, which keep makes.
+        env = {**os.environ, "KEEP_DIR": str(pathlib.Path(kept) / "keep"), "KEEP_KERNEL": KERNEL}
+
+        def keep(*words: str, limit: int = 600) -> tuple[str, float]:
+            start = time.monotonic()
+            done = subprocess.run([str(KEEP), *words], capture_output=True, **TEXT, env=env,
+                                  timeout=limit * SLOW, stdin=subprocess.DEVNULL)
+            if done.returncode != 0:
+                raise RuntimeError(f"keep {words[0]}: status {done.returncode}: "
+                                   f"{(done.stderr or done.stdout).strip()[-200:]}")
+            return done.stdout, time.monotonic() - start
+
+        names = [f"{pins[name]['name']}@{pins[name]['digest']}" for name in ("alpine", "busybox", "nginx")]
+        out, seconds = keep("pull", *names)
+        expect(out, "".join(f"{name}\n" for name in names))
+        yield "`keep pull` fetched it, `busybox` and `nginx` by their digests", seconds
+        out, seconds = keep("run", "--network", "none", names[0], "cat", "/etc/alpine-release")
+        expect(out, pins["alpine"]["tag"])
+        yield "a container from it by its name", seconds
+        expect(keep("images")[0], "".join(f"{name}\n" for name in sorted(names)))
+        keep("rmi", *names)
+        expect(keep("images")[0] + ".", ".")
+
+
 def main() -> int:
     global FETCHED
     wanted = sys.argv[1:]
@@ -1082,6 +1112,15 @@ def main() -> int:
     pins = json.loads((ROOT / "tools" / "images.json").read_text())
     print("| Image | What it did | Seconds |")
     print("|---|---|---|")
+    if os.environ.get("KEEP_PULL") and not wanted:
+        try:
+            for what, seconds in by_name(pins):
+                print(f"| `alpine` by its name | {what} | {seconds:.2f} |")
+                sys.stdout.flush()
+        except Exception as error:
+            failed += 1
+            print(f"| `alpine` by its name | **failed**: {' '.join(str(error).split())[:300]} | |")
+            sys.stdout.flush()
     for check in CHECKS:
         name = check.__name__
         if wanted and name not in wanted:

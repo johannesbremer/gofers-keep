@@ -119,6 +119,8 @@ jobs:
           nix develop --command guest/build.sh handed/guests
           nix develop --command gvisor/build.sh gvisor-built
           cp gvisor-built/kernel gvisor-built/sentry handed/gvisor/
+          nix develop --command pull/build.sh pull-built
+          cp pull-built/pull.tar handed/pull.tar
           nix develop --command sh -c 'cp "$IMAGE_HELLO_WORLD" handed/images/hello-world.tar &&
             cp "$IMAGE_ALPINE" handed/images/alpine.tar &&
             cp "$IMAGE_BUSYBOX" handed/images/busybox.tar'
@@ -151,6 +153,7 @@ jobs:
         env:
           KEEP_GUESTS: ${{ github.workspace }}/handed/guests
           KEEP_GVISOR: ${{ github.workspace }}/handed/gvisor
+          KEEP_PULL: ${{ github.workspace }}/handed/pull.tar
           IMAGE_HELLO_WORLD: ${{ github.workspace }}/handed/images/hello-world.tar
           IMAGE_ALPINE: ${{ github.workspace }}/handed/images/alpine.tar
           IMAGE_BUSYBOX: ${{ github.workspace }}/handed/images/busybox.tar
@@ -183,6 +186,8 @@ jobs:
       - name: Start a container from each image and have it do what it is for
         env:
           KEEP_ERRORS: 1
+          # The program that fetches an image by its name, in a container.
+          KEEP_PULL: ${{ github.workspace }}/handed/pull.tar
         run: tools/ci.sh images handed/gvisor/kernel
 
   machine:

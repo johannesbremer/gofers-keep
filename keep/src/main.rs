@@ -156,6 +156,54 @@ fn options(
     Ok((found, at))
 }
 
+/// The container's kernel that is used when none is named: where
+/// `$KEEP_KERNEL` says, or the file `kernel` beside `keep` itself.
+fn the_kernel() -> Option<std::path::PathBuf> {
+    keep::images::beside("KEEP_KERNEL", "kernel")
+}
+
+/// Does `word` say where a file is, and not what an image is called? What
+/// could not be a name does: what starts at the root, at this directory
+/// or at the one above, or ends as an image's file does, and a file that
+/// is there under a name no image has. A word that could be either is
+/// the name of an image, as it is to Docker: what it means does not
+/// depend on what happens to be in this directory.
+fn is_file(word: &str) -> bool {
+    let drive =
+        cfg!(windows) && matches!(word.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic());
+    drive
+        || word.starts_with(['/', '.', '~'])
+        || word.contains('\\')
+        || word.ends_with(".tar")
+        || (keep::images::Reference::parse(word).is_err() && std::path::Path::new(word).is_file())
+}
+
+/// The file of the image that `word` names: the file itself, or the file
+/// of the image with that name, which is fetched now if it was not
+/// fetched before. Ends `keep` if there is none.
+fn image_file(word: &str, kernel: &std::path::Path) -> String {
+    if is_file(word) {
+        return word.to_string();
+    }
+    let fetched = keep::images::Reference::parse(word).and_then(|name| {
+        if let Some(file) = keep::images::file(&name)? {
+            return Ok(file);
+        }
+        eprintln!("keep: {} is not here yet: fetching it", name.short());
+        keep::images::pull(&name, kernel)
+    });
+    match fetched {
+        Ok(file) => file.to_string_lossy().into_owned(),
+        Err(e) => {
+            eprintln!("keep: {e}");
+            if std::path::Path::new(word).is_file() {
+                eprintln!("keep: for the file {word} in this directory, write ./{word}");
+            }
+            exit(125);
+        }
+    }
+}
+
 /// What a container gets beside its image, somewhere among its files.
 enum Mount {
     /// A directory of this machine, by its path or as the volume with
@@ -308,12 +356,19 @@ fn main() {
         keep kill [--signal SIGNAL] NAME...\n       \
         keep rm [--force] NAME...\n       \
         keep volume ls | keep volume create NAME... | keep volume rm NAME...\n       \
+        keep pull IMAGE... | keep images | keep rmi IMAGE...\n       \
         keep [--env NAME=VALUE | --memory SIZE | --cpus NUMBER]... PROGRAM [ARGUMENT]...\n       \
         keep --scan PROGRAM\n\n\
-        `keep run` starts a container from IMAGE, a Docker image as `docker save` writes it,\n\
-        and runs COMMAND in it, or the command the image names. Its options:\n\n  \
+        `keep run` starts a container from IMAGE and runs COMMAND in it, or the command the\n\
+        image names. IMAGE is a file, a Docker image as `docker save` writes it, or the name\n\
+        of an image as Docker takes it (alpine, redis:7, ghcr.io/OWNER/NAME:TAG), which is\n\
+        fetched from its registry if it was not fetched before. `keep pull` fetches an image\n\
+        anew, `keep images` lists those that were fetched, `keep rmi` takes one away.\n\
+        What fetches is a program in a container: $KEEP_PULL, or the file `pull.tar` beside\n\
+        keep itself (pull/build.sh builds it).\n\
+        The options of `keep run`:\n\n  \
         --kernel KERNEL       the container's kernel (gvisor/build.sh builds it);\n                        \
-        without it, $KEEP_KERNEL\n  \
+        without it, $KEEP_KERNEL, or the file `kernel` beside keep itself\n  \
         --env NAME=VALUE      a variable of the environment, over the image's\n  \
         --workdir DIRECTORY   where the command starts, in place of the image's\n  \
         --user USER[:GROUP]   who the command runs as, in place of the image's user:\n                        \
@@ -452,6 +507,39 @@ fn main() {
         }
         exit(status);
     }
+    // keep pull IMAGE..., keep rmi IMAGE..., keep images
+    if args.len() == 2 && args[1] == "images" {
+        match keep::images::names() {
+            Ok(names) => names.iter().for_each(|name| println!("{name}")),
+            Err(e) => {
+                eprintln!("keep: {e}");
+                exit(1);
+            }
+        }
+        exit(0);
+    }
+    if args.len() > 2 && matches!(args[1].as_str(), "pull" | "rmi") {
+        let mut status = 0;
+        for word in &args[2..] {
+            let done = keep::images::Reference::parse(word).and_then(|name| {
+                if args[1] == "rmi" {
+                    return keep::images::remove(&name).map(|()| name.short());
+                }
+                let Some(kernel) = the_kernel() else {
+                    return Err("no kernel for the container that fetches: set KEEP_KERNEL".into());
+                };
+                keep::images::pull(&name, &kernel).map(|_| name.short())
+            });
+            match done {
+                Ok(name) => println!("{name}"),
+                Err(e) => {
+                    eprintln!("keep: {e}");
+                    status = 1;
+                }
+            }
+        }
+        exit(status);
+    }
     // keep logs [--follow] NAME
     if args.len() > 1 && args[1] == "logs" {
         let (found, at) = parsed(&[("--follow", Some('f'), false)]);
@@ -517,13 +605,28 @@ fn main() {
         // In the background: this program again, without the option, as a
         // process that goes on without this one. Nothing of the container
         // is made here.
-        if found.iter().any(|(option, _)| *option == "--detach") {
-            if found.iter().any(|(option, _)| *option == "--repeatable") {
-                eprintln!(
-                    "keep: --detach: a container with --repeatable has no name to be found by"
-                );
+        let detach = found.iter().any(|(option, _)| *option == "--detach");
+        if detach && found.iter().any(|(option, _)| *option == "--repeatable") {
+            eprintln!("keep: --detach: a container with --repeatable has no name to be found by");
+            exit(2);
+        }
+        // The container's kernel: the one that was named, or the one
+        // beside keep itself.
+        let kernel = found
+            .iter()
+            .rev()
+            .find(|(option, _)| *option == "--kernel")
+            .map(|(_, value)| std::path::PathBuf::from(value))
+            .or_else(the_kernel)
+            .unwrap_or_else(|| {
+                eprintln!("keep: no kernel for the container: give --kernel, or set KEEP_KERNEL");
                 exit(2);
-            }
+            });
+        // The image: a file, or the name of one that is fetched now if it
+        // was not before. The file is what the container is started from,
+        // also in the background.
+        args[at] = image_file(&args[at], &kernel);
+        if detach {
             let mut name = None;
             let mut words: Vec<String> = Vec::new();
             for (option, value) in found {
@@ -537,7 +640,7 @@ fn main() {
             words.extend(args[at..].iter().cloned());
             keep::background::start(name, words);
         }
-        let mut kernel = std::env::var("KEEP_KERNEL").ok();
+        let kernel = kernel.to_string_lossy().into_owned();
         // What the container's kernel is told of the container.
         let mut description: Vec<String> = Vec::new();
         real_time = true;
@@ -552,7 +655,7 @@ fn main() {
             match *option {
                 "--repeatable" => real_time = false,
                 "--host-loopback" => host_loopback = true,
-                "--kernel" => kernel = Some(value.clone()),
+                "--kernel" => {}
                 "--name" => name = value.clone(),
                 option @ ("--memory" | "--cpus") => {
                     // The limit is `keep`'s to hold. The container's
@@ -641,10 +744,6 @@ fn main() {
                 _ => {}
             }
         }
-        let Some(kernel) = kernel else {
-            eprintln!("keep: no kernel for the container: give --kernel, or set KEEP_KERNEL");
-            exit(2);
-        };
         // The image is all of the host's files that the container gets,
         // and only to read: the host layer copies its bytes on request.
         let image = std::fs::File::open(&args[at]).unwrap_or_else(|e| {

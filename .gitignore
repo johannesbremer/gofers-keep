@@ -33,3 +33,6 @@ __pycache__
 
 # Guest programs built by guest/build.sh
 guest/out
+
+# The program that fetches images, built by pull/build.sh
+pull/out
