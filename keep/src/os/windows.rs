@@ -784,6 +784,43 @@ pub fn exit(status: i32) -> ! {
     unsafe { c_exit(status) }
 }
 
+/* Another process */
+
+/// Start `program` with `args` as a process that goes on when this one
+/// and its console are gone: with no console, no standard input, and
+/// with `log` as its standard output and standard error.
+pub fn background(
+    program: &std::path::Path,
+    args: &[String],
+    log: std::fs::File,
+) -> std::io::Result<std::process::Child> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
+    // A new process gets every handle of this one that may be passed on.
+    // This one's own standard streams are not for it: whoever reads what
+    // this process writes would wait for the new one too.
+    for stream in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        unsafe {
+            let handle = GetStdHandle(stream);
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+    let errors = log.try_clone()?;
+    Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(log)
+        .stderr(errors)
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+        .spawn()
+}
+
 /* Descriptors, and waiting for them */
 
 /// The system's errors that the shared code tells apart: a call that was

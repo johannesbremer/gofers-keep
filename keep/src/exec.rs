@@ -200,6 +200,46 @@ pub fn run(name: &str, mut request: Vec<String>) -> ! {
     }
 }
 
+/// Ask the container with the name `name` to send its first process the
+/// signal with Linux's number `number`, or, for 0, the signal by which its
+/// image asks to be stopped. The container's kernel does that, or does
+/// not: it is not trusted, and its answer says only that it heard.
+pub fn signal(name: &str, number: u8) -> Result<(), String> {
+    let mut stream = crate::control::connect(name)?;
+    let unheard = || format!("the container {name} does not answer");
+    stream
+        .write_all(&message(SIGNAL, &[number]))
+        .map_err(|_| unheard())?;
+    // Two seconds for an answer of nine bytes.
+    let socket = os::local_raw(&stream);
+    let until = os::steady() + 2_000_000_000;
+    let mut answer: Vec<u8> = Vec::new();
+    while answer.len() < 9 {
+        let left = until.saturating_sub(os::steady()) / 1_000_000;
+        if left == 0 {
+            return Err(unheard());
+        }
+        let mut waited = [os::Waited::new(socket, true, false)];
+        os::wait_for(&mut waited, left as i32);
+        if !waited[0].is_readable && !waited[0].is_over {
+            continue;
+        }
+        let mut piece = [0u8; 9];
+        match stream.read(&mut piece) {
+            Ok(0) => return Err(unheard()),
+            Ok(n) => answer.extend(&piece[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Err(unheard()),
+        }
+    }
+    if answer[0] == STATUS {
+        Ok(())
+    } else {
+        Err(unheard())
+    }
+}
+
 /// The connection ended without a status: the container is over, and the
 /// command with it.
 fn gone() -> ! {
@@ -210,7 +250,7 @@ fn gone() -> ! {
 
 /// Write all of `bytes` to the descriptor `fd`, which may take its time.
 /// If nobody reads there any more, the bytes are dropped.
-fn write_all(fd: os::Raw, mut bytes: &[u8]) {
+pub(crate) fn write_all(fd: os::Raw, mut bytes: &[u8]) {
     while !bytes.is_empty() {
         match os::write(fd, bytes) {
             Ok(n) if n > 0 => bytes = &bytes[n..],

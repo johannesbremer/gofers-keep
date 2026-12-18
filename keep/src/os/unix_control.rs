@@ -201,6 +201,21 @@ pub fn connect(name: &str) -> Result<UnixStream, String> {
         .map_err(|_| format!("no container with the name {name} is running"))
 }
 
+/// Is the lock of the container with the name `name` held? Only looked
+/// at: nothing is made and nothing is taken away.
+fn held(dir: &std::fs::File, name: &str) -> bool {
+    let Ok(c) = CString::new(format!("{name}.lock")) else {
+        return false;
+    };
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), c.as_ptr(), flags) };
+    if fd < 0 {
+        return false;
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) != 0 }
+}
+
 /// The names of the containers that run, sorted: those whose lock is
 /// held.
 pub fn names() -> Result<Vec<String>, String> {
@@ -212,23 +227,110 @@ pub fn names() -> Result<Vec<String>, String> {
         let Some(name) = file.to_str().and_then(|f| f.strip_suffix(".lock")) else {
             continue;
         };
-        if !name_is_one(name) {
-            continue;
-        }
-        // Only looked at: nothing is made and nothing is taken away.
-        let Ok(c) = CString::new(format!("{name}.lock")) else {
-            continue;
-        };
-        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-        let fd = unsafe { libc::openat(dir.as_raw_fd(), c.as_ptr(), flags) };
-        if fd < 0 {
-            continue;
-        }
-        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        if unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
+        if name_is_one(name) && held(&dir, name) {
             names.push(name.to_string());
         }
     }
     names.sort();
     Ok(names)
+}
+
+/// Does a container with this name run?
+pub fn runs(name: &str) -> Result<bool, String> {
+    checked(name)?;
+    let (dir, _) = directory()?;
+    Ok(held(&dir, name))
+}
+
+/// End the `keep` that runs the container with this name, whatever the
+/// container does, and take away what it leaves. Nothing is asked of the
+/// container: which process it is, the system says of the socket's other
+/// end, and that it still runs, the lock.
+///
+/// `keep` is sent the signal that asks it to end, twice: it passes the
+/// first one on to the container and ends at the second, with the
+/// terminal as it was. A `keep` that is still there after that is ended
+/// by the system.
+pub fn end(name: &str) -> Result<(), String> {
+    checked(name)?;
+    let (dir, _) = directory()?;
+    if !held(&dir, name) {
+        return Ok(());
+    }
+    let stream = inside(&dir, || UnixStream::connect(format!("{name}.socket")))?
+        .map_err(|e| format!("the socket of the container {name}: {e}"))?;
+    let Some(process) = super::peer_process(stream.as_raw_fd()) else {
+        return Err(format!(
+            "the system does not say which process runs the container {name}"
+        ));
+    };
+    drop(stream);
+    // How long each signal is given, in hundredths of a second.
+    for (signal, wait) in [
+        (super::TERMINATE, 30),
+        (super::TERMINATE, 200),
+        (super::KILL, 500),
+    ] {
+        // Only while the lock is held is the process the one that was
+        // asked about.
+        if !held(&dir, name) {
+            break;
+        }
+        super::signal_process(process, signal);
+        for _ in 0..wait {
+            if !held(&dir, name) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    if held(&dir, name) {
+        return Err(format!(
+            "the process {process} of the container {name} does not end"
+        ));
+    }
+    if let Ok(Some(_held)) = lock(&dir, &format!("{name}.lock")) {
+        remove(&dir, &format!("{name}.socket"));
+        remove(&dir, &format!("{name}.lock"));
+    }
+    Ok(())
+}
+
+/* What a container in the background wrote */
+
+fn log_file(dir: &std::fs::File, name: &str, flags: i32) -> std::io::Result<std::fs::File> {
+    let c = CString::new(format!("{name}.log"))?;
+    let flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), c.as_ptr(), flags, 0o600) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
+/// A new, empty file for what the container with this name writes to its
+/// standard output and standard error while it runs in the background:
+/// every write goes to its end. It is in the directory of the sockets,
+/// the user's alone.
+pub fn new_log(name: &str) -> Result<std::fs::File, String> {
+    checked(name)?;
+    let (dir, _) = directory()?;
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_APPEND;
+    log_file(&dir, name, flags).map_err(|e| format!("{name}.log: {e}"))
+}
+
+/// What the container with this name wrote in the background, to read.
+pub fn log(name: &str) -> Result<std::fs::File, String> {
+    checked(name)?;
+    let (dir, _) = directory()?;
+    log_file(&dir, name, libc::O_RDONLY).map_err(|e| format!("{name}.log: {e}"))
+}
+
+/// Take away what the container with this name wrote in the background.
+/// Returns whether there was something.
+pub fn remove_log(name: &str) -> Result<bool, String> {
+    checked(name)?;
+    let (dir, _) = directory()?;
+    let c = CString::new(format!("{name}.log")).map_err(|_| "a name with a zero byte")?;
+    Ok(unsafe { libc::unlinkat(dir.as_raw_fd(), c.as_ptr(), 0) } == 0)
 }

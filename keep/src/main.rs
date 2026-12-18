@@ -53,6 +53,106 @@ fn limit(option: &str, value: &str) -> Option<u64> {
     }
 }
 
+/// An option of a command: its name, the letter that stands for it, and
+/// whether a value follows it.
+type Known = (&'static str, Option<char>, bool);
+
+/// The options of `keep run`. Those that Docker has are written as Docker
+/// writes them.
+const RUN: &[Known] = &[
+    ("--detach", Some('d'), false),
+    ("--interactive", Some('i'), false),
+    ("--tty", Some('t'), false),
+    ("--rm", None, false),
+    ("--repeatable", None, false),
+    ("--host-loopback", None, false),
+    ("--env", Some('e'), true),
+    ("--volume", Some('v'), true),
+    ("--publish", Some('p'), true),
+    ("--workdir", Some('w'), true),
+    ("--user", Some('u'), true),
+    ("--hostname", Some('h'), true),
+    ("--memory", Some('m'), true),
+    ("--name", None, true),
+    ("--cpus", None, true),
+    ("--network", None, true),
+    ("--dns", None, true),
+    ("--entrypoint", None, true),
+    ("--kernel", None, true),
+];
+
+/// The options of `keep exec`.
+const EXEC: &[Known] = &[
+    ("--interactive", Some('i'), false),
+    ("--tty", Some('t'), false),
+    ("--env", Some('e'), true),
+    ("--workdir", Some('w'), true),
+    ("--user", Some('u'), true),
+];
+
+/// The options at the start of `args`, each with its value, and how many
+/// words they are. An option is written as Docker's commands take it:
+/// `--name VALUE` or `--name=VALUE`, `-e VALUE` or `-eVALUE`, and the
+/// letters of options without a value in one word (`-it`). The options
+/// end before the first word that is none.
+fn options(
+    args: &[String],
+    known: &[Known],
+) -> Result<(Vec<(&'static str, String)>, usize), String> {
+    let none = |word: &str| format!("{word}: keep has no such option here");
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < args.len() && args[at].starts_with('-') && args[at].len() > 1 {
+        let word = &args[at];
+        at += 1;
+        // The value of `option`: what was written behind it in the same
+        // word, or the next word.
+        let mut value = |option: &str, behind: Option<&str>| match behind {
+            Some(value) => Ok(value.to_string()),
+            None => {
+                at += 1;
+                args.get(at - 1)
+                    .cloned()
+                    .ok_or_else(|| format!("{option} needs a value"))
+            }
+        };
+        if let Some(long) = word.strip_prefix("--") {
+            let (name, behind) = match long.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (long, None),
+            };
+            let name = if name == "net" { "network" } else { name };
+            let Some(&(option, _, takes)) = known.iter().find(|k| &k.0[2..] == name) else {
+                return Err(none(word));
+            };
+            match (takes, behind) {
+                (false, None) => found.push((option, String::new())),
+                (false, Some(_)) => return Err(format!("{option} takes no value")),
+                (true, behind) => found.push((option, value(option, behind)?)),
+            }
+            continue;
+        }
+        let letters = &word[1..];
+        for (i, letter) in letters.char_indices() {
+            let Some(&(option, _, takes)) = known.iter().find(|k| k.1 == Some(letter)) else {
+                return Err(none(word));
+            };
+            if !takes {
+                found.push((option, String::new()));
+                continue;
+            }
+            let behind = &letters[i + letter.len_utf8()..];
+            let behind = behind.strip_prefix('=').unwrap_or(behind);
+            found.push((
+                option,
+                value(option, (!behind.is_empty()).then_some(behind))?,
+            ));
+            break;
+        }
+    }
+    Ok((found, at))
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().collect();
     // `keep --scan PROGRAM` lists the instruction words in the program's
@@ -80,6 +180,10 @@ fn main() {
     const USAGE: &str = "usage: keep run [OPTION]... IMAGE [COMMAND [ARGUMENT]...]\n       \
         keep exec [--env NAME=VALUE | --workdir DIRECTORY | --user USER[:GROUP]]... NAME COMMAND [ARGUMENT]...\n       \
         keep ps\n       \
+        keep logs [--follow] NAME\n       \
+        keep stop [--time SECONDS] NAME...\n       \
+        keep kill [--signal SIGNAL] NAME...\n       \
+        keep rm [--force] NAME...\n       \
         keep [--env NAME=VALUE | --memory SIZE | --cpus NUMBER]... PROGRAM [ARGUMENT]...\n       \
         keep --scan PROGRAM\n\n\
         `keep run` starts a container from IMAGE, a Docker image as `docker save` writes it,\n\
@@ -93,6 +197,9 @@ fn main() {
         --hostname NAME       the container's name for itself\n  \
         --name NAME           the name by which `keep exec` finds the container; without\n                        \
         it, the number of the keep process\n  \
+        --detach              the container runs in the background: keep writes its name\n                        \
+        and ends, and the container goes on, with no terminal and no\n                        \
+        standard input. `keep logs` shows what it writes\n  \
         --entrypoint PROGRAM  the program that gets COMMAND as its arguments, in place\n                        \
         of the image's; none if PROGRAM is empty\n  \
         --network none        no network: the container reaches nothing but itself.\n                        \
@@ -130,6 +237,16 @@ fn main() {
         `keep run` of the same user has started: with the container's environment,\n\
         directory and user unless told otherwise, and at a terminal if it is started\n\
         at one. `keep ps` lists the names of the containers that run.\n\
+        `keep logs` writes what a container wrote in the background, and with --follow\n\
+        what it goes on to write until it is over. `keep stop` sends a container's command\n\
+        the signal by which its image asks to be stopped, and ends the container if it is\n\
+        still there after SECONDS seconds (10). `keep kill` sends SIGNAL (a number or a\n\
+        name like TERM), or without one ends the container at once. `keep rm` takes away\n\
+        what a container wrote in the background, and with --force ends it first.\n\
+        Options can be written as Docker writes them: --name=NAME, -e NAME=VALUE, -d, -it,\n\
+        -v, -p, -w, -u, -h, -m. A container has a terminal if keep is started at one and\n\
+        gets its standard input in any case, whether -i and -t are given or not, and\n\
+        nothing is left of it when it is over, with --rm or without.\n\
         The form without a word runs a static arm64 Linux program in the sandbox by itself.";
     let usage = || -> ! {
         eprintln!("{USAGE}");
@@ -146,20 +263,78 @@ fn main() {
         }
         exit(0);
     }
+    // The options of a command, and the words behind them.
+    let parsed = |known: &[Known]| {
+        let (found, words) = options(&args[2..], known).unwrap_or_else(|e| {
+            eprintln!("keep: {e}");
+            exit(2);
+        });
+        (found, 2 + words)
+    };
     // keep exec [OPTION]... NAME COMMAND [ARGUMENT]...
     if args.len() > 1 && args[1] == "exec" {
-        let mut at = 2;
+        let (found, at) = parsed(EXEC);
         let mut request: Vec<String> = Vec::new();
-        while at + 1 < args.len() && matches!(args[at].as_str(), "--env" | "--workdir" | "--user") {
-            request.extend([args[at].clone(), args[at + 1].clone()]);
-            at += 2;
+        for (option, value) in found {
+            if !matches!(option, "--interactive" | "--tty") {
+                request.extend([option.to_string(), value]);
+            }
         }
-        if at + 1 >= args.len() || args[at].starts_with("--") {
+        if at + 1 >= args.len() {
             usage();
         }
         request.push("--".into());
         request.extend(args[at + 1..].iter().cloned());
         keep::exec::run(&args[at], request);
+    }
+    // keep logs [--follow] NAME
+    if args.len() > 1 && args[1] == "logs" {
+        let (found, at) = parsed(&[("--follow", Some('f'), false)]);
+        if args.len() != at + 1 {
+            usage();
+        }
+        keep::background::logs(&args[at], !found.is_empty());
+    }
+    // keep stop [--time SECONDS] NAME..., keep kill [--signal SIGNAL]
+    // NAME..., keep rm [--force] NAME...: each name by itself, and the
+    // name is written when it is done.
+    if args.len() > 1 && matches!(args[1].as_str(), "stop" | "kill" | "rm") {
+        let command = args[1].as_str();
+        let (found, at) = parsed(match command {
+            "stop" => &[("--time", Some('t'), true)],
+            "kill" => &[("--signal", Some('s'), true)],
+            _ => &[("--force", Some('f'), false)],
+        });
+        if at >= args.len() {
+            usage();
+        }
+        let given = found.last().map(|(_, value)| value.as_str());
+        let seconds = given.map_or(Some(10), |value| value.parse::<u64>().ok());
+        let signal = given.map_or(Some(9), keep::background::signal_number);
+        let mut status = 0;
+        for name in &args[at..] {
+            let done = match (command, seconds, signal) {
+                ("stop", Some(seconds), _) => keep::background::stop(name, seconds),
+                ("stop", None, _) => Err(format!(
+                    "--time {}: not a number of seconds",
+                    given.unwrap()
+                )),
+                ("kill", _, Some(signal)) => keep::background::kill(name, signal),
+                ("kill", _, None) => Err(format!(
+                    "--signal {}: not a signal like TERM or 15",
+                    given.unwrap()
+                )),
+                _ => keep::background::remove(name, !found.is_empty()),
+            };
+            match done {
+                Ok(()) => println!("{name}"),
+                Err(e) => {
+                    eprintln!("keep: {e}");
+                    status = 1;
+                }
+            }
+        }
+        exit(status);
     }
     let mut env: Vec<String> = Vec::new();
     // A container has the host's time and random numbers, unless told
@@ -170,7 +345,33 @@ fn main() {
     keep::outside::tidy_on_panic();
     let args = if container {
         // keep run [OPTION]... IMAGE [COMMAND [ARGUMENT]...]
-        let mut at = 2;
+        let (found, at) = parsed(RUN);
+        if at >= args.len() {
+            usage();
+        }
+        // In the background: this program again, without the option, as a
+        // process that goes on without this one. Nothing of the container
+        // is made here.
+        if found.iter().any(|(option, _)| *option == "--detach") {
+            if found.iter().any(|(option, _)| *option == "--repeatable") {
+                eprintln!(
+                    "keep: --detach: a container with --repeatable has no name to be found by"
+                );
+                exit(2);
+            }
+            let mut name = None;
+            let mut words: Vec<String> = Vec::new();
+            for (option, value) in found {
+                match option {
+                    "--detach" => {}
+                    "--name" => name = Some(value),
+                    _ if RUN.iter().any(|k| k.0 == option && !k.2) => words.push(option.into()),
+                    _ => words.extend([option.to_string(), value]),
+                }
+            }
+            words.extend(args[at..].iter().cloned());
+            keep::background::start(name, words);
+        }
         let mut kernel = std::env::var("KEEP_KERNEL").ok();
         // What the container's kernel is told of the container.
         let mut description: Vec<String> = Vec::new();
@@ -182,23 +383,13 @@ fn main() {
         let mut published: Vec<String> = Vec::new();
         // The name `keep exec` finds the container by.
         let mut name = std::process::id().to_string();
-        loop {
-            let option = args.get(at).map(String::as_str);
-            let value = args.get(at + 1);
-            match (option, value) {
-                (Some("--repeatable"), _) => {
-                    real_time = false;
-                    at += 1;
-                    continue;
-                }
-                (Some("--host-loopback"), _) => {
-                    host_loopback = true;
-                    at += 1;
-                    continue;
-                }
-                (Some("--kernel"), Some(value)) => kernel = Some(value.clone()),
-                (Some("--name"), Some(value)) => name = value.clone(),
-                (Some(option @ ("--memory" | "--cpus")), Some(value)) => {
+        for (option, value) in &found {
+            match *option {
+                "--repeatable" => real_time = false,
+                "--host-loopback" => host_loopback = true,
+                "--kernel" => kernel = Some(value.clone()),
+                "--name" => name = value.clone(),
+                option @ ("--memory" | "--cpus") => {
                     // The limit is `keep`'s to hold. The container's
                     // kernel is told of the memory, so that it can say no
                     // to a process before `keep` ends the container.
@@ -216,19 +407,19 @@ fn main() {
                         description.extend(["--memory".into(), bytes.to_string()]);
                     }
                 }
-                (Some("--network"), Some(value)) => match value.as_str() {
+                "--network" => match value.as_str() {
                     "none" => network = false,
                     "host" => network = true,
                     _ => usage(),
                 },
-                (Some("--dns"), Some(value)) => {
+                "--dns" => {
                     if value.parse::<std::net::Ipv4Addr>().is_err() {
                         eprintln!("keep: --dns {value}: not an address like 192.0.2.1");
                         exit(2);
                     }
                     dns.push(value.clone());
                 }
-                (Some("--publish"), Some(value)) => {
+                "--publish" => {
                     // [ADDRESS:]PORT:PORT-OF-THE-CONTAINER. The port of
                     // this machine is opened here, once, before the
                     // container starts.
@@ -255,7 +446,7 @@ fn main() {
                     }
                     published.push(inside.to_string());
                 }
-                (Some("--volume"), Some(value)) => {
+                "--volume" => {
                     // A path of Windows may start with a drive and a
                     // colon, which is not the colon between the two.
                     let drive = cfg!(windows)
@@ -288,18 +479,14 @@ fn main() {
                 }
                 // What the container is to be beyond its image: the
                 // container's kernel reads these, and knows the image.
-                (
-                    Some(
-                        option @ ("--env" | "--workdir" | "--user" | "--hostname" | "--entrypoint"),
-                    ),
-                    Some(value),
-                ) => description.extend([option.to_string(), value.clone()]),
-                _ => break,
+                option @ ("--env" | "--workdir" | "--user" | "--hostname" | "--entrypoint") => {
+                    description.extend([option.to_string(), value.clone()])
+                }
+                // A container has its standard input and, at a terminal,
+                // the terminal, and nothing is left of it when it is over:
+                // these ask for what is the case.
+                _ => {}
             }
-            at += 2;
-        }
-        if at >= args.len() || args[at].starts_with("--") {
-            usage();
         }
         let Some(kernel) = kernel else {
             eprintln!("keep: no kernel for the container: give --kernel, or set KEEP_KERNEL");
@@ -359,9 +546,16 @@ fn main() {
         }
         // The kernel's own log, for whoever asks for it (`KERNEL_LOG=1`),
         // and in it the applications' system calls (`KERNEL_STRACE=1`);
-        // and the image unpacked into memory (`KERNEL_UNPACK=1`), where it
-        // is otherwise read where it lies.
-        for name in ["KERNEL_LOG", "KERNEL_STRACE", "KERNEL_UNPACK"] {
+        // the image unpacked into memory (`KERNEL_UNPACK=1`), where it
+        // is otherwise read where it lies; and a kernel that hears a
+        // request to stop and does nothing (`KERNEL_DEAF=1`), for the tests
+        // of what `keep stop` does then.
+        for name in [
+            "KERNEL_LOG",
+            "KERNEL_STRACE",
+            "KERNEL_UNPACK",
+            "KERNEL_DEAF",
+        ] {
             if let Ok(value) = std::env::var(name) {
                 env.push(format!("{name}={value}"));
             }

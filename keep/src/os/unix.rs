@@ -264,6 +264,53 @@ pub fn exit(status: i32) -> ! {
     std::process::exit(status)
 }
 
+/* Another process */
+
+/// Start `program` with `args` as a process that goes on when this one
+/// and its terminal are gone: in a session of its own, with no standard
+/// input, and with `log` as its standard output and standard error.
+pub fn background(
+    program: &std::path::Path,
+    args: &[String],
+    log: std::fs::File,
+) -> std::io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let errors = log.try_clone()?;
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(log)
+        .stderr(errors);
+    // Between the fork and the program: only a call that may be made
+    // anywhere.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        })
+    };
+    command.spawn()
+}
+
+/// Send the process `process` the signal `signal`.
+pub(crate) fn signal_process(process: i32, signal: i32) {
+    if process > 1 {
+        unsafe { libc::kill(process, signal) };
+    }
+}
+
+/// The signal that ends a process whatever it does.
+pub(crate) const KILL: i32 = libc::SIGKILL;
+
+/// The process at the other end of the connected socket of this machine
+/// alone `raw`, as the system knows it: for one that connected, the
+/// process that listens.
+pub(crate) fn peer_process(raw: Raw) -> Option<i32> {
+    system::peer_process(raw).filter(|&process| process > 1)
+}
+
 /* The terminal */
 
 /// The settings of a terminal.

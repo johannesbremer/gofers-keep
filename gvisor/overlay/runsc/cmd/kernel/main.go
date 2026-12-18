@@ -327,6 +327,7 @@ func main() {
 	check(argv[0], err)
 	tg, _, err := k.CreateProcess(args)
 	check(argv[0], err)
+	box.first = tg
 	step("process")
 	var term *terminal
 	if atTerminal {
@@ -422,6 +423,9 @@ type container struct {
 	// What the image says, and what was said when the container started.
 	config *config
 	desc   *description
+	// The container's first process, once it is made: the container ends
+	// with it.
+	first *kernel.ThreadGroup
 }
 
 // process describes a process of the container that runs argv. Its user,

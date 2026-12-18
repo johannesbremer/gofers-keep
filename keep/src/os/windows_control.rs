@@ -51,7 +51,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     GetFileInformationByHandle, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::Storage::FileSystem::{CREATE_ALWAYS, ReadFile, WriteFile};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken, PROCESS_TERMINATE,
+    TerminateProcess,
+};
 
 /// The kinds of an entry of a directory's list of whom it lets in: one
 /// that lets in, and one that keeps out.
@@ -440,8 +444,167 @@ pub fn listen(name: &str) -> Result<LocalListener, String> {
         // It is held until `keep` is gone.
         core::mem::forget(held);
         super::at_end(at_exit);
+        say_process(&dir, name);
     }
     Ok(LocalListener::of(made))
+}
+
+/// Write the number of this process into the file `NAME.process` of
+/// `dir`, for whoever has to end this `keep` whatever its container does
+/// (`end`). The file is held open until `keep` is gone, and the system
+/// takes it away then, however `keep` went: a file that is there names a
+/// process that runs.
+fn say_process(dir: &Path, name: &str) {
+    let path = wide(&dir.join(format!("{name}.process")));
+    let open = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            GENERIC_WRITE | DELETE,
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
+            null(),
+            CREATE_ALWAYS,
+            FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        )
+    };
+    if open == INVALID_HANDLE_VALUE {
+        return;
+    }
+    let number = unsafe { GetCurrentProcessId() }.to_string();
+    let mut written = 0u32;
+    unsafe {
+        WriteFile(
+            open,
+            number.as_ptr(),
+            number.len() as u32,
+            &mut written,
+            null_mut(),
+        )
+    };
+    // Not closed: it goes with `keep`.
+}
+
+/// The number of the process that runs the container with this name, as
+/// that `keep` wrote it.
+fn process(dir: &Path, name: &str) -> Option<u32> {
+    let open = unsafe {
+        CreateFileW(
+            wide(&dir.join(format!("{name}.process"))).as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        )
+    };
+    if open == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut bytes = [0u8; 16];
+    let mut read = 0u32;
+    let ok = unsafe {
+        ReadFile(
+            open,
+            bytes.as_mut_ptr(),
+            bytes.len() as u32,
+            &mut read,
+            null_mut(),
+        )
+    };
+    unsafe { CloseHandle(open) };
+    if ok == 0 {
+        return None;
+    }
+    core::str::from_utf8(&bytes[..read as usize])
+        .ok()?
+        .parse()
+        .ok()
+        .filter(|&process: &u32| process > 4)
+}
+
+/// Does a container with this name run?
+pub fn runs(name: &str) -> Result<bool, String> {
+    checked(name)?;
+    let (_open, dir) = directory()?;
+    Ok(held(&dir, &format!("{name}.lock")))
+}
+
+/// End the `keep` that runs the container with this name, whatever the
+/// container does, and take away what it leaves. Nothing is asked of the
+/// container: which process it is, that `keep` wrote into a file that is
+/// there for as long as it runs, and that it still runs, the lock says.
+/// Windows has no signal to ask it with: the system ends it.
+pub fn end(name: &str) -> Result<(), String> {
+    checked(name)?;
+    let (_open, dir) = directory()?;
+    let lock_file = format!("{name}.lock");
+    if !held(&dir, &lock_file) {
+        return Ok(());
+    }
+    let Some(number) = process(&dir, name) else {
+        return Err(format!(
+            "nothing says which process runs the container {name}"
+        ));
+    };
+    let ended = unsafe {
+        let process = OpenProcess(PROCESS_TERMINATE, 0, number);
+        if process.is_null() {
+            false
+        } else {
+            let ended = TerminateProcess(process, 137) != 0;
+            CloseHandle(process);
+            ended
+        }
+    };
+    for _ in 0..500 {
+        if !held(&dir, &lock_file) {
+            let _ = std::fs::remove_file(dir.join(format!("{name}.socket")));
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Err(if ended {
+        format!("the process {number} of the container {name} does not end")
+    } else {
+        format!(
+            "the process {number} of the container {name}: {}",
+            std::io::Error::last_os_error()
+        )
+    })
+}
+
+/* What a container in the background wrote */
+
+/// A new, empty file for what the container with this name writes to its
+/// standard output and standard error while it runs in the background:
+/// every write goes to its end. It is in the directory of the sockets,
+/// the user's alone.
+pub fn new_log(name: &str) -> Result<std::fs::File, String> {
+    checked(name)?;
+    let (_open, dir) = directory()?;
+    let path = dir.join(format!("{name}.log"));
+    let _ = std::fs::remove_file(&path);
+    std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// What the container with this name wrote in the background, to read.
+pub fn log(name: &str) -> Result<std::fs::File, String> {
+    checked(name)?;
+    let (_open, dir) = directory()?;
+    std::fs::File::open(dir.join(format!("{name}.log"))).map_err(|e| format!("{name}.log: {e}"))
+}
+
+/// Take away what the container with this name wrote in the background.
+/// Returns whether there was something.
+pub fn remove_log(name: &str) -> Result<bool, String> {
+    checked(name)?;
+    let (_open, dir) = directory()?;
+    Ok(std::fs::remove_file(dir.join(format!("{name}.log"))).is_ok())
 }
 
 /// Connect to the container with this name.

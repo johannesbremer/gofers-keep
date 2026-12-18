@@ -35,6 +35,7 @@
 #[cfg(not(target_arch = "aarch64"))]
 compile_error!("keep runs on arm64 only: sandboxed code is arm64 code");
 
+pub mod background;
 mod errors;
 pub mod exec;
 pub mod files;

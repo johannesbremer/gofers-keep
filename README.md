@@ -118,7 +118,7 @@ is older still and not connected to the core.
 | `tools/run_mutants.py` | Weakens one assumption of the whole-run theorem at a time, or lets the model of a run do more, or lets the host layer change the account of memory, or lets a new sandbox lie where another one is (82 mutants), and expects the proof to fail | All 82 fail |
 | `translator/` | Rewrites guest arm64 code, a block at a time, into code the checker accepts, and makes the stubs that move the guest's registers, stack pointer and flags to the tenant's own memory and back around each entry into the nucleus. Floating-point and SIMD instructions that the checker accepts it emits as they are; loads and stores of SIMD registers, also `ld1` and `st1` of structures, go through general-purpose registers; the rest it sends to the supervisor. Untrusted; Rust without `unsafe` and without the standard library | `cargo test` passes: for 200k random guest blocks, and for the stubs, the checker accepts every emitted word |
 | `supervisor/` | Loads the program (ELF reader, initial stack), finds or translates the block for a guest address, emulates the guest's system calls and the floating-point and SIMD instructions that the checker does not accept, and, for a program that is a kernel of its own, further sandboxes for its applications (`platform.rs`: six calls to get a sandbox, map memory objects into it, and let a thread go on in it until the application makes a system call or faults); it runs the guest's threads one at a time on the sandbox's one host thread, with a clock of its own. Untrusted; Rust without `unsafe` and without the standard library, acts only through the gate | `cargo test` passes (the address space; floating point against the machine's own, 600k cases); also tested through `keep/` |
-| `keep/` | Runs a static arm64 Linux program in the sandbox on arm64 macOS, Linux and Windows. What is trusted and not proven is here: the host layer (the host's system calls for memory, output, input, time, files, sockets, the terminal and signals, as the gate asks, and the count of the memory it gave and took for itself; `host.rs`, `heap.rs`, `files.rs`, `net.rs` and `outside.rs`), the share of a processor (`limits.rs`), and outside the sandbox the way in for a second command (`os/unix_control.rs`, `os/windows_control.rs`, `exec.rs`), the handler the entry code calls, the call of the prologue, and the fault handler. Everything that names the system (its C library, its descriptors, its signals) is behind one module, `os/`: `os/unix.rs` for what macOS and Linux do in the same way, `os/macos.rs` and `os/linux.rs` for what each does in its own way, and `os/windows.rs`, which shares none of it. What is the same on every system is outside it: the tables of handles and sockets, which pages a tenant has, the account, the layout of what a call writes. `tools/ci.sh` fails if anything outside `os/` names the system. No machine code is written here any more | `cargo test` passes in the debug and the optimised build: twenty-eight tests with guest programs pass, seventeen more start containers or gVisor's own program (`tests/containers.rs`), four give a container a directory of the host (`tests/directory.rs`), seven try the limits on memory and processor time (`tests/limits.rs`), six run second commands in containers or play a hostile container to `keep exec` (`tests/exec.rs`), two make the file calls and the socket calls at random, hundreds of thousands of them (`tests/files_random.rs`, `tests/net_random.rs`), one tries the file calls on a real directory (`tests/files.rs`) and one the socket calls on real sockets (`tests/net.rs`), five give a container a network with servers on this machine (`tests/network.rs`), five run a container at a pseudo-terminal or send `keep` signals (`tests/terminal.rs`), and the gate's setup and `install` are tried on real memory. On arm64 Linux the same 78 tests pass in CI, in the debug build; the two that look for macOS's mark on a file, and for a symbolic link's own permission bits, ask for what Linux does there. On arm64 Windows 75 tests pass in CI, in the debug build, with guest programs, a kernel and images that the Linux job built: the 28 with guest programs, 16 of the 17 with containers and 3 of the 4 with a directory (not the two whose tests make symbolic links of the host's own kind), the one of the file calls on a real directory, the 5 with a network, the 2 of the socket calls, the 7 of the limits, the 2 of the gate on real memory, 4 of the second commands and one more at a console, the 3 that send `keep` signals, and 3 at a console of Windows (a pseudo-console: a container's terminal, the bytes a console gives a container, the interrupt key). Not there: the file calls at random, and the two tests that play a hostile container to `keep exec` over a socket of Unix |
+| `keep/` | Runs a static arm64 Linux program in the sandbox on arm64 macOS, Linux and Windows. What is trusted and not proven is here: the host layer (the host's system calls for memory, output, input, time, files, sockets, the terminal and signals, as the gate asks, and the count of the memory it gave and took for itself; `host.rs`, `heap.rs`, `files.rs`, `net.rs` and `outside.rs`), the share of a processor (`limits.rs`), and outside the sandbox the way in for a second command (`os/unix_control.rs`, `os/windows_control.rs`, `exec.rs`) and what starts a container in the background and ends one (`background.rs`), the handler the entry code calls, the call of the prologue, and the fault handler. Everything that names the system (its C library, its descriptors, its signals) is behind one module, `os/`: `os/unix.rs` for what macOS and Linux do in the same way, `os/macos.rs` and `os/linux.rs` for what each does in its own way, and `os/windows.rs`, which shares none of it. What is the same on every system is outside it: the tables of handles and sockets, which pages a tenant has, the account, the layout of what a call writes. `tools/ci.sh` fails if anything outside `os/` names the system. No machine code is written here any more | `cargo test` passes in the debug and the optimised build: twenty-eight tests with guest programs pass, seventeen more start containers or gVisor's own program (`tests/containers.rs`), four give a container a directory of the host (`tests/directory.rs`), seven try the limits on memory and processor time (`tests/limits.rs`), six run second commands in containers or play a hostile container to `keep exec` (`tests/exec.rs`), four start containers in the background, read what they wrote and end them (`tests/background.rs`), two make the file calls and the socket calls at random, hundreds of thousands of them (`tests/files_random.rs`, `tests/net_random.rs`), one tries the file calls on a real directory (`tests/files.rs`) and one the socket calls on real sockets (`tests/net.rs`), five give a container a network with servers on this machine (`tests/network.rs`), five run a container at a pseudo-terminal or send `keep` signals (`tests/terminal.rs`), and the gate's setup and `install` are tried on real memory. On arm64 Linux the same 82 tests pass in CI, in the debug build; the two that look for macOS's mark on a file, and for a symbolic link's own permission bits, ask for what Linux does there. On arm64 Windows 79 tests pass in CI, in the debug build, with guest programs, a kernel and images that the Linux job built: the 28 with guest programs, 16 of the 17 with containers and 3 of the 4 with a directory (not the two whose tests make symbolic links of the host's own kind), the one of the file calls on a real directory, the 5 with a network, the 2 of the socket calls, the 7 of the limits, the 2 of the gate on real memory, 4 of the second commands and one more at a console, the 4 in the background, the 3 that send `keep` signals, and 3 at a console of Windows (a pseudo-console: a container's terminal, the bytes a console gives a container, the interrupt key). Not there: the file calls at random, and the two tests that play a hostile container to `keep exec` over a socket of Unix |
 | `gvisor/` | The container's kernel. A platform package for gVisor (`overlay/pkg/sentry/platform/keep`, about 250 lines of Go) that asks the supervisor for sandboxes with the six calls of `supervisor/src/platform.rs`; the start of a container (`overlay/runsc/cmd/kernel`, about 2200 lines of Go): gVisor's kernel is set up with gVisor's own network stack, the image's files are read where they lie in the image, through a file system of ours (`overlay/pkg/sentry/fsimpl/imagefs`, about 500 lines of Go), with what the container writes in memory above them (gVisor's overlay), `/proc`, `/sys` and `/dev` are mounted, and the container's command is started as its description and its image say (command and entry point, environment, directory, user, name), with a pseudo-terminal of gVisor's kernel as its terminal if `keep` was started at one, and with a second network stack as the container's gateway, which turns every connection of the container into a socket call; one file of ours in gVisor's package for pseudo-terminals (`overlay/pkg/sentry/fsimpl/devpts/keep.go`, about 120 lines), so that the start-up program can hold a terminal's other end, and so that a key that sends a signal sends it when it comes; three patches (`patches/`): a layout for an address space of 4 GiB, the memory file in pieces of 16 MB, and two lines that call the last; and `build.sh`, which puts these into gVisor's source at the commit pinned in `flake.nix` and compiles it. Untrusted, and only ever run inside the sandbox | Containers start from three images of Docker's registry, unchanged (`hello-world`, Alpine, busybox), and from an image of the guest programs, which print in a container what they print alone (`keep/tests/containers.rs`, seventeen tests), and from 87 of Docker's official images in CI on the three systems (`tools/images.py`) |
 | `sfi-arm64/SfiArm64/EntryCode.lean` | The instruction words of the nucleus's page: the entry code (10), the way out (13), the prologue (11) and the start code (8), and the word of the entry slot | Proven equal to the Rust constants the setup writes (`page_words`, `slot_word`) |
 | `sfi-arm64/SfiArm64/Entry.lean` | The entry code and the start code run on the engine's arm64 semantics: from the entry slot to the call of the handler (`entry_call`), from its return back into the sandbox (`entry_return`), that an entry into the nucleus and back keeps the invariant if the handler does its part (`entry_inv`), and what the start code does to the registers (`start_run`) | Checked by Lean, no `sorry`, same three axioms (the build fails otherwise) |
@@ -161,7 +161,7 @@ cd translator && cargo test             # the translator emits only what the che
 cd sfi && lake build                    # check the sandbox proof
 cd checker && cargo test                # Rust checker against the Lean rules
 tools/checker_mutants.py                # mutation tests for the checker and the gate, about 2.5 hours
-tools/images.py                         # thirty-seven official images, each doing what it is for: docs/IMAGES.md
+tools/images.py                         # eighty-seven official images, each doing what it is for: docs/IMAGES.md
 tools/sfi_mutants.py                    # mutation tests for the checker rules, about 1 min
 
 cd sfi-arm64 && lake build              # check the sandbox proof on the engine's arm64 semantics; fetches the engine the first time (about 1 min)
@@ -629,6 +629,7 @@ The table says what the theorem rests on.
 | The host layer keeps one account for the process, hands the same one to the gate at every call, changes nothing in it but what `keep` holds for the tenant itself, and ends the container when the gate says the limit would be passed; every byte `keep` takes from the system for itself counts against the same limit | `keep/src/host.rs`, about 70 lines for the account and for ending the container, and `keep/src/heap.rs`, about 60 lines around the system's allocator | Assumed, tested (`keep/tests/limits.rs`). Also assumed: that a mapping the host refuses leaves no memory behind, and that a page costs the host nothing before the gate maps it. Not counted: what macOS keeps for the process on its own |
 | A tenant has no more of a processor than its share, however long it stays away from the nucleus | `keep/src/limits.rs`, about 90 lines: an account kept in the handler of a timer that runs on the processor time the process uses, and macOS's clocks | Assumed, tested (`keep/tests/limits.rs`) |
 | Commands for a running container come from the user who started it and from nobody else, a tenant gets no connection but those that come in on the socket `keep` made for it, and no two containers that run have one name | `keep/src/os/unix_control.rs`, about 230 lines: a socket in a directory that is the user's alone, opened once and checked as it is open, and a lock that `keep` holds for as long as it lives; `net.rs` gives the tenant the connections that come in there, as it does for a published port | Assumed, tested (`keep/tests/exec.rs`). The gate did not change: a second command is bytes on a connection, and the container's kernel makes a process of them, inside the sandbox |
+| A container that is to be ended is ended, whatever it does: `keep stop`, `keep kill` and `keep rm --force` end the `keep` process that the system names for the container's socket (on Windows, the one that `keep` wrote into a file the system takes away with it), only while the container's lock is held, and no other process. A container in the background is the `keep run` it was asked for, and what it writes is in a file only the user reads | `keep/src/background.rs`, about 200 lines, with `end` and the log's file in `keep/src/os/unix_control.rs` and `windows_control.rs`, and `background` in `keep/src/os/`: outside the sandbox with the user's rights, in a `keep` that has no container | Assumed, tested (`keep/tests/background.rs`), also against a kernel that hears the request and does nothing. The request to end by itself is a message to the container's kernel like a second command, and no more trusted |
 | `keep exec` takes what the container's kernel sends as bytes for its standard output and error and as a status, and as nothing else | `keep/src/exec.rs`, about 230 lines, outside the sandbox with the user's rights | Assumed, tested (`keep/tests/exec.rs`). A message is at most 1 MiB, and what is no message ends `keep exec`. What the bytes do to the terminal they are written to is the terminal's affair, as with any program's output |
 | A call on the files of a tenant's directory reads and writes memory of its region only | The gate's `file` and `named` | Proven, of the Rust code (`file_spec`, `named_spec`, `calls_keep`) |
 | What counts as one name of a file is decided as it is said: 1 to 255 bytes, no `/` and no zero byte among them, and none of `.`, `..` and `..namedfork`, the last in small or capital letters | `one_name` in `checker/src/policy.rs` | Proven, of the Rust code, in both directions (`one_name_spec`): it says yes for these names and for no others, and does not panic |
@@ -672,7 +673,19 @@ Where the theorem's model of a run is narrower than the real process:
   theorem is about. The assumption is that they change nothing else.
 - **Other signals.** Only faults in sandboxed code are a move. A fault on
   the nucleus's page cannot happen under the assumptions; in the real
-  process it ends the process. Signals from outside are not handled.
+  process it ends the process. Signals from outside are not in the
+  theorem, and the real process has them: the timer that holds a
+  container to its share of a processor (`keep/src/limits.rs`) and the
+  signals that are passed on to a container (`keep/src/outside.rs`) run
+  a handler of `keep` at whatever instruction they find the process,
+  sandboxed code too. Such a handler runs on the nucleus's stack below
+  `sp`, which sandboxed code cannot move, writes only `keep`'s own
+  memory, and returns to where it came from with every register as it
+  was. (On Windows it is another thread that stops the one that runs
+  the tenant, or runs beside it.) That is assumed of these handlers and
+  of the system that calls them. It is not a move of `Run`, so
+  `keep_run` says nothing about a run in which one of them ran. To be
+  closed: a move that leaves the machine as it is.
 - **Reads.** `keep_run` is about what a run writes and where it executes.
   What sandboxed code reads is a theorem of its own, about the steps of
   accepted code and the nucleus's changes to the code cache and the
@@ -806,11 +819,34 @@ What the run does not have yet:
     `--user`), with a terminal if it is started at one, and `keep ps`
     lists the names of the containers that run. A container is found by
     the name it was given (`--name`), or else by the number of its `keep`
-    process. Not there:
-    - A container in the background. `keep run` stays where it was
-      started until the container ends; there is no `--detach`, and
-      nothing that stops, restarts or removes a container but ending
-      `keep`.
+    process. A container can run in the background (`keep run
+    --detach`): `keep` writes its name and ends, and the container goes
+    on as a `keep` of its own with no terminal and no standard input.
+    What it writes to standard output and standard error is in one file
+    of the user's (`keep logs NAME`, `--follow`), until `keep rm NAME`
+    or the next container with the name. `keep stop NAME` sends the
+    container's command the signal by which the image asks to be
+    stopped, or else the one that asks a process to end, and ends the
+    container if it is still there after ten seconds (`--time`); `keep
+    kill NAME` ends it at once, or sends its command another signal
+    (`--signal`). The container is asked first, over the connection a
+    second command comes in on, and a container that does not do as it
+    was asked is ended from outside: the system ends its `keep`, and
+    nothing is asked of the container for that. The options can be
+    written as Docker writes them (`-d`, `-e`, `-v`, `-p`, `-w`, `-u`,
+    `-h`, `-m`, `--name=NAME`); `-i`, `-t` and `--rm` are taken and
+    change nothing. Not there:
+    - A container that is kept when it is over. Its files were in
+      memory: there is nothing to start again, no status to ask for
+      afterwards, and no list of containers that ran. `keep rm` takes
+      away what one wrote in the background, which is all that is left.
+    - What a container in the foreground wrote: `keep logs` has only
+      what was written in the background, standard output and standard
+      error in one, with no times.
+    - The first process's deafness. On Linux a container's first process
+      gets only the signals it asked for. Here it gets every signal, so
+      a command that does nothing about the signal to end is ended by
+      it, where Docker waits ten seconds.
     - Anyone but the user who started it. The way in is a socket in a
       directory of that user's alone (`~/.keep`, or `$KEEP_DIR`), which
       `keep` refuses to use if others can get into it. The container
@@ -917,11 +953,14 @@ What the run does not have yet:
   for an image. The proofs say nothing about the values in SIMD
   registers, and need not: these instructions write no memory and no
   register the sandbox relies on.
-- **The newer atomic instructions.** The guest is told the CPU has
-  floating point, SIMD, AES, polynomial multiplication, SHA-1, SHA-256,
-  SHA-3 and SHA-512, whose instructions run as they are, and nothing else:
-  not the newer atomic instructions and not the checksums, so the Go
-  runtime uses exclusive loads and stores. The guest's
+- **Atomic instructions.** The guest is told the CPU has floating
+  point, SIMD, AES, polynomial multiplication, SHA-1, SHA-256, SHA-3,
+  SHA-512 and the checksums, whose instructions run as they are, and the
+  newer atomic instructions (compare and swap, swap, and load with add,
+  clear, set, exclusive or, maximum or minimum), which some programs
+  require (Amazon Linux's loader). The translator builds most of those
+  from a load and a store; the pairs and the maximum and minimum are
+  emulated. Exclusive loads and stores are there too. The guest's
   threads run one at a time, so a pair is atomic if no other thread had
   its turn in between and no signal handler ran. The load notes in the
   context block that a pair is open; the supervisor takes the note away

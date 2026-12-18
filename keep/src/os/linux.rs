@@ -356,3 +356,20 @@ pub const REMOVING_A_DIRECTORY: i32 = libc::EISDIR;
 /// opened as a program: nothing is done. What a tenant puts into its
 /// directory is to be handled as what it is, a file from elsewhere.
 pub fn mark(_raw: Raw) {}
+
+/// The process at the other end of the connected socket of this machine
+/// alone `raw`.
+pub fn peer_process(raw: i32) -> Option<i32> {
+    let mut peer: libc::ucred = unsafe { core::mem::zeroed() };
+    let mut size = core::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let asked = unsafe {
+        libc::getsockopt(
+            raw,
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut peer).cast(),
+            &mut size,
+        )
+    };
+    (asked == 0).then_some(peer.pid)
+}

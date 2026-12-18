@@ -24,9 +24,11 @@ import (
 	"io"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
@@ -44,6 +46,24 @@ type config struct {
 	Entrypoint []string
 	WorkingDir string
 	User       string
+	StopSignal string
+}
+
+// stopSignal is the signal by which the image asks to be stopped: the one
+// it names, by name (SIGQUIT) or by number, or else the one that asks a
+// process to end.
+func (c *config) stopSignal() linux.Signal {
+	if n, err := strconv.Atoi(c.StopSignal); err == nil && n >= 1 && n <= 64 {
+		return linux.Signal(n)
+	}
+	name := strings.ToUpper(c.StopSignal)
+	if !strings.HasPrefix(name, "SIG") {
+		name = "SIG" + name
+	}
+	if n := unix.SignalNum(name); n != 0 {
+		return linux.Signal(n)
+	}
+	return linux.SIGTERM
 }
 
 // layers reads what an image says of itself. The image is a Docker image

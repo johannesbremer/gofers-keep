@@ -211,6 +211,14 @@ func (t *terminal) finish() {
 	<-t.written
 }
 
+// deaf says whether this kernel was asked to do nothing with what it is
+// told to send the container's first process (KERNEL_DEAF=1): it stands
+// for a kernel that does not do as it is asked, for the tests of what
+// keep does then.
+func deaf() bool {
+	return os.Getenv("KERNEL_DEAF") != ""
+}
+
 // passOn passes the signals that are sent to the kernel on to the
 // container, for as long as the kernel runs. A signal that asks to end is
 // sent to the container's first process tg, as if a process had sent it. A
@@ -226,7 +234,9 @@ func passOn(tg *kernel.ThreadGroup, t *terminal) {
 				continue
 			}
 			if number != unix.SIGWINCH {
-				tg.SendSignal(kernel.SignalInfoPriv(linux.Signal(number)))
+				if !deaf() {
+					tg.SendSignal(kernel.SignalInfoPriv(linux.Signal(number)))
+				}
 			} else if t != nil {
 				if rows, cols, ok := hostTerminal(); ok {
 					devpts.SetWindowSize(t.master, rows, cols)

@@ -153,10 +153,27 @@ func (c *container) command(conn *socket) {
 	}()
 	// Whoever only looks whether the container is there says nothing.
 	kind, body, err := receive(conn)
-	if err != nil || kind != msgStart {
+	if err != nil {
 		return
 	}
 	to := &sender{conn: conn}
+	// A signal for the container's first process, and nothing to run
+	// (keep kill, keep stop): its number, or 0 for the signal by which
+	// the image asks to be stopped.
+	if kind == msgSignal && len(body) == 1 && body[0] <= 64 {
+		number := linux.Signal(body[0])
+		if number == 0 {
+			number = c.config.stopSignal()
+		}
+		if !deaf() {
+			c.first.SendSignal(kernel.SignalInfoPriv(number))
+		}
+		to.message(msgStatus, binary.LittleEndian.AppendUint32(nil, 0))
+		return
+	}
+	if kind != msgStart {
+		return
+	}
 	failed := func(status byte, err error) {
 		to.message(msgFailed, append([]byte{status}, err.Error()...))
 	}

@@ -265,3 +265,20 @@ pub fn mark(raw: Raw) {
         )
     };
 }
+
+/// The process at the other end of the connected socket of this machine
+/// alone `raw`.
+pub fn peer_process(raw: i32) -> Option<i32> {
+    let mut process: libc::pid_t = 0;
+    let mut size = core::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    let asked = unsafe {
+        libc::getsockopt(
+            raw,
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&raw mut process).cast(),
+            &mut size,
+        )
+    };
+    (asked == 0).then_some(process)
+}
