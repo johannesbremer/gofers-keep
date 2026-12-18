@@ -664,6 +664,15 @@ pub fn open_directory(path: &std::path::Path) -> std::io::Result<std::fs::File> 
     std::fs::File::open(path)
 }
 
+/// The file at `path`, open, to be a tenant's ([`opened`]): to read, and
+/// to write unless it is given to read only.
+pub fn open_file(path: &std::path::Path, read_only: bool) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(!read_only)
+        .open(path)
+}
+
 /// Make the new, empty directory at `path` tell names apart that differ
 /// in case only, as a container expects. Here that is the file system's
 /// to say: on a Mac it usually does not.

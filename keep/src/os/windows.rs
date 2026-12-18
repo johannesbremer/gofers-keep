@@ -1900,6 +1900,22 @@ pub fn open_directory(path: &std::path::Path) -> std::io::Result<std::fs::File> 
     Ok(open)
 }
 
+/// The file at `path`, open, to be a tenant's ([`opened`]): to read, and
+/// to write unless it is given to read only. Opened as the files in a
+/// tenant's directory are ([`open_at`]).
+pub fn open_file(path: &std::path::Path, read_only: bool) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let to_write = if read_only {
+        0
+    } else {
+        FILE_WRITE_DATA | FILE_APPEND_DATA
+    };
+    std::fs::OpenOptions::new()
+        .access_mode(WITH_A_FILE | to_write | SYNCHRONIZE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .open(path)
+}
+
 /// Make the new, empty directory at `path` tell names apart that differ
 /// in case only, as a container expects and as [`open_directory`] asks.
 pub fn tell_case_apart(path: &std::path::Path) -> std::io::Result<()> {

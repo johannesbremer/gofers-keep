@@ -308,11 +308,27 @@ fn given(mount: Mount, description: &mut Vec<String>) -> Result<(), String> {
             };
             // The directory is opened here, once. The container reaches
             // what is in it by calls that take a handle and one name,
-            // never a path.
-            let opened = keep::files::open_directory(&directory)
-                .map_err(|e| format!("{}: {e}", directory.display()))?;
-            if !opened.metadata().is_ok_and(|m| m.is_dir()) {
-                return Err(format!("{}: not a directory", directory.display()));
+            // never a path. A file is opened the same way, and is all
+            // that the container gets of where it lies.
+            let said = |e: std::io::Error| format!("{}: {e}", directory.display());
+            let is = std::fs::metadata(&directory).map_err(said)?;
+            let opened = if is.is_dir() {
+                keep::files::open_directory(&directory)
+            } else if is.is_file() {
+                keep::files::open_file(&directory, read_only)
+            } else {
+                return Err(format!(
+                    "{}: neither a directory nor a file",
+                    directory.display()
+                ));
+            }
+            .map_err(said)?;
+            // What was opened is what was looked at.
+            if !opened
+                .metadata()
+                .is_ok_and(|m| m.is_dir() == is.is_dir() && m.is_file() == is.is_file())
+            {
+                return Err(format!("{}: it changed meanwhile", directory.display()));
             }
             // The container's kernel knows the directories by the order
             // they are named in.

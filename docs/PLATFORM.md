@@ -795,7 +795,7 @@ Each step ends with a test in the repository, and none needs the next.
        is asked for) and pages of 4 KiB or 16 KiB. Not tried: a kernel
        that forbids memory that runs from a memory file.
    - Done: `keep` on arm64 Windows (2026-12-02, and what was left on
-     2026-12-16). Programs run there and containers start: 87 tests pass
+     2026-12-16). Programs run there and containers start: 88 tests pass
      in CI (`windows-11-arm`, the debug build), among them Docker's
      hello-world, Alpine and BusyBox, a container that reaches a server
      and one whose port is published, the limits on memory and on

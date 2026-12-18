@@ -137,6 +137,13 @@ pub fn open_directory(path: &std::path::Path) -> std::io::Result<std::fs::File> 
     os::open_directory(path)
 }
 
+/// The file at `path`, open, to be given to the tenant as a directory is
+/// ([`add_directory`]): one file, and nothing beside it. A call that
+/// names something in it finds nothing, as the system says of a file.
+pub fn open_file(path: &std::path::Path, read_only: bool) -> std::io::Result<std::fs::File> {
+    os::open_file(path, read_only)
+}
+
 /// How many directories the tenant was given: the handles below this
 /// number are theirs, and stay.
 static GIVEN: AtomicUsize = AtomicUsize::new(0);
@@ -150,8 +157,9 @@ pub fn set_directory(directory: std::fs::File) {
     add_directory(directory, false);
 }
 
-/// Give the tenant one more directory, to read only with `read_only`:
-/// its handle, the next from 0 on. To be called before the tenant starts.
+/// Give the tenant one more directory, or one file ([`open_file`]), to
+/// read only with `read_only`: its handle, the next from 0 on. To be
+/// called before the tenant starts.
 pub fn add_directory(directory: std::fs::File, read_only: bool) -> u64 {
     let Ok(mut handles) = HANDLES.lock() else {
         return err(EIO);

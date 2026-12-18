@@ -20,6 +20,7 @@ import (
 	"encoding/binary"
 	"io"
 	"math"
+	"path"
 	"strconv"
 	"unsafe"
 
@@ -196,7 +197,19 @@ func (t *hostFSType) GetFilesystem(ctx context.Context, vfsObj *vfs.VirtualFiles
 	if err != nil {
 		return nil, nil, err
 	}
-	root := &hostInode{fs: fs, kind: hostDirectory, number: is.number, handle: fs.handle, open: true}
+	var root *hostInode
+	switch is.kind {
+	case hostDirectory:
+		root = &hostInode{fs: fs, kind: hostDirectory, number: is.number, handle: fs.handle, open: true}
+	case hostFile:
+		// One file and nothing beside it. The host opened it, to read and
+		// to write if it may be written, and its handle stays: every
+		// description of the file uses it.
+		root = &hostInode{fs: fs, kind: hostFile, number: is.number, given: true,
+			reads: fs.handle, hasReads: true, writes: fs.handle, hasWrites: true}
+	default:
+		return nil, nil, linuxerr.EINVAL
+	}
 	root.set(is)
 	var d kernfs.Dentry
 	d.InitRoot(&fs.Filesystem, root)
@@ -210,8 +223,8 @@ type hostFS struct {
 
 	mf    *pgalloc.MemoryFile
 	minor uint32
-	// handle is the handle of the directory itself, which the host
-	// opened.
+	// handle is the handle of the directory itself, or of the one file,
+	// which the host opened.
 	handle uintptr
 	clock  ktime.Clock
 
@@ -372,6 +385,9 @@ type hostInode struct {
 	parent *hostInode
 	name   string
 	gone   bool
+	// given says that it is the one file that the host gave by itself:
+	// its handles are the host's, and are not closed.
+	given bool
 	// handle is the handle of a directory, if open.
 	handle uintptr
 	open   bool
@@ -567,7 +583,7 @@ func (i *hostInode) unuse(ctx context.Context, counted bool) {
 	i.writeBack(ctx)
 	fs.host.Lock()
 	defer fs.host.Unlock()
-	if i.descriptions != 0 {
+	if i.descriptions != 0 || i.given {
 		return
 	}
 	if i.hasReads {
@@ -1632,10 +1648,35 @@ func (i *hostInode) InvalidateUnsavable(ctx context.Context) error {
 // in the container, to read only if readOnly says so. The host holds that
 // too: it writes nothing there, whatever this program asks for.
 func (f *files) mount(handle int, place string, readOnly bool) error {
-	if err := f.mkdirAll(place); err != nil {
+	is, err := hostStat(uintptr(handle))
+	if err != nil {
 		return err
 	}
-	_, err := f.vfs.MountAt(f.ctx, f.creds, strconv.Itoa(handle), f.at(place), hostFSName, &vfs.MountOptions{
+	if is.kind == hostFile {
+		// A file lies over a file: one is made if there is none.
+		if err := f.mkdirAll(path.Dir(place)); err != nil {
+			return err
+		}
+		fd, err := f.vfs.OpenAt(f.ctx, f.creds, f.at(place), &vfs.OpenOptions{Flags: linux.O_CREAT | linux.O_RDONLY, Mode: 0644})
+		if err != nil {
+			return err
+		}
+		fd.DecRef(f.ctx)
+	} else if err := f.mkdirAll(place); err != nil {
+		return err
+	}
+	// A file over a file and a directory over a directory, as Linux has
+	// it.
+	there, err := f.vfs.StatAt(f.ctx, f.creds, f.at(place), &vfs.StatOptions{Mask: linux.STATX_TYPE})
+	if err != nil {
+		return err
+	}
+	if isDir := linux.FileMode(there.Mode).IsDir(); isDir && is.kind == hostFile {
+		return linuxerr.EISDIR
+	} else if !isDir && is.kind != hostFile {
+		return linuxerr.ENOTDIR
+	}
+	_, err = f.vfs.MountAt(f.ctx, f.creds, strconv.Itoa(handle), f.at(place), hostFSName, &vfs.MountOptions{
 		ReadOnly:             readOnly,
 		GetFilesystemOptions: vfs.GetFilesystemOptions{InternalMount: true},
 	})

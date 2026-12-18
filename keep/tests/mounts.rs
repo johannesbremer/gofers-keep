@@ -236,3 +236,72 @@ fn a_volume_has_a_name_and_stays() {
     assert_eq!(keep(&dir, &["volume", "ls"]).1, "");
     assert!(names(&dir.join("keep/volumes")).is_empty());
 }
+
+/// A container is given single files of the host: one to read and write,
+/// which it changes where it lies, at a place the image has no file at;
+/// and one only to read, over a file of the image, which is not changed
+/// by anything the container tries. Nothing else of the directory the
+/// files are in is the container's. A file is given at the place of a
+/// file, and a directory at the place of a directory.
+#[test]
+fn a_container_gets_single_files() {
+    let dir = place("mounts-files");
+    let host = dir.join("host");
+    std::fs::create_dir_all(&host).unwrap();
+    std::fs::write(host.join("notes.txt"), "from the host\n").unwrap();
+    std::fs::write(host.join("hosts"), "192.0.2.7 given\n").unwrap();
+    std::fs::write(host.join("beside"), "not given\n").unwrap();
+    let notes = format!("{}:/work/deep/notes.txt", host.join("notes.txt").display());
+    let hosts = format!("{}:/etc/hosts:ro", host.join("hosts").display());
+    let (code, out, err) = script(
+        &dir,
+        &["--volume", &notes, "--volume", &hosts],
+        "cat /work/deep/notes.txt /etc/hosts; ls /work/deep; \
+         echo from the container >> /work/deep/notes.txt; \
+         echo more >> /etc/hosts; echo status $?; \
+         rm /etc/hosts; echo status $?; \
+         mv /work/deep/notes.txt /work/deep/other; echo status $?; \
+         ls /work/deep/notes.txt/x /work/deep/beside 2>&1; \
+         wc -c < /work/deep/notes.txt; \
+         printf 'new\\n' > /work/deep/notes.txt; cat /work/deep/notes.txt; \
+         grep -c ' /work/deep/notes.txt \\| /etc/hosts ' /proc/mounts",
+    );
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(
+        out,
+        "from the host\n192.0.2.7 given\nnotes.txt\n\
+         status 1\nstatus 1\nstatus 1\n\
+         ls: /work/deep/notes.txt/x: Not a directory\n\
+         ls: /work/deep/beside: No such file or directory\n\
+         33\nnew\n2\n",
+        "{err}"
+    );
+    for refused in [
+        "can't create /etc/hosts: Read-only file system",
+        "can't remove '/etc/hosts': Resource busy",
+        "can't rename '/work/deep/notes.txt': Resource busy",
+    ] {
+        assert!(err.contains(refused), "{refused}: {err}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(host.join("notes.txt")).unwrap(),
+        "new\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(host.join("hosts")).unwrap(),
+        "192.0.2.7 given\n"
+    );
+    assert_eq!(names(&host), ["beside", "hosts", "notes.txt"]);
+
+    // A file where the image has a directory, and a directory where it
+    // has a file: neither container starts.
+    let over_a_directory = format!("{}:/etc", host.join("hosts").display());
+    let (code, out, err) = script(&dir, &["--volume", &over_a_directory], "echo started");
+    assert_ne!(code, Some(0), "{out}{err}");
+    assert_eq!(out, "", "{err}");
+    let over_a_file = format!("{}:/etc/hosts", host.display());
+    common::directory_for_a_container(&host);
+    let (code, out, err) = script(&dir, &["--volume", &over_a_file], "echo started");
+    assert_ne!(code, Some(0), "{out}{err}");
+    assert_eq!(out, "", "{err}");
+}
