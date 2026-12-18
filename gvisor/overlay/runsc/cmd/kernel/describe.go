@@ -39,6 +39,12 @@ type description struct {
 	user string
 	// hostname is the container's name for itself.
 	hostname string
+	// hosts are more lines for the container's list of names: an address
+	// and a name.
+	hosts []string
+	// stopSignal is the signal that asks the command to end, if one was
+	// named in place of the image's.
+	stopSignal linux.Signal
 	// entrypoint is the program that gets the command as its arguments,
 	// in place of the image's. Empty for none at all.
 	entrypoint *string
@@ -135,6 +141,14 @@ func describe(args []string) (*description, error) {
 			d.published = append(d.published, uint16(port))
 		case "--dns":
 			d.dns = append(d.dns, value)
+		case "--add-host":
+			d.hosts = append(d.hosts, value)
+		case "--stop-signal":
+			number, err := strconv.ParseUint(value, 10, 8)
+			if err != nil || number < 1 || number > 64 {
+				return nil, fmt.Errorf("--stop-signal %s: not a signal's number", value)
+			}
+			d.stopSignal = linux.Signal(number)
 		case "--peers":
 			// The handle of the network's directory, and the network's name.
 			number, network, _ := strings.Cut(value, ":")

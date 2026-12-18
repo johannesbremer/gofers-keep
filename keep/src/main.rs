@@ -67,6 +67,13 @@ const RUN: &[Known] = &[
     ("--repeatable", None, false),
     ("--host-loopback", None, false),
     ("--env", Some('e'), true),
+    ("--env-file", None, true),
+    ("--add-host", None, true),
+    ("--label", Some('l'), true),
+    ("--expose", None, true),
+    ("--pull", None, true),
+    ("--platform", None, true),
+    ("--stop-signal", None, true),
     ("--volume", Some('v'), true),
     ("--mount", None, true),
     ("--tmpfs", None, true),
@@ -181,16 +188,24 @@ fn is_file(word: &str) -> bool {
 
 /// The file of the image that `word` names: the file itself, or the file
 /// of the image with that name, which is fetched now if it was not
-/// fetched before. Ends `keep` if there is none.
-fn image_file(word: &str, kernel: &std::path::Path) -> String {
+/// fetched before; with `pull` as `always` it is fetched anew in any
+/// case, and with `never` not at all. Ends `keep` if there is none.
+fn image_file(word: &str, kernel: &std::path::Path, pull: &str) -> String {
     if is_file(word) {
         return word.to_string();
     }
     let fetched = keep::images::Reference::parse(word).and_then(|name| {
-        if let Some(file) = keep::images::file(&name)? {
+        if pull != "always"
+            && let Some(file) = keep::images::file(&name)?
+        {
             return Ok(file);
         }
-        eprintln!("keep: {} is not here yet: fetching it", name.short());
+        if pull == "never" {
+            return Err(format!("{} is not here, and --pull never", name.short()));
+        }
+        if pull != "always" {
+            eprintln!("keep: {} is not here yet: fetching it", name.short());
+        }
         keep::images::pull(&name, kernel)
     });
     match fetched {
@@ -203,6 +218,17 @@ fn image_file(word: &str, kernel: &std::path::Path) -> String {
             exit(125);
         }
     }
+}
+
+/// A variable for a container as `word` asks for it: `NAME=VALUE` as it
+/// is, and `NAME` alone with the value it has here, if it has one.
+fn variable(word: &str) -> Option<String> {
+    if word.contains('=') {
+        return Some(word.to_string());
+    }
+    std::env::var(word)
+        .ok()
+        .map(|value| format!("{word}={value}"))
 }
 
 /// What a container gets beside its image, somewhere among its files.
@@ -387,7 +413,12 @@ fn main() {
         The options of `keep run`:\n\n  \
         --kernel KERNEL       the container's kernel (gvisor/build.sh builds it);\n                        \
         without it, $KEEP_KERNEL, or the file `kernel` beside keep itself\n  \
-        --env NAME=VALUE      a variable of the environment, over the image's\n  \
+        --env NAME=VALUE      a variable of the environment, over the image's; NAME alone\n                        \
+        for the value it has here. --env-file FILE for a file of such lines\n  \
+        --add-host NAME:ADDRESS\n                        \
+        a name for an address, among the names the container knows\n  \
+        --pull always|never   fetch the image anew, or not at all\n  \
+        --stop-signal SIGNAL  what keep stop sends, in place of the image's signal\n  \
         --workdir DIRECTORY   where the command starts, in place of the image's\n  \
         --user USER[:GROUP]   who the command runs as, in place of the image's user:\n                        \
         names of the image's /etc/passwd and /etc/group, or numbers\n  \
@@ -682,7 +713,16 @@ fn main() {
         // The image: a file, or the name of one that is fetched now if it
         // was not before. The file is what the container is started from,
         // also in the background.
-        args[at] = image_file(&args[at], &kernel);
+        let pull = found
+            .iter()
+            .rev()
+            .find(|(option, _)| *option == "--pull")
+            .map_or("missing", |(_, value)| value.as_str());
+        if !matches!(pull, "missing" | "always" | "never") {
+            eprintln!("keep: --pull {pull}: always, missing or never");
+            exit(2);
+        }
+        args[at] = image_file(&args[at], &kernel, pull);
         if detach {
             let mut name = None;
             let mut words: Vec<String> = Vec::new();
@@ -801,9 +841,74 @@ fn main() {
                     }
                 }
                 "--read-only" => description.push("--read-only".into()),
+                // A variable with its value, or one of this program's
+                // own by its name alone; one that is not set here is not
+                // set there.
+                "--env" => {
+                    if let Some(variable) = variable(value) {
+                        description.extend(["--env".into(), variable]);
+                    }
+                }
+                // A file of such lines. An empty line and one that starts
+                // with `#` say nothing.
+                "--env-file" => {
+                    let text = std::fs::read_to_string(value).unwrap_or_else(|e| {
+                        eprintln!("keep: --env-file {value}: {e}");
+                        exit(2);
+                    });
+                    for line in text.lines().map(str::trim_start) {
+                        if !line.is_empty()
+                            && !line.starts_with('#')
+                            && let Some(variable) = variable(line)
+                        {
+                            description.extend(["--env".into(), variable]);
+                        }
+                    }
+                }
+                // A name for an address, in the container's own list of
+                // names. `host-gateway` is this machine, which a container
+                // reaches only if it was allowed to.
+                "--add-host" => {
+                    let (host, address) = value
+                        .split_once('=')
+                        .or_else(|| value.split_once(':'))
+                        .unwrap_or((value, ""));
+                    let address = if address == "host-gateway" {
+                        "10.0.2.2"
+                    } else {
+                        address.trim_matches(['[', ']'])
+                    };
+                    let is_name = !host.is_empty()
+                        && host
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+                    if !is_name || address.parse::<std::net::IpAddr>().is_err() {
+                        eprintln!("keep: --add-host {value}: not NAME:ADDRESS");
+                        exit(2);
+                    }
+                    description.extend(["--add-host".into(), format!("{address}\t{host}")]);
+                }
+                // The signal that asks the container's command to end, in
+                // place of the image's.
+                "--stop-signal" => match keep::background::signal_number(value) {
+                    Some(number) => {
+                        description.extend(["--stop-signal".into(), number.to_string()])
+                    }
+                    None => {
+                        eprintln!("keep: --stop-signal {value}: not a signal");
+                        exit(2);
+                    }
+                },
+                // Images for one kind of machine are run here.
+                "--platform" => {
+                    if !matches!(value.as_str(), "linux/arm64" | "linux/arm64/v8" | "arm64") {
+                        eprintln!("keep: --platform {value}: containers are arm64 Linux here");
+                        exit(2);
+                    }
+                }
                 // What the container is to be beyond its image: the
                 // container's kernel reads these, and knows the image.
-                option @ ("--env" | "--workdir" | "--user" | "--hostname" | "--entrypoint") => {
+                option @ ("--workdir" | "--user" | "--hostname" | "--entrypoint") => {
                     description.extend([option.to_string(), value.clone()])
                 }
                 // A container has its standard input and, at a terminal,

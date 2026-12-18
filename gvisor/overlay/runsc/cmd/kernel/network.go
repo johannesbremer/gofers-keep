@@ -669,10 +669,13 @@ func pathDir(name string) string {
 
 // names writes the files that tell the container's programs its own name
 // and where names are looked up, as Docker does.
-func (f *files) names(hostname string, servers []string, connected bool) error {
+func (f *files) names(hostname string, more, servers []string, connected bool) error {
 	hosts := "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n"
 	if connected {
 		hosts += fmt.Sprintf("%s\t%s\n", net.IP(containerAddress.AsSlice()), hostname)
+	}
+	for _, line := range more {
+		hosts += line + "\n"
 	}
 	if err := f.write("/etc/hosts", hosts); err != nil {
 		return err

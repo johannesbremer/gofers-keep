@@ -313,3 +313,93 @@ fn a_container_that_does_not_start_in_the_background_says_so() {
     assert_eq!(status, Some(2));
     assert!(err.contains("--repeatable"), "{err}");
 }
+
+/// What Docker's users write beside the options that do something of
+/// their own here: a variable by its name alone, with the value it has
+/// outside, a file of variables, names for addresses, the signal that
+/// stops the container in place of the image's, and words that say
+/// nothing here. An image for another kind of machine is not asked for.
+#[test]
+fn options_are_written_as_dockers() {
+    let dir = sockets("background-options");
+    let variables = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("background-options.env");
+    std::fs::write(
+        &variables,
+        "# what the container is told\nFIRST=1\n\nSECOND=two words = more\nFROM_OUTSIDE\nNOT_SET\n",
+    )
+    .unwrap();
+    let script = "trap 'echo asked to end; exit 0' USR1; \
+                  echo $FIRST/$SECOND/$FROM_OUTSIDE/$ALSO/${NOT_SET-none}/${NEITHER-none}; \
+                  grep -c '^192.0.2.9\tdb$\\|^10.0.2.2\tthis-machine$\\|^2001:db8::1\tsix$' /etc/hosts; \
+                  echo ready; while true; do sleep 0.1; done";
+    let env = [("FROM_OUTSIDE", "outside"), ("ALSO", "also")];
+    let (status, out, err) = keep_with(
+        &dir,
+        &env,
+        &[
+            "run",
+            "-d",
+            "--name",
+            "said",
+            "--env-file",
+            variables.to_str().unwrap(),
+            "-e",
+            "ALSO",
+            "-e",
+            "NEITHER",
+            "--add-host",
+            "db:192.0.2.9",
+            "--add-host=this-machine:host-gateway",
+            "--add-host",
+            "six=[2001:db8::1]",
+            "--stop-signal",
+            "SIGUSR1",
+            "--label",
+            "a=b",
+            "-l",
+            "c",
+            "--expose",
+            "80",
+            "--platform",
+            "linux/arm64",
+            "--pull",
+            "never",
+            &alpine(),
+            "sh",
+            "-c",
+            script,
+        ],
+    );
+    assert_eq!((status, out.as_str()), (Some(0), "said\n"), "{err}");
+    assert_eq!(
+        logs_with(&dir, "said", "ready"),
+        "1/two words = more/outside/also/none/none\n3\nready\n"
+    );
+    let start = Instant::now();
+    let (status, out, err) = keep(&dir, &["stop", "said"]);
+    assert_eq!((status, out.as_str()), (Some(0), "said\n"), "{err}");
+    assert!(
+        start.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(keep(&dir, &["logs", "said"]).1.ends_with("asked to end\n"));
+    assert_eq!(keep(&dir, &["rm", "said"]).0, Some(0));
+
+    for (wrong, says) in [
+        (&["--platform", "linux/amd64"][..], "arm64 Linux"),
+        (&["--stop-signal", "NONE"], "not a signal"),
+        (&["--add-host", "db"], "not NAME:ADDRESS"),
+        (&["--add-host", "db:somewhere"], "not NAME:ADDRESS"),
+        (&["--pull", "sometimes"], "always, missing or never"),
+        (&["--env-file", "no-such-file"], "--env-file no-such-file"),
+    ] {
+        let mut args = vec!["run"];
+        args.extend(wrong);
+        let alpine = alpine();
+        args.extend([alpine.as_str(), "true"]);
+        let (status, out, err) = keep(&dir, &args);
+        assert_eq!((status, out.as_str()), (Some(2), ""), "{wrong:?}: {err}");
+        assert!(err.contains(says), "{wrong:?}: {err}");
+    }
+}

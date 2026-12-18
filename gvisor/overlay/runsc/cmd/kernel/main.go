@@ -296,7 +296,7 @@ func main() {
 		})
 		check(m.at, err)
 	}
-	check("the names", fs.names(desc.hostname, desc.dns, desc.network))
+	check("the names", fs.names(desc.hostname, desc.hosts, desc.dns, desc.network))
 	step("mounts")
 
 	// Files in memory, where they were asked for.

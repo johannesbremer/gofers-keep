@@ -17,6 +17,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -181,7 +182,7 @@ func (c *container) command(conn *socket) {
 	if kind == msgSignal && len(body) == 1 && body[0] <= 64 {
 		number := linux.Signal(body[0])
 		if number == 0 {
-			number = c.config.stopSignal()
+			number = cmp.Or(c.desc.stopSignal, c.config.stopSignal())
 		}
 		if !deaf() {
 			c.first.SendSignal(kernel.SignalInfoPriv(number))
